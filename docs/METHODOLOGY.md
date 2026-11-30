@@ -30,6 +30,11 @@ dropped before the lowest is chosen, and a model with no approved price leaves t
 the leaderboard, the ranking API and the gateway only see models you can buy through an approved provider. Leave
 the key out (or include `"*"`) to approve everything; editing it triggers a rebuild, no refetch needed.
 
+On a self-hosted instance the list is managed in the app under **Settings → Approved providers**: tick the
+providers, Save, and the snapshot is rebuilt at once. The choice is stored in `approved_providers.json` next to the
+database (so `config.json` stays the committed default, and **Reset to default** deletes the override). In cloud mode
+the setting is global and operator-owned, so the page shows it read-only and `PUT /api/providers` is refused.
+
 ## Keeping it fresh
 
 Each source has its own interval (`config.json` → `refresh.intervals_minutes`): OpenRouter and Nous every
