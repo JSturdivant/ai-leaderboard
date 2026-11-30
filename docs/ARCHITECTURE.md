@@ -47,6 +47,9 @@ POST /v1/chat/completions {model: "Coding"} ──► serving_chain(route, reque
         needs = tool calls? estimated context?          route → fallbacks → spares     retry next on 404/408/429/5xx/timeouts
                                                                                         stream passthrough, route_log row
 GET /v1/routes/{alias}?tools=1&context=N ──► the same chain, for customers who run their own gateway
+GET /v1/aliases/config[?format=env]       ──► every route as one downloadable document (aliasconfig.py), ETag'd
+POST /mcp (JSON-RPC, Bearer key)          ──► MCP tools/resources over the same config (mcp.py); stdio clients use
+                                              web/downloads/modelfit_mcp.py, a stdlib bridge to this endpoint
 ```
 
 * **Bring your own key.** The gateway forwards with the workspace's OpenRouter key (sealed at rest with
@@ -115,11 +118,13 @@ body (prompt? messages? task? weights? limits? filters?)
 | `ranker.py` | `/v1/rank`: validation, filters, factor scoring, explanations, options |
 | `modelmeta.py` | country, open weights, latency estimate, reliability per model |
 | `router.py` | routes per alias (hysteresis, pinning, fallbacks), request filtering, BYOK provider keys, gateway log |
+| `aliasconfig.py` | the alias config document (`/v1/aliases/config`, JSON or dotenv) built from live routes |
+| `mcp.py` | MCP server (JSON-RPC 2.0, transport-agnostic): `list_aliases`, `get_alias_model`, `get_alias_config`, two resources |
 | `secretbox.py` | authenticated encryption for stored provider keys |
 | `billing.py` | Stripe Checkout, customer portal, webhook verification and idempotent plan sync |
 | `ratelimit.py` | in-process token buckets (sign-in, API bursts, writes) |
 
-`app/server.py` is a small router on `ThreadingHTTPServer`: pages, `/api/*` (the app), `/v1/*` (public API).
+`app/server.py` is a small router on `ThreadingHTTPServer`: pages, `/api/*` (the app), `/v1/*` (public API), `/mcp` (MCP, Streamable HTTP, stateless).
 
 ## Data model
 
