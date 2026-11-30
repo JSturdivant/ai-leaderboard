@@ -1176,7 +1176,7 @@
             <p>Each metric is rescaled to 0–100 between its ${Math.round(sc.low_quantile * 100)}th and ${Math.round(sc.high_quantile * 100)}th percentile across currently purchasable models, so Elo, % and index scales can be averaged.</p>
             <p>A category score is the weighted mean of the metrics a model has (weights ×n, tunable per alias), shown only if they carry ≥${Math.round(sc.min_coverage * 100)}% of the category's weight. Under ${Math.round(sc.confident_coverage * 100)}% is flagged <i>thin</i>.</p>
             <p>Lowest cost = cheapest of primary-provider list price, OpenRouter's cheapest healthy endpoint, and Nous Portal. Batch, priority/flex tiers and third-party 4-bit endpoints are excluded.</p>
-            <p>Approved providers: ${esc(approvedText())}. Only their prices count, and only models sold through them are shown or picked.</p>
+            <p>Approved providers: ${esc(approvedText())}. Only their prices count, and only models sold through them are shown or picked.${isGuest() ? "" : ` <a href="#settings/providers">${cloud() ? "View" : "Manage"}</a>`}</p>
             <p>Reasoning models spend extra output tokens, so per-token cost understates their real cost per task.</p></div>`;
     }
     function renderSources(st) {
@@ -1426,6 +1426,8 @@
         const ws = ME.workspace, e = ws.entitlements, u = ME.usage || {}, admin = ["owner", "admin"].includes(ME.role);
         let keys = { keys: [] }, members = { members: [] }, hist = { history: [] };
         try { [keys, members, hist] = await Promise.all([getJSON("/api/keys"), getJSON("/api/members"), getJSON("/api/workspace/history")]); } catch (err) { /* partial */ }
+        const keepDraft = PROV && provDirty() ? provDraft : null;  // unsaved ticks survive a re-render
+        try { PROV = await getJSON("/api/providers"); provDraft = keepDraft || new Set(PROV.approved); } catch (err) { PROV = null; }
         const lock = (feature, text) => `<div class="lock-note">${icon("lock")}<span>${esc(text)}</span><button class="btn btn-sm btn-primary" data-upgrade="${feature}">Upgrade</button></div>`;
         const planCard = `<div class="card set-card full" id="set-plan"><h2>${icon("credit")}Plan &amp; usage</h2><p>${cloud() ? "Billing is per workspace." : "A self-hosted instance has every feature enabled."}</p>
             <div class="plan-line"><span class="big">${esc(e.label)}</span>${ws.plan_status !== "active" ? `<span class="pill warn">${esc(ws.plan_status)}</span>` : '<span class="pill good">active</span>'}
@@ -1450,7 +1452,56 @@
         const memberRows = members.members.map((m) => `<div class="list-row"><span class="avatar" style="width:28px;height:28px;font-size:.7rem;display:grid;place-items:center">${esc((m.name || m.email)[0].toUpperCase())}</span><div class="grow"><b>${esc(m.name || m.email)}</b><div class="meta">${esc(m.email)}</div></div><span class="pill muted">${esc(m.role)}</span>${admin && m.role !== "owner" ? `<button class="btn btn-sm btn-ghost" data-unmember="${esc(m.id)}">${icon("x")}</button>` : ""}</div>`).join("");
         const teamCard = cloud() ? `<div class="card set-card" id="set-team"><h2>${icon("users")}Team</h2><p>Everyone in the workspace shares its aliases, weights, caps and keys.</p><div class="list">${memberRows}</div>
             ${can("team") ? (admin ? `<form class="inline-form" id="memberForm"><input type="email" id="memberEmail" placeholder="teammate@company.com"><button class="btn btn-primary" type="submit">Add</button></form>` : "") : lock("team", "Shared workspaces are part of Team.")}</div>` : "";
-        box.innerHTML = planCard + apiCard + hookCard + teamCard + histCard;
+        box.innerHTML = planCard + providersCard(admin) + apiCard + hookCard + teamCard + histCard;
+        updateProvCard();
+    }
+
+    // ── approved providers (Settings) ────────────────────────────────────────────────
+    // A global setting: only these providers' prices count, and only models sold through them are picked or routed.
+    // Editable on a self-hosted instance; in the cloud the operator sets it (config.json), so it is shown read-only.
+    let PROV = null, provDraft = null;
+    const PROV_GROUPS = [["router", "Routers & gateways", "One account that sells many labs' models."], ["lab", "Lab APIs", "The lab's own API, at its list price."]];
+    function providersCard() {
+        if (!PROV) return "";
+        const edit = PROV.editable;
+        const groups = PROV_GROUPS.map(([kind, title, hint]) => {
+            const items = Object.entries(PROV.catalog).filter(([, p]) => p.kind === kind);
+            if (!items.length) return "";
+            return `<div class="prov-group"><div class="prov-title"><b>${esc(title)}</b><span class="muted">${esc(hint)}</span></div>
+                <div class="prov-grid">${items.map(([id, p]) => `<label class="check prov-opt"><input type="checkbox" data-prov="${esc(id)}" ${provDraft.has(id) ? "checked" : ""} ${edit ? "" : "disabled"}><span>${esc(p.label)}</span></label>`).join("")}</div></div>`;
+        }).join("");
+        return `<div class="card set-card full" id="set-providers"><h2>${icon("shield")}Approved providers</h2>
+            <p>Prices are taken only from the providers you approve, and only models you can buy through them are picked, ranked, charted or routed. Everything else is left out.</p>
+            ${edit ? "" : `<div class="lock-note">${icon("lock")}<span>Set by the operator of this deployment (<code>approved_providers</code> in <code>config.json</code>), so it can't be changed here.</span></div>`}
+            ${groups}
+            <div class="prov-note" id="provNote" hidden></div>
+            <div class="w-actions prov-actions"><span class="muted" id="provSummary" style="font-size:.84rem"></span><span style="flex:1"></span>
+                ${edit ? `<button class="btn btn-sm btn-ghost" id="provAll">Select all</button><button class="btn btn-sm btn-ghost" id="provNone">Clear</button>
+                <button class="btn btn-sm" id="provReset" ${PROV.overridden ? "" : "hidden"} title="Go back to the list in config.json">Reset to default</button>
+                <button class="btn btn-primary" id="provSave" disabled>Save</button>` : ""}</div></div>`;
+    }
+    function provDirty() { return !!PROV && !(provDraft.size === PROV.approved.length && PROV.approved.every((id) => provDraft.has(id))); }
+    function updateProvCard() {
+        if (!PROV || !$("provSummary")) return;
+        const n = provDraft.size, total = Object.keys(PROV.catalog).length, dirty = provDirty();
+        $("provSummary").textContent = `${n} of ${total} approved${dirty ? " · unsaved changes" : PROV.models != null ? ` · ${PROV.models} models available` : ""}`;
+        const notes = [];
+        if (!n) notes.push("Nothing is approved, so no model would be priced, picked or ranked.");
+        else if (!provDraft.has("openrouter")) notes.push("The gateway sends every request through OpenRouter, so it can't serve requests while OpenRouter is unapproved. Picks, the matrix and the ranking API still work.");
+        const el = $("provNote");
+        el.hidden = !notes.length; el.innerHTML = notes.map((t) => `${icon("info")}<span>${esc(t)}</span>`).join("");
+        const save = $("provSave"); if (save) save.disabled = !dirty;
+    }
+    async function saveProviders(body) {
+        const btn = $("provSave"); if (btn) btn.disabled = true;
+        try {
+            const r = await api("PUT", "/api/providers", body);
+            PROV = r; provDraft = new Set(r.approved);
+            await loadData();
+            try { adoptWorkspace(await getJSON("/api/workspace")); } catch (e) { /* the poll catches up */ }
+            invalidateFit(); rerenderViews(); renderRouting(); renderSettings();
+            toast(`Approved providers saved · ${r.models} models${r.models_before != null ? ` (was ${r.models_before})` : ""}`);
+        } catch (e) { apiFail(e); updateProvCard(); }
     }
     async function settingsAction(fn, okMsg) {
         try { const out = await fn(); if (okMsg) toast(okMsg); await refreshMe(); WS = await getJSON("/api/workspace"); renderSettings(); return out; }
@@ -1472,10 +1523,23 @@
                 await settingsAction(() => api("POST", "/api/members", { email: $("memberEmail").value }), "Member added");
             }
         });
+        box.addEventListener("change", (e) => {
+            const id = e.target.dataset && e.target.dataset.prov;
+            if (!id || !provDraft) return;
+            if (e.target.checked) provDraft.add(id); else provDraft.delete(id);
+            updateProvCard();
+        });
         box.addEventListener("click", async (e) => {
             const t = e.target.closest("button");
             if (!t) return;
-            if (t.dataset.revoke && confirm("Revoke this key? Anything using it stops working immediately.")) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
+            if (t.id === "provAll" || t.id === "provNone") {
+                provDraft = new Set(t.id === "provAll" ? Object.keys(PROV.catalog) : []);
+                box.querySelectorAll("input[data-prov]").forEach((c) => { c.checked = provDraft.has(c.dataset.prov); });
+                updateProvCard();
+            }
+            else if (t.id === "provSave") await saveProviders({ approved: [...provDraft] });
+            else if (t.id === "provReset" && confirm("Go back to the default list from config.json?")) await saveProviders({ reset: true });
+            else if (t.dataset.revoke && confirm("Revoke this key? Anything using it stops working immediately.")) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
             else if (t.dataset.unmember && confirm("Remove this member from the workspace?")) await settingsAction(() => api("DELETE", "/api/members/" + t.dataset.unmember), "Member removed");
             else if (t.id === "hookTest") { const r = await settingsAction(() => api("POST", "/api/workspace/webhook/test")); if (r) toast(r.ok ? "Test event delivered" : "Delivery failed: " + r.error); }
             else if (t.id === "hookRotate" && confirm("Rotate the signing secret? Your receiver must use the new one.")) { const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: (WS.webhook || {}).url, rotate: true })); if (r) showSecret(r.secret); }

@@ -21,7 +21,8 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** `approved_providers` in `app/config.json` lists the routers and lab APIs you may buy
   through (OpenRouter, Nous Portal, Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…). Only their prices count,
-  and only models sold through them are ranked, picked or routed.
+  and only models sold through them are ranked, picked or routed. Manage it in the app under Settings → Approved
+  providers (self-hosted; read-only in the cloud).
 * **Alias config & MCP:** `GET /v1/aliases/config` downloads every alias's current model and fallbacks (JSON, or
   dotenv with `?format=env`; ETag for cheap polling). Agents can get the same through MCP: the hosted endpoint
   `POST /mcp` (Streamable HTTP, API key as bearer token) or the stdlib stdio bridge served at

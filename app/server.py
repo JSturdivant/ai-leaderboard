@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, build, db, mcp, plans, ranker, ratelimit, router, settings, tenants, triage
+from modelfit import aliasconfig, auth, billing, build, db, mcp, plans, providers, ranker, ratelimit, router, settings, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -391,6 +391,35 @@ def api_refresh(h, ctx):
         raise ApiError(HTTPStatus.CONFLICT, "scheduler disabled (--no-schedule)")
     h.scheduler.trigger(force=True)
     return HTTPStatus.ACCEPTED, {"queued": True}
+
+
+@route("GET", "/api/providers")
+def api_providers(h, ctx):
+    """The approved providers: the catalogue, what is approved, the committed default and whether it is overridden."""
+    snap = tenants.snapshot()
+    return {**providers.state(load_config()), "editable": not settings.get().cloud,
+            "models": len(snap["models"]) if snap else None}
+
+
+@route("PUT", "/api/providers", "user")
+def api_providers_save(h, ctx):
+    """Save the approved providers ({"approved": [...]}, or {"reset": true} for the config.json default) and rebuild
+    the market snapshot at once, so picks, the matrix, the ranking API and the gateway all follow."""
+    if settings.get().cloud:
+        raise ApiError(HTTPStatus.FORBIDDEN, "approved providers are set by the operator of this deployment")
+    b = h.body()
+    if not isinstance(b, dict) or not (b.get("reset") or "approved" in b):
+        raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"approved": ["openrouter", ...]} or {"reset": true}')
+    before = tenants.snapshot()
+    if b.get("reset"):
+        providers.clear_override()
+    else:
+        providers.save_override(providers.parse(b["approved"], load_config()))
+    if LATEST.exists():  # on a first run the scheduler's first build picks the setting up
+        build.build_and_write(load_config())
+    after = tenants.snapshot()
+    return {**providers.state(load_config()), "editable": True,
+            "models": len(after["models"]) if after else None, "models_before": len(before["models"]) if before else None}
 
 
 @route("GET", "/api/public/highlights")
