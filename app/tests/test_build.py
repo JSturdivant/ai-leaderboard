@@ -1,11 +1,13 @@
 """build() on small synthetic raw data: price selection, name matching, scoring wiring."""
 
 import time
+import copy
 import unittest
 from unittest import mock
 
 from modelfit import build as B
 from modelfit import picks
+from modelfit.scoring import median as sc_median
 from modelfit.weights import merge_alias
 
 NOW = time.mktime((2026, 11, 16, 12, 0, 0, 0, 0, 0))
@@ -171,11 +173,19 @@ class AliasScoringTests(unittest.TestCase):
     """Preset fits in the snapshot, and the per-workspace re-scoring path (picks.py) that overlays tuning."""
 
     @staticmethod
-    def run_build(mutate=lambda c: None):
+    def run_build(mutate=lambda c: None, raw=RAW):
         c = cfg()
         mutate(c)
-        with mock.patch.object(B, "load_raw", side_effect=lambda n: RAW.get(n)), mock.patch.object(B, "load_status", return_value={}):
+        with mock.patch.object(B, "load_raw", side_effect=lambda n: raw.get(n)), mock.patch.object(B, "load_status", return_value={}):
             return B.build(c, now=NOW)
+
+    @staticmethod
+    def raw_with_swe():
+        """RAW plus SWE-bench for two models, so gamma-2 (AA coding only) has a thin coding score."""
+        raw = copy.deepcopy(RAW)
+        raw["epoch"]["records"] += [{"metric": "swe_bench_verified", "name": n, "value": v, "date": None, "agent": None}
+                                    for n, v in (("alpha-1", 70.0), ("delta-3", 40.0))]
+        return raw
 
     @staticmethod
     def rescore(d, alias_def):
@@ -191,6 +201,53 @@ class AliasScoringTests(unittest.TestCase):
         self.assertEqual((a0["fit"]["Cheap"], a1["fit"]["Cheap"]), (10.0, 20.0))
         self.assertEqual(a0["fit"]["Free"], a1["fit"]["Free"])
         self.assertEqual(a0["scores"], a1["scores"])
+
+    def test_untested_benchmarks_count_at_the_category_prior(self):
+        d = self.run_build(raw=self.raw_with_swe())
+        priors = d["config"]["scoring"]["priors"]
+        self.assertEqual(set(priors), {"coding", "reasoning"})
+        for m in d["models"]:
+            for cat, r in m["scores"].items():
+                expect = r["raw"] * r["cov"] + priors[cat] * (1 - r["cov"])
+                self.assertAlmostEqual(r["s"], expect, delta=0.11, msg=(m["id"], cat))
+        thin = next(m for m in d["models"] if m["id"] == "acme/gamma-2")["scores"]["coding"]
+        self.assertEqual(thin["cov"], 0.6)
+        self.assertNotEqual(thin["s"], thin["raw"])
+
+    def test_priors_are_the_median_over_distinct_models(self):
+        d = self.run_build(raw=self.raw_with_swe())
+        raws = {}
+        for m in d["models"]:
+            if "coding" in m["scores"]:
+                raws[m["base"]] = m["scores"]["coding"]["raw"]
+        self.assertEqual(d["config"]["scoring"]["priors"]["coding"], round(sc_median(raws.values()), 1))
+
+    def test_impute_missing_can_be_switched_off(self):
+        d = self.run_build(lambda c: c["scoring"].update(impute_missing=False), raw=self.raw_with_swe())
+        self.assertEqual(d["config"]["scoring"]["priors"], {})
+        for m in d["models"]:
+            for r in m["scores"].values():
+                self.assertEqual(r["s"], r["raw"])
+
+    def test_rescoring_with_thin_data_matches_the_build(self):
+        """The prior is applied identically by the build and by the per-workspace re-scoring path."""
+        tweak = {"coding": {"swe_bench_verified": 5}}
+        built = self.run_build(lambda c: c["aliases"]["Cheap"].update(metric_weights=tweak), raw=self.raw_with_swe())
+        d = self.run_build(raw=self.raw_with_swe())
+        fits, _ = self.rescore(d, merge_alias(cfg()["aliases"]["Cheap"], {"metrics": tweak}))
+        self.assertEqual({i: f for i, (f, _) in fits.items()}, {m["id"]: m["fit"]["Cheap"] for m in built["models"]})
+        self.assertIsNotNone(fits["acme/gamma-2"][0])
+
+    def test_a_cost_floor_limits_the_candidates(self):
+        d = self.run_build(lambda c: c["aliases"]["Cheap"].update(min_cost=0.5))
+        p = d["alias_picks"]["Cheap"]
+        by = {m["id"]: m for m in d["models"]}
+        self.assertEqual(p["floor"], 0.5)
+        self.assertTrue(p["ranked"])
+        for mid in p["ranked"]:
+            self.assertGreaterEqual(by[mid]["cost"]["lowest"]["blended"], 0.5)
+        _, rescored = self.rescore(d, d["config"]["aliases"]["Cheap"])
+        self.assertEqual(rescored["ranked"], p["ranked"])
 
     def test_rescoring_a_snapshot_matches_the_build_for_the_same_definition(self):
         """A workspace overlay re-scored from the snapshot equals the same weights baked into the build."""

@@ -4,7 +4,10 @@ Method (see README):
   * each metric is rescaled to 0-100 between its low and high quantile over currently
     purchasable models, so Elo, % and index scales can be averaged;
   * a category score is the weighted mean of the metrics a model has, provided those
-    metrics carry at least `min_coverage` of the category's total weight;
+    metrics carry at least `min_coverage` of the category's total weight. With a `prior` (the market's
+    median score for that category), an untested benchmark counts at the prior instead of being skipped,
+    so a model is only credited for what it was actually tested on: s = cov*raw + (1-cov)*prior;
+  * an alias's fit treats a missing category the same way (it counts at that category's prior);
   * $/Intelligence = blended $/M tokens / score * 100  (cost of 100 points at this efficiency).
 """
 
@@ -41,8 +44,12 @@ def blended(price_in, price_out, blend):
     return (price_in * wi + price_out * wo) / (wi + wo)
 
 
-def composite(norm_scores, weights, min_coverage, confident_coverage):
-    """norm_scores: {metric: 0-100}; weights: {metric: w}. -> dict or None. Weights <= 0 are ignored."""
+def composite(norm_scores, weights, min_coverage, confident_coverage, prior=None):
+    """norm_scores: {metric: 0-100}; weights: {metric: w}. -> dict or None. Weights <= 0 are ignored.
+
+    prior=None skips untested metrics (their weight is spread over the rest); a number counts each untested
+    metric at `prior`. `raw` is always the skip-style mean of the metrics the model has.
+    """
     weights = {k: w for k, w in weights.items() if w > 0}
     total = math.fsum(weights.values())
     have = {k: w for k, w in weights.items() if norm_scores.get(k) is not None}
@@ -51,8 +58,18 @@ def composite(norm_scores, weights, min_coverage, confident_coverage):
     cov = math.fsum(have.values()) / total
     if cov < min_coverage:
         return None
-    s = math.fsum(norm_scores[k] * w for k, w in have.items()) / math.fsum(have.values())
-    return {"s": round(s, 1), "cov": round(cov, 2), "n": len(have), "confident": cov >= confident_coverage}
+    have_w = math.fsum(have.values())
+    raw = math.fsum(norm_scores[k] * w for k, w in have.items()) / have_w
+    s = raw if prior is None else (raw * have_w + prior * (total - have_w)) / total
+    return {"s": round(s, 1), "raw": round(raw, 1), "cov": round(cov, 2), "n": len(have), "confident": cov >= confident_coverage}
+
+
+def median(vals):
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
 
 
 def usd_per_100(cost, score, floor):
@@ -75,11 +92,12 @@ def pareto(points):
     return out
 
 
-def fit_score(cat_scores, weights, min_share=0.6):
+def fit_score(cat_scores, weights, min_share=0.6, priors=None):
     """Weighted alias fit from category scores ({cat: score|None}).
 
     Returns (fit, share) where share is the fraction of the alias's weight that had data,
-    or (None, share) when that is below `min_share`.
+    or (None, share) when that is below `min_share`. With `priors` ({cat: score}), a missing category
+    counts at its prior instead of having its weight spread over the others.
     """
     weights = {c: w for c, w in weights.items() if w > 0}
     total = math.fsum(weights.values())
@@ -87,7 +105,10 @@ def fit_score(cat_scores, weights, min_share=0.6):
     share = math.fsum(have.values()) / total if total else 0.0
     if not have or share < min_share:
         return None, round(share, 2)
-    return round(math.fsum(cat_scores[c] * w for c, w in have.items()) / math.fsum(have.values()), 1), round(share, 2)
+    vals = {c: cat_scores[c] for c in have}
+    if priors:
+        vals.update({c: priors[c] for c in weights if c not in have and priors.get(c) is not None})
+    return round(math.fsum(v * weights[c] for c, v in vals.items()) / math.fsum(weights[c] for c in vals), 1), round(share, 2)
 
 
 def eligible(row, alias, cost):
@@ -96,6 +117,9 @@ def eligible(row, alias, cost):
         return False
     cap = alias.get("max_cost")
     if cap is not None and cost > cap + 1e-12:
+        return False
+    floor = alias.get("min_cost")
+    if floor and cost < floor - 1e-12:
         return False
     req = alias.get("require") or []
     if "free" in req and not row["free"]:

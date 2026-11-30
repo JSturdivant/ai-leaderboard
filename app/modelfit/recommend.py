@@ -34,6 +34,7 @@ def build(snapshot, alias_picks, custom=()):
             })
         aliases[alias] = {
             "cap": p["cap"],
+            "floor": p.get("floor"),
             "require": p["require"],
             "min_context": p["min_context"],
             "custom_weights": alias in custom,

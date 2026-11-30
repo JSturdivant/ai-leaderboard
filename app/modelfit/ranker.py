@@ -400,7 +400,7 @@ def rank(snapshot, req, tri=None):
         if f["min_reliability"] is not None and (rel is None or rel < f["min_reliability"]):
             drop("below_min_reliability"); continue
         cat = {d: (m["scores"].get(d) or {}).get("s") for d in DIMENSIONS}
-        perf, share = sc.fit_score(cat, mix, 0.5)
+        perf, share = sc.fit_score(cat, mix, 0.5, (snapshot["config"].get("scoring") or {}).get("priors"))
         if "performance" in weights and perf is None:
             drop("insufficient_benchmark_data"); continue
         if f["min_benchmark_coverage"] is not None and share < f["min_benchmark_coverage"]:

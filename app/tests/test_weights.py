@@ -118,5 +118,33 @@ class AliasDefTests(unittest.TestCase):
                 W.parse_alias_def(name, raw, self.CATS)
 
 
+
+class FloorTests(unittest.TestCase):
+    def test_floors_validate_like_caps(self):
+        self.assertEqual(W.parse_floors({"Coding": 0.25, "Free": None, "Nope": 1}, {"aliases": {"Coding": {}, "Free": {}}}), {"Coding": 0.25, "Free": None})
+        for raw in ({"Nope": 1}, {"Coding": -1}, {"Coding": "1"}, [1]):
+            with self.assertRaises(ValueError, msg=repr(raw)):
+                W.parse_floors(raw, CFG, strict=True)
+        with self.assertRaisesRegex(ValueError, "cost floor"):
+            W.parse_floors({"Coding": -1}, CFG, strict=True)
+
+    def test_merge_sets_and_clears_a_floor(self):
+        a = dict(CFG["aliases"]["Coding"], min_cost=0.1)
+        self.assertEqual(W.merge_alias(a, None, floor=0.3)["min_cost"], 0.3)
+        self.assertNotIn("min_cost", W.merge_alias(a, None, floor=None))   # null = explicitly no floor
+        self.assertNotIn("min_cost", W.merge_alias(a, None, floor=0))
+        self.assertEqual(W.merge_alias(a, None, cap=2.0)["min_cost"], 0.1)  # untouched without a floor override
+        self.assertEqual(a["min_cost"], 0.1)                                # no mutation
+
+    def test_alias_definition_floor(self):
+        cats = {"chat": {}}
+        self.assertEqual(W.parse_alias_def("B", {"weights": {"chat": 1}, "max_cost": 1, "min_cost": 0.25}, cats)["min_cost"], 0.25)
+        self.assertNotIn("min_cost", W.parse_alias_def("B", {"weights": {"chat": 1}, "min_cost": 0}, cats))
+        self.assertNotIn("min_cost", W.parse_alias_def("F", {"weights": {"chat": 1}, "require": ["free"], "min_cost": 1}, cats))
+        for raw in ({"weights": {"chat": 1}, "min_cost": -1}, {"weights": {"chat": 1}, "max_cost": 0.5, "min_cost": 1}):
+            with self.assertRaises(ValueError, msg=repr(raw)):
+                W.parse_alias_def("B", raw, cats)
+
+
 if __name__ == "__main__":
     unittest.main()

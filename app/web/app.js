@@ -49,17 +49,17 @@
     const DEFAULTS = {
         dim: "cat:coding", blend: "3:1", fade: 90, hide: 0, q: "", labsOff: [], frontier: true, caps: true, grid: false, mineOnly: false,
         minScore: 50, fEfficient: false, fFree: false, fTools: false, fConfident: false,
-        sort: { key: "usd", dir: 1 }, capOverride: {}, current: {}, weights: {}, wOpen: {}, wCatOpen: {},
+        sort: { key: "usd", dir: 1 }, capOverride: {}, floorOverride: {}, current: {}, weights: {}, wOpen: {}, wCatOpen: {},
     };
     const P = loadPrefs();
     // View preferences live in this browser; weights, caps and current models live in the workspace (server).
     function loadPrefs() {
         let saved = {};
         try { saved = JSON.parse(localStorage.getItem(PREF_KEY) || "{}"); } catch (e) { /* ignore */ }
-        return { ...DEFAULTS, ...saved, weights: {}, capOverride: {}, current: {} };
+        return { ...DEFAULTS, ...saved, weights: {}, capOverride: {}, floorOverride: {}, current: {} };
     }
     function savePrefs() {
-        try { const { weights, capOverride, current, ...rest } = P; localStorage.setItem(PREF_KEY, JSON.stringify(rest)); } catch (e) { /* private mode */ }
+        try { const { weights, capOverride, floorOverride, current, ...rest } = P; localStorage.setItem(PREF_KEY, JSON.stringify(rest)); } catch (e) { /* private mode */ }
     }
     // ── plan helpers ────────────────────────────────────────────────────────────────
     const ent = () => (ME.workspace && ME.workspace.entitlements) || { features: {}, limits: {} };
@@ -246,6 +246,11 @@
         const { preset, ...def } = a;
         return stable(def) === stable(pre) && DATA.models.length && DATA.models[0].fit && name in DATA.models[0].fit;
     }
+    // Market priors: each use case's median score. An untested benchmark (or a missing use case) counts at the
+    // prior instead of being skipped, so thinly tested models are not flattered (same rules as scoring.py).
+    const priorOf = (c) => { const p = (DATA.config.scoring || {}).priors; return p && p[c] != null ? p[c] : null; };
+    // Use cases that count for an alias: weight > 0 and at least one benchmark still switched on.
+    const activeCats = (w) => Object.keys(w.cats).filter((c) => w.cats[c] > 0 && Object.values(w.metrics[c] || {}).some((x) => x > 0));
     // Category scores as this alias sees them (same rules as scoring.composite).
     function computeCats(m, w) {
         const sc = DATA.config.scoring, out = {};
@@ -255,17 +260,22 @@
             if (!have.length || total <= 0) continue;
             const haveW = fsum(have.map(([, x]) => x)), cov = haveW / total;
             if (cov < sc.min_coverage) continue;
-            out[c] = { s: round1(fsum(have.map(([k, x]) => x * m.metrics[k].s)) / haveW), cov: round2(cov), n: have.length, confident: cov >= sc.confident_coverage };
+            const raw = fsum(have.map(([k, x]) => x * m.metrics[k].s)) / haveW, prior = priorOf(c);
+            const s = prior == null ? raw : (raw * haveW + prior * (total - haveW)) / total;
+            out[c] = { s: round1(s), raw: round1(raw), cov: round2(cov), n: have.length, confident: cov >= sc.confident_coverage };
         }
         return out;
     }
     function computeFit(m, name) {
         const w = aliasWeights(name), cats = computeCats(m, w), a = DATA.config.aliases[name];
-        const used = Object.entries(w.cats).filter(([, x]) => x > 0), total = fsum(used.map(([, x]) => x));
+        const used = activeCats(w).map((c) => [c, w.cats[c]]), total = fsum(used.map(([, x]) => x));
         const have = used.filter(([c]) => cats[c]);
         const share = total > 0 ? fsum(have.map(([, x]) => x)) / total : 0;
         let fit = null;
-        if (have.length && share >= (a.min_share ?? 0.6)) fit = round1(fsum(have.map(([c, x]) => x * cats[c].s)) / fsum(have.map(([, x]) => x)));
+        if (have.length && share >= (a.min_share ?? 0.6)) {
+            const vals = used.map(([c, x]) => [cats[c] ? cats[c].s : priorOf(c), x]).filter(([v]) => v != null);
+            fit = round1(fsum(vals.map(([v, x]) => v * x)) / fsum(vals.map(([, x]) => x)));
+        }
         return { fit, share: round2(share), cats };
     }
     // {fit, share, cats} for a model under an alias's effective weights.
@@ -283,10 +293,17 @@
         if (o === undefined) return DATA.config.aliases[name].max_cost;
         return o === "none" ? null : o;
     }
+    function effectiveFloor(name) {
+        const o = P.floorOverride[name];
+        if (o === undefined) return DATA.config.aliases[name].min_cost || null;
+        return o === "none" ? null : o || null;
+    }
+    const aliasLimits = (name) => ({ ...DATA.config.aliases[name], max_cost: effectiveCap(name), min_cost: effectiveFloor(name) });
     function eligible(m, a) {
         const c = m._cost;
         if (c == null) return false;
         if (a.max_cost != null && c > a.max_cost + 1e-12) return false;
+        if (a.min_cost && c < a.min_cost - 1e-12) return false;
         const req = a.require || [];
         if (req.includes("free") && c !== 0) return false;
         if (req.includes("tools") && !m.tools) return false;
@@ -295,7 +312,7 @@
         return true;
     }
     function aliasState(name) {
-        const a = { ...DATA.config.aliases[name], max_cost: effectiveCap(name) };
+        const a = aliasLimits(name);
         const all = [], ok = [];
         let unscored = 0;
         for (const m of DATA.models) {
@@ -619,7 +636,7 @@
     }
     function topList(st, name) {
         const picks = topPicks(st);
-        if (!picks.length) return `<div class="pick-empty">No eligible model has enough benchmark data. Try raising the cap.</div>`;
+        if (!picks.length) return `<div class="pick-empty">No eligible model has enough benchmark data. Try ${effectiveFloor(name) ? "lowering the floor or " : ""}raising the cap.</div>`;
         const [first, ...rest] = picks, m = byId[first.id];
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
         const hero = `<div class="hero-pick"><div class="hp-label"><span>Top pick</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
@@ -695,7 +712,7 @@
         const lockNote = isGuest() ? `<div class="preview-note">${icon("info")}<span>Preview only.</span><a href="/signup">Sign up to save</a></div>`
             : !can("custom_weights") ? `<div class="preview-note">${icon("lock")}<span>Preview: saving custom weights is a Pro feature.</span><a data-upgrade="custom_weights">Upgrade</a></div>` : "";
         const cur = (DATA.config.current_models || {})[name] || "";
-        return `${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0.</p>
+        return `${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0: it counts at the market median for that dimension.</p>
             ${groups}
             <div class="w-actions"><button class="btn btn-sm" data-wreset="${esc(name)}" title="Back to this alias's default weights">Reset weights</button></div>
             <div class="cur-field"><span class="lbl">Model you use today</span><input type="text" list="modelList" data-current="${esc(name)}" value="${esc(cur)}" placeholder="e.g. openai/gpt-5.6-sol" ${isGuest() ? "disabled" : ""}></div>`;
@@ -763,11 +780,13 @@
     }
     const capsFromFile = (caps) => Object.fromEntries(Object.entries(caps || {}).map(([a, v]) => [a, v === null ? "none" : v]));
     const capsToFile = () => Object.fromEntries(Object.entries(P.capOverride).map(([a, v]) => [a, v === "none" ? null : v]));
+    const floorsToFile = () => Object.fromEntries(Object.entries(P.floorOverride).map(([a, v]) => [a, v === "none" ? null : v]));
     function adoptWorkspace(ws) {
         WS = ws;
         knownVersion = ws.version;
         P.weights = JSON.parse(JSON.stringify(ws.weights || {}));
         P.capOverride = capsFromFile(ws.caps);
+        P.floorOverride = capsFromFile(ws.floors);
         applyWorkspace(ws);
     }
     async function initWeights() {
@@ -775,7 +794,7 @@
         try {
             ME = await getJSON("/api/me");
         } catch (e) { ME = { authenticated: false, mode: "cloud" }; }
-        try { adoptWorkspace(await getJSON("/api/workspace")); } catch (e) { adoptWorkspace({ alias_defs: PRESETS, weights: {}, caps: {}, current_models: {}, version: 0 }); }
+        try { adoptWorkspace(await getJSON("/api/workspace")); } catch (e) { adoptWorkspace({ alias_defs: PRESETS, weights: {}, caps: {}, floors: {}, current_models: {}, version: 0 }); }
         renderChrome();
         if (!isGuest()) startWorkspaceWatcher();
         if (isGuest()) setSaveState("preview", "Preview · sign up to save");
@@ -794,7 +813,7 @@
         if (!dirty || isGuest()) return;
         if (saving) { saveTimer = setTimeout(() => saveNow(keepalive), 150); return; }  // one request at a time
         saving = true; dirty = false;
-        const sent = { weights: savableWeights(), caps: capsToFile() };
+        const sent = { weights: savableWeights(), caps: capsToFile(), floors: floorsToFile() };
         try {
             const r = await fetch("/api/workspace/tuning", {
                 method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" },
@@ -879,9 +898,10 @@
         return out.length ? `<div class="ac-reqs">${out.map((r) => `<span class="req">${esc(r)}</span>`).join("")}</div>` : "";
     }
     function aliasCard(name) {
-        const a = DATA.config.aliases[name], cap = effectiveCap(name), freeOnly = a.max_cost === 0 || (a.require || []).includes("free");
+        const a = DATA.config.aliases[name], cap = effectiveCap(name), floor = effectiveFloor(name), freeOnly = a.max_cost === 0 || (a.require || []).includes("free");
         const capUI = freeOnly ? `<span class="cap-free">Free only</span>`
-            : `<span class="cap">≤ $<input type="number" min="0" step="0.05" data-cap="${esc(name)}" value="${cap == null ? "" : cap}" placeholder="no cap" title="Blended $/M cap. Clear for no cap." aria-label="${esc(name)} cost cap"><button class="chip" data-capreset="${esc(name)}" title="Back to this alias's default cap" ${P.capOverride[name] === undefined ? "hidden" : ""}>↺</button></span>`;
+            : `<span class="cap">≥ $<input type="number" min="0" step="0.05" data-floor="${esc(name)}" value="${floor == null ? "" : floor}" placeholder="0" title="Blended $/M floor: cheaper models are left out, so this alias never just repeats a cheaper alias's pick. Clear for no floor." aria-label="${esc(name)} cost floor"><button class="chip" data-floorreset="${esc(name)}" title="Back to this alias's default floor" ${P.floorOverride[name] === undefined ? "hidden" : ""}>↺</button>
+                ≤ $<input type="number" min="0" step="0.05" data-cap="${esc(name)}" value="${cap == null ? "" : cap}" placeholder="no cap" title="Blended $/M cap. Clear for no cap." aria-label="${esc(name)} cost cap"><button class="chip" data-capreset="${esc(name)}" title="Back to this alias's default cap" ${P.capOverride[name] === undefined ? "hidden" : ""}>↺</button></span>`;
         const marks = [0.1, 1, 10].map((v) => `<span style="left:${capToPos(v)}%">$${v}</span>`).join("");
         const slider = freeOnly ? "" : `<div class="cap-slider"><input type="range" min="0" max="100" step="1" value="${capToPos(cap)}" data-capslider="${esc(name)}" aria-label="${esc(name)} cost cap">
             <div class="cap-marks"><span style="left:0">free</span>${marks}<span style="left:100%">no cap</span></div></div>`;
@@ -914,6 +934,9 @@
         if (input && document.activeElement !== input) input.value = cap == null ? "" : cap;
         if (sl && !skipSlider) sl.value = capToPos(cap);
         if (rs) rs.hidden = P.capOverride[name] === undefined;
+        const floor = effectiveFloor(name), fin = card.querySelector("[data-floor]"), frs = card.querySelector("[data-floorreset]");
+        if (fin && document.activeElement !== fin) fin.value = floor == null ? "" : floor;
+        if (frs) frs.hidden = P.floorOverride[name] === undefined;
     }
     let chartTimer = null;
     const redrawChartsSoon = () => { clearTimeout(chartTimer); chartTimer = setTimeout(renderCharts, 120); };
@@ -1029,34 +1052,41 @@
             return { cat: c, aw, metrics: ms.map(([k, x]) => ({ k, w: x, eff: aw * (x / totalMW) })) };
         }).filter((c) => c.metrics.length);
     }
-    // Decomposition of one model's fit into the points each benchmark adds. Weights are re-spread over
-    // whatever the model has, exactly as the Python build does, so the points add up to the fit (±0.1 rounding).
+    // Decomposition of one model's fit into the points each benchmark adds, exactly as the Python build does, so
+    // the points add up to the fit (±0.1 rounding). An untested benchmark or missing use case adds points at the
+    // market prior (priorPts) instead of having its weight re-spread over what the model has.
     function fitBreakdown(m, alias) {
         const w = aliasWeights(alias), cs = fitInfo(m, alias).cats;
-        const have = Object.keys(w.cats).filter((c) => w.cats[c] > 0 && cs[c]);
-        const totalAW = sumOf(have.map((c) => w.cats[c]));
-        const out = { have, aw: {}, catScore: {}, pts: {}, catPts: {} };
-        for (const c of have) {
-            const avail = Object.entries(w.metrics[c]).filter(([k, x]) => x > 0 && m.metrics[k] && m.metrics[k].s != null);
-            const totalMW = sumOf(avail.map(([, x]) => x));
-            out.aw[c] = w.cats[c] / totalAW; out.catScore[c] = cs[c].s; out.catPts[c] = 0;
+        const have = activeCats(w).filter((c) => cs[c]), filled = activeCats(w).filter((c) => !cs[c] && priorOf(c) != null);
+        const counted = [...have, ...filled], totalAW = sumOf(counted.map((c) => w.cats[c]));
+        const out = { have, filled, aw: {}, catScore: {}, pts: {}, catPts: {}, priorPts: {} };
+        for (const c of counted) {
+            const active = Object.entries(w.metrics[c]).filter(([, x]) => x > 0);
+            const avail = active.filter(([k]) => m.metrics[k] && m.metrics[k].s != null);
+            const prior = priorOf(c), useAll = prior != null;
+            const totalMW = sumOf((useAll ? active : avail).map(([, x]) => x)), missMW = sumOf(active.map(([, x]) => x)) - sumOf(avail.map(([, x]) => x));
+            out.aw[c] = w.cats[c] / totalAW; out.catScore[c] = cs[c] ? cs[c].s : prior; out.catPts[c] = 0;
+            if (!cs[c]) { out.priorPts[c] = out.aw[c] * prior; out.catPts[c] = out.priorPts[c]; continue; }
             for (const [k, x] of avail) { const p = out.aw[c] * (x / totalMW) * m.metrics[k].s; out.pts[c + "|" + k] = p; out.catPts[c] += p; }
+            if (useAll && missMW > 0) { out.priorPts[c] = out.aw[c] * (missMW / totalMW) * prior; out.catPts[c] += out.priorPts[c]; }
         }
         return out;
     }
     function whyNotRanked(m, alias) {
-        const a = { ...DATA.config.aliases[alias], max_cost: effectiveCap(alias) };
+        const a = aliasLimits(alias);
         if (fitOf(m, alias) == null) return `too little data (${pct0(fitCovOf(m, alias) || 0)} of this alias's weight; needs ${pct0(a.min_share ?? 0.6)})`;
         if (m._cost == null) return "no current price";
-        if (!eligible(m, a)) return a.max_cost != null && m._cost > a.max_cost ? `over the ${usd(a.max_cost)} cap` : "outside this alias's requirements";
+        if (!eligible(m, a)) return a.max_cost != null && m._cost > a.max_cost ? `over the ${usd(a.max_cost)} cap`
+            : a.min_cost && m._cost < a.min_cost ? `under the ${usd(a.min_cost)} floor` : "outside this alias's requirements";
         return null;
     }
     function fitExample(m, alias) {
         const fb = fitBreakdown(m, alias), cats = DATA.config.categories, w = aliasWeights(alias).cats;
         if (fitOf(m, alias) == null || !fb.have.length) return `<p class="muted">${esc(shortName(m))} has too little data for a ${esc(alias)} fit.</p>`;
-        const terms = fb.have.map((c) => `${esc(cats[c].short)} <b>${num1(fb.catScore[c])}</b> × ${pct0(fb.aw[c])}`).join(" + ");
-        const dropped = Object.keys(w).filter((c) => w[c] > 0 && !fb.have.includes(c)).map((c) => cats[c].short.toLowerCase());
-        return `<p class="example"><b>Worked example, ${esc(shortName(m))}:</b> ${terms} = <b>${num1(fitOf(m, alias))}</b>${dropped.length ? `<br><span class="muted">No ${esc(dropped.join(" / "))} score for this model, so that weight was spread over the others (which is why the percentages differ from the alias weights).</span>` : ""}</p>`;
+        const terms = [...fb.have, ...fb.filled].map((c) => `${esc(cats[c].short)}${fb.filled.includes(c) ? " <i>(market median)</i>" : ""} <b>${num1(fb.catScore[c])}</b> × ${pct0(fb.aw[c])}`).join(" + ");
+        const dropped = Object.keys(w).filter((c) => w[c] > 0 && !fb.have.includes(c) && !fb.filled.includes(c)).map((c) => cats[c].short.toLowerCase());
+        const filled = fb.filled.map((c) => cats[c].short.toLowerCase());
+        return `<p class="example"><b>Worked example, ${esc(shortName(m))}:</b> ${terms} = <b>${num1(fitOf(m, alias))}</b>${filled.length ? `<br><span class="muted">No ${esc(filled.join(" / "))} score for this model, so it counts at the market median rather than being skipped.</span>` : ""}${dropped.length ? `<br><span class="muted">No ${esc(dropped.join(" / "))} score for this model, so that weight was spread over the others (which is why the percentages differ from the alias weights).</span>` : ""}</p>`;
     }
     function openFit(alias, modelId) {
         fitState.alias = alias; fitState.model = modelId && byId[modelId] ? modelId : null;
@@ -1068,10 +1098,11 @@
         const alias = fitState.alias, a = DATA.config.aliases[alias];
         if (!a) return;
         const cats = DATA.config.categories, sc = DATA.config.scoring || { low_quantile: 0.05, high_quantile: 0.99, min_coverage: 0.35 };
-        const cols = fitColumns(alias), st = aliasState(alias), cap = effectiveCap(alias), mode = fitState.mode;
+        const hasPriors = !!(sc.priors && Object.keys(sc.priors).length);
+        const cols = fitColumns(alias), st = aliasState(alias), cap = effectiveCap(alias), floor = effectiveFloor(alias), mode = fitState.mode;
         const card = $("fitModal").querySelector(".modal-card"), keep = card.scrollTop;
         const weights = cols.map((c) => `${esc(cats[c.cat].short)} ${pct0(c.aw)}`).join(" · ");
-        const limits = [cap == null ? null : cap === 0 ? "free only" : `blended cost ≤ ${usd(cap)}/M`,
+        const limits = [floor ? `blended cost ≥ ${usd(floor)}/M` : null, cap == null ? null : cap === 0 ? "free only" : `blended cost ≤ ${usd(cap)}/M`,
             ...(a.require || []).filter((r) => r !== "free").map((r) => (r === "tools" ? "tool use" : r === "reasoning" ? "reasoning support" : r)),
             a.min_context ? `≥${Math.round(a.min_context / 1000)}k context` : null].filter(Boolean).join(", ") || "no limits";
         const exId = fitState.model || (st.top && st.top.id), ex = exId && byId[exId];
@@ -1093,16 +1124,16 @@
         const body = ids.map((id) => {
             const m = byId[id], fb = fitBreakdown(m, alias), why = whyNotRanked(m, alias), rk = ranked.indexOf(id);
             const cells = cols.map((c) => {
-                const counted = fb.have.includes(c.cat);
+                const counted = fb.have.includes(c.cat), filledCat = fb.filled.includes(c.cat);
                 const mc = c.metrics.map((x) => {
                     const d = m.metrics[x.k], meta = DATA.metrics[x.k];
-                    if (!d || d.s == null) return `<td class="num muted" title="${esc(meta.label)}: not tested">—</td>`;
+                    if (!d || d.s == null) return `<td class="num muted" title="${esc(meta.label)}: not tested${priorOf(c.cat) != null && (counted || filledCat) ? ` — counts at the ${esc(cats[c.cat].short)} market median (${num1(priorOf(c.cat))})` : ""}">—</td>`;
                     const tip = `${meta.label}: ${fmtRaw(d.v)} ${meta.unit} → ${d.s}/100 (weight ×${x.w})${d.how === "family" ? " · matched by model family" : ""}`;
                     if (!counted) return `<td class="num ghost" title="${esc(tip)} — not counted: too little data for this use case">${Math.round(d.s)}</td>`;
                     const shown = mode === "pts" ? fb.pts[c.cat + "|" + x.k].toFixed(1) : Math.round(d.s);
                     return `<td class="num" style="background:rgba(124,92,255,${(0.05 + d.s / 100 * 0.45).toFixed(2)})" title="${esc(tip)}">${shown}</td>`;
                 }).join("");
-                const sub = counted ? (mode === "pts" ? fb.catPts[c.cat].toFixed(1) : num1(fb.catScore[c.cat])) : "—";
+                const sub = counted || filledCat ? (mode === "pts" ? fb.catPts[c.cat].toFixed(1) : num1(fb.catScore[c.cat])) + (filledCat ? "*" : "") : "—";
                 return mc + `<td class="num sub">${sub}</td>`;
             }).join("");
             return `<tr class="${fitState.model === id ? "hl" : ""}"><td class="num muted">${rk >= 0 ? rk + 1 : "—"}</td>
@@ -1116,8 +1147,8 @@
             <p class="lead">Fit is a 0–100 score: the weighted average of the use-case scores, using this alias's weights — <b>${weights}</b>. Ranked among models that meet its limits (${esc(limits)}).</p>
             <ol class="steps">
               <li><b>Benchmark → 0–100.</b> Each benchmark is rescaled so the ${Math.round(sc.low_quantile * 100)}th percentile of every model you can currently buy ≈ 0 and the ${Math.round(sc.high_quantile * 100)}th ≈ 100 (the “0 → 100” column). That puts Elo, % correct and index scores on one scale.</li>
-              <li><b>Benchmarks → use-case score.</b> Weighted average of the benchmarks the model has, with the weights below. A use case only counts if the model has ≥ ${pct0(sc.min_coverage)} of its benchmark weight.</li>
-              <li><b>Use cases → fit.</b> Weighted average of the use-case scores. A missing score is never treated as 0: its weight is spread over the rest, and the model needs ≥ ${pct0(a.min_share ?? 0.6)} of this alias's weight (the <i>Data</i> column) to be ranked at all.</li>
+              <li><b>Benchmarks → use-case score.</b> Weighted average of the benchmarks, with the weights below. ${hasPriors ? "A benchmark the model wasn't tested on counts at the <i>market median</i> for that use case (neither 0 nor skipped), so a model is only credited for what it was actually tested on." : "Benchmarks the model wasn't tested on are skipped."} A use case only counts if the model has ≥ ${pct0(sc.min_coverage)} of its benchmark weight.</li>
+              <li><b>Use cases → fit.</b> Weighted average of the use-case scores. ${hasPriors ? "A missing use case counts at its market median (marked *)" : "A missing score is never treated as 0: its weight is spread over the rest"}, and the model needs ≥ ${pct0(a.min_share ?? 0.6)} of this alias's weight (the <i>Data</i> column) to be ranked at all.</li>
             </ol>
             ${ex ? fitExample(ex, alias) : ""}
             <h3>Benchmarks used</h3>
@@ -1340,7 +1371,8 @@
                 <div class="field"><label for="aName">Name</label><input type="text" id="aName" maxlength="32" placeholder="e.g. Summarizer" required></div>
                 <div id="customFields">
                     <div class="row2"><label class="field"><span class="lbl">Cost cap, $/M blended</span><input type="number" min="0" step="0.05" name="cap" placeholder="no cap"></label>
-                        <label class="field"><span class="lbl">Min context (tokens)</span><input type="number" min="0" step="1000" name="ctx" placeholder="any"></label></div>
+                        <label class="field"><span class="lbl">Cost floor, $/M blended</span><input type="number" min="0" step="0.05" name="floor" placeholder="none" title="Leave out models cheaper than this, e.g. so a premium alias never repeats a budget alias's pick"></label></div>
+                    <div class="row2" style="margin-top:12px"><label class="field"><span class="lbl">Min context (tokens)</span><input type="number" min="0" step="1000" name="ctx" placeholder="any"></label></div>
                     <div class="field" style="margin-top:12px"><span class="lbl">Requirements</span><div class="check-row"><label class="check"><input type="checkbox" name="tools"> Tool use</label><label class="check"><input type="checkbox" name="reasoning"> Reasoning</label><label class="check"><input type="checkbox" name="free"> Free only</label></div></div>
                     <div class="row2" style="margin-top:12px">${cats}</div>
                 </div>
@@ -1360,7 +1392,7 @@
             if (preset) body.preset = preset;
             else {
                 const num = (k) => (f[k].value === "" ? null : Number(f[k].value));
-                body.definition = { max_cost: num("cap"), min_context: num("ctx"), require: ["tools", "reasoning", "free"].filter((r) => f[r].checked),
+                body.definition = { max_cost: num("cap"), min_cost: num("floor"), min_context: num("ctx"), require: ["tools", "reasoning", "free"].filter((r) => f[r].checked),
                     weights: Object.fromEntries(Object.keys(DATA.config.categories).map((c) => [c, Number(f["w_" + c].value) || 0])), note: "Custom alias" };
             }
             try { const ws = await api("POST", "/api/workspace/aliases", body); closeDialog(); adoptWorkspace(ws); invalidateFit(); rerenderViews(); refreshMe(); toast(`Added ${body.name}`); }
@@ -1593,6 +1625,7 @@
             else if (t.dataset.lab) { const g = t.dataset.lab, i = P.labsOff.indexOf(g); if (i >= 0) P.labsOff.splice(i, 1); else P.labsOff.push(g); savePrefs(); renderControls(); renderCharts(); renderTable(); }
             else if (t.dataset.view) { P.dim = "alias:" + t.dataset.view; P.grid = false; savePrefs(); renderControls(); renderAliases(); renderTable(); chartsStale = true; location.hash = "#matrix"; if (currentView() === "matrix") renderCharts(); }
             else if (t.dataset.capreset) { delete P.capOverride[t.dataset.capreset]; scheduleSave(); refreshAlias(t.dataset.capreset); renderCharts(); }
+            else if (t.dataset.floorreset) { delete P.floorOverride[t.dataset.floorreset]; scheduleSave(); refreshAlias(t.dataset.floorreset); renderCharts(); }
             else if (t.dataset.wreset) resetWeights(t.dataset.wreset);
             else if (t.dataset.gloss) { if (P.view !== "methodology") location.hash = "#methodology"; setTimeout(() => goGlossary(t.dataset.gloss), 60); }
             else if (t.dataset.fitmode) { fitState.mode = t.dataset.fitmode; renderFit(); }
@@ -1621,6 +1654,11 @@
                 if (v === "") P.capOverride[name] = "none";
                 else if (Number.isFinite(n) && n >= 0) P.capOverride[name] = n;
                 scheduleSave(); refreshAlias(name); t.value = effectiveCap(name) ?? ""; renderCharts();
+            } else if (t.dataset.floor) {
+                const name = t.dataset.floor, v = t.value.trim(), n = Number(v);
+                if (v === "" || n === 0) P.floorOverride[name] = "none";
+                else if (Number.isFinite(n) && n > 0) P.floorOverride[name] = n;
+                scheduleSave(); refreshAlias(name); t.value = effectiveFloor(name) ?? ""; renderCharts();
             } else if (t.dataset.current) setCurrent(t.dataset.current, t.value.trim());
         });
         const on = (id, ev, fn) => $(id).addEventListener(ev, fn);

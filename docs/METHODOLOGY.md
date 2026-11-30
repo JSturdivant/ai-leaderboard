@@ -61,11 +61,17 @@ re-score from it (see [ARCHITECTURE.md](ARCHITECTURE.md)). Source caches live in
 
 1. Each metric is rescaled to 0–100 between its 5th and 99th percentile across currently purchasable
    models, so Elo, % and index scales can be averaged.
-2. A category score is the weighted mean of the metrics a model has, only if they carry ≥35% of that
-   category's weight. Below 60% it is flagged *thin*.
+2. A category score is the weighted mean of the category's metrics, only if the model has ones carrying
+   ≥35% of that category's weight. Below 60% it is flagged *thin*. A metric the model wasn't tested on
+   counts at the category's **market prior** (the median category score over distinct purchasable models),
+   so `score = coverage × mean of tested metrics + (1 − coverage) × prior`. Skipping untested metrics instead
+   would flatter thinly tested models: elite-only benchmarks (FrontierMath, ARC-AGI-2, HLE) are scaled against
+   mostly frontier models, so a mid-tier model tested on them scores low there while one never tested on
+   them simply avoids it. Set `"impute_missing": false` under `scoring` in config.json for the old behaviour.
 3. Alias fit = weighted mean of the category scores, using the alias's weights (the workspace's alias definition plus its tuning).
-   A missing score is never counted as 0: its weight is spread over the categories the model does have,
+   A missing score is never counted as 0: a missing category counts at its market prior,
    and the model needs ≥60% of the alias's weight (`min_share`, 40% for Free) to be ranked at all.
+   A category whose benchmarks an alias has all set to 0 is off for that alias (not filled with the prior).
    The fit dialog shows this exactly, including the points each benchmark adds to a model's fit.
    The browser recomputes fits for custom slider weights with the same rules and the same exactly-rounded
    arithmetic (`math.fsum`), so it matches what the build would produce for the same weights.
@@ -73,6 +79,14 @@ re-score from it (see [ARCHITECTURE.md](ARCHITECTURE.md)). Source caches live in
    stripped; flagged *family* in the detail view). There is no fuzzy matching.
 5. Reasoning-effort variants of one model collapse to the best score; Terminal-Bench uses the median
    across agent harnesses so one heavily tuned harness can't inflate a model.
+
+## Cost caps and floors
+
+An alias ranks purely by fit; cost only limits which models are eligible. `max_cost` is the cap and `min_cost`
+the floor (blended $/M). Caps alone nest (Cheap ⊂ Daily ⊂ Big ⊂ Jumbo), so whenever the cheapest strong model
+has the top fit every capped alias collapses onto it. A floor gives a premium alias its own band: the Big
+preset is $0.25–$1, so it can never just repeat Daily's pick. Workspaces override floors per alias like caps
+(`floors` in `PUT /api/workspace/tuning`, null = no floor).
 
 ## Limitations
 

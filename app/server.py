@@ -327,7 +327,7 @@ def guest_workspace():
     cfg = load_config()
     names = (cfg.get("workspace_defaults") or {}).get("starter_aliases") or list(cfg["aliases"])
     defs = {n: {**cfg["aliases"][n], "preset": n} for n in names if n in cfg["aliases"]}
-    return {"alias_defs": defs, "weights": {}, "caps": {}, "current_models": {}, "version": 0, "webhook": {"url": ""}}
+    return {"alias_defs": defs, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "version": 0, "webhook": {"url": ""}}
 
 
 def need_admin(ctx):
@@ -476,8 +476,8 @@ def api_tuning(h, ctx):
     write_limit(ctx)
     b = h.body()
     if not isinstance(b, dict) or "weights" not in b:
-        raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"weights": {...}, "caps": {...}}')
-    _, ver = tenants.save_tuning(ctx.ws, b["weights"], b.get("caps"))
+        raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"weights": {...}, "caps": {...}, "floors": {...}}')
+    _, ver = tenants.save_tuning(ctx.ws, b["weights"], b.get("caps"), b.get("floors"))
     return workspace_payload(ctx)
 
 
