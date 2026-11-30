@@ -1583,7 +1583,7 @@
             }
             else if (t.dataset.dim) { P.dim = t.dataset.dim; savePrefs(); rerenderViews(); }
             else if (t.dataset.lab) { const g = t.dataset.lab, i = P.labsOff.indexOf(g); if (i >= 0) P.labsOff.splice(i, 1); else P.labsOff.push(g); savePrefs(); renderControls(); renderCharts(); renderTable(); }
-            else if (t.dataset.view) { P.dim = "alias:" + t.dataset.view; P.grid = false; savePrefs(); renderControls(); renderAliases(); renderTable(); location.hash = "#matrix"; }
+            else if (t.dataset.view) { P.dim = "alias:" + t.dataset.view; P.grid = false; savePrefs(); renderControls(); renderAliases(); renderTable(); chartsStale = true; location.hash = "#matrix"; if (currentView() === "matrix") renderCharts(); }
             else if (t.dataset.capreset) { delete P.capOverride[t.dataset.capreset]; scheduleSave(); refreshAlias(t.dataset.capreset); renderCharts(); }
             else if (t.dataset.wreset) resetWeights(t.dataset.wreset);
             else if (t.dataset.gloss) { if (P.view !== "methodology") location.hash = "#methodology"; setTimeout(() => goGlossary(t.dataset.gloss), 60); }
