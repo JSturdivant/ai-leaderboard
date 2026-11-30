@@ -10,12 +10,13 @@ PLANS = {
     "free": {
         "label": "Free", "tagline": "For individuals exploring models",
         "price": {"month": 0, "year": 0},
-        "limits": {"aliases": 4, "api_keys": 1, "api_requests_per_day": 200, "gateway_requests_per_day": 100, "fallbacks": 1,
-                   "members": 1, "history_days": 7},
-        "features": {"routing_controls": False, "custom_weights": False, "custom_aliases": True, "webhooks": False, "csv_export": False,
+        "limits": {"aliases": UNLIMITED, "api_keys": UNLIMITED, "api_requests_per_day": UNLIMITED,
+                   "gateway_requests_per_day": UNLIMITED, "fallbacks": 5,
+                   "members": UNLIMITED, "history_days": UNLIMITED},
+        "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
                      "pick_history": True, "team": False, "priority_support": False},
-        "highlights": ["Live price × benchmark matrix", "Up to 4 model aliases", "Stable routes + 1 fallback per alias",
-                       "100 gateway requests / day", "200 API requests / day"],
+        "highlights": ["Live price × benchmark matrix", "Unlimited model aliases", "Stable routes + 5 fallbacks per alias",
+                       "Unlimited gateway and API requests", "Custom weights, webhooks, CSV export"],
     },
     "pro": {
         "label": "Pro", "tagline": "For builders routing real traffic", "popular": True,
