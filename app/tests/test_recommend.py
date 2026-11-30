@@ -27,7 +27,7 @@ class RecommendationContentTests(unittest.TestCase):
         self.assertEqual((pick["name"], pick["fit"], pick["released"]), (m["name"], m["fit"]["Cheap"], m["released"]))
         low = m["cost"]["lowest"]
         self.assertEqual(pick["cost"], {"blended": low["blended"], "input": low["in"], "output": low["out"],
-                                        "channel": low["channel"], "provider": low["provider"]})
+                                        "channel": low["channel"], "provider": low["provider"], "via": low["via"]})
 
     def test_freshness_and_basis_are_stated(self):
         self.assertEqual(set(self.recs["data_as_of"]), {"openrouter", "epoch"})

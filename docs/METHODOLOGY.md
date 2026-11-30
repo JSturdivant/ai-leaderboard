@@ -21,6 +21,15 @@ endpoint, and Nous Portal. To keep the comparison honest, it ignores batch prici
 unhealthy endpoints (status ≠ OK or <80% uptime) and *third-party* 4-bit endpoints (benchmarks were run on
 full-precision serving). A lab's own endpoint is never excluded. All of that is in `config.json`.
 
+**Approved providers** (`config.json` → `approved_providers`) limit where models may be bought: a list of
+provider ids such as `openrouter`, `nous`, `anthropic`, `openai`, `google` (the catalogue and the LiteLLM keys
+each lab id maps to are in `app/modelfit/providers.py`; add or relabel entries with `provider_catalog`). Every
+price carries `via`, the provider you would pay: `openrouter` for any OpenRouter endpoint (the lab's own serving
+there included), `nous` for Nous Portal, the lab id for a direct list price. Prices from unapproved providers are
+dropped before the lowest is chosen, and a model with no approved price leaves the snapshot, so picks, the matrix,
+the leaderboard, the ranking API and the gateway only see models you can buy through an approved provider. Leave
+the key out (or include `"*"`) to approve everything; editing it triggers a rebuild, no refetch needed.
+
 ## Keeping it fresh
 
 Each source has its own interval (`config.json` → `refresh.intervals_minutes`): OpenRouter and Nous every

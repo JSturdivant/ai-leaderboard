@@ -118,6 +118,7 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
             <tr><td><code>fit</code></td><td>0–100: weighted average of the use-case scores with the alias's weights.</td></tr>
             <tr><td><code>cost.blended</code></td><td>$ per million tokens at the workspace cost basis (default 3 input : 1 output), cheapest channel.</td></tr>
             <tr><td><code>cost.channel</code></td><td><code>primary</code> (the lab itself), <code>openrouter</code> or <code>nous</code>.</td></tr>
+            <tr><td><code>cost.via</code></td><td>The approved provider you would pay: <code>openrouter</code>, <code>nous</code>, or a lab id such as <code>anthropic</code> for its direct list price. Only models sold through the deployment's approved providers are ever picked; the list is echoed as <code>approved_providers</code>.</td></tr>
             <tr><td><code>current</code></td><td>When you set the model an alias uses today: its rank and up to three cheaper-or-equal, better options.</td></tr></table>
 
         <h2 id="alias">One alias</h2>

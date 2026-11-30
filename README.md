@@ -19,6 +19,9 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
+* **Approved providers:** `approved_providers` in `app/config.json` lists the routers and lab APIs you may buy
+  through (OpenRouter, Nous Portal, Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…). Only their prices count,
+  and only models sold through them are ranked, picked or routed.
 * **Alias config & MCP:** `GET /v1/aliases/config` downloads every alias's current model and fallbacks (JSON, or
   dotenv with `?format=env`; ETag for cheap polling). Agents can get the same through MCP: the hosted endpoint
   `POST /mcp` (Streamable HTTP, API key as bearer token) or the stdlib stdio bridge served at
@@ -60,7 +63,8 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 | `app/refresh.py` | CLI: refresh market data, rebuild, print picks (`--report`) |
 | `app/modelfit/` | data pipeline, scoring, and the SaaS layer (auth, plans, billing, tenants) |
 | `app/web/` | landing, pricing, sign-in, API docs, and the app (vanilla JS + vendored Chart.js) |
-| `app/config.json` | data sources, benchmark weights, alias presets (no secrets) |
+| `app/config.json` | data sources, approved providers, benchmark weights, alias presets (no secrets) |
+| `app/modelfit/providers.py` | the provider catalogue and the approved-provider filter |
 | `app/modelfit/ranker.py`, `triage.py` | the ranking API and the request classifier |
 | `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
