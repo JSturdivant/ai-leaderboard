@@ -237,5 +237,58 @@ class AliasScoringTests(unittest.TestCase):
         self.assertAlmostEqual(a["fit"]["Cheap"], expect, places=1)
 
 
+def build_with(approved):
+    c = cfg()
+    if approved is not None:
+        c["approved_providers"] = approved
+    with mock.patch.object(B, "load_raw", side_effect=lambda n: RAW.get(n)), mock.patch.object(B, "load_status", return_value={}):
+        d = B.build(c, now=NOW)
+    return d, {m["id"]: m for m in d["models"]}
+
+
+class ApprovedProviderTests(unittest.TestCase):
+    def test_unset_approves_everything_and_tags_where_each_price_is_bought(self):
+        d, by = build_with(None)
+        self.assertTrue(d["config"]["providers"]["all"])
+        ch = by["acme/alpha-1"]["cost"]["channels"]
+        self.assertEqual({c["via"] for c in ch["openrouter"]}, {"openrouter"})
+        self.assertEqual([c["via"] for c in ch["nous"]], ["nous"])
+        self.assertEqual(by["acme/alpha-1"]["cost"]["lowest"]["via"], "nous")
+        self.assertEqual(build_with(["*"])[1].keys(), by.keys())
+
+    def test_openrouter_only(self):
+        d, by = build_with(["openrouter"])
+        self.assertNotIn("acme/nous-only", by)  # sold only on Nous Portal
+        alpha = by["acme/alpha-1"]["cost"]
+        self.assertNotIn("nous", alpha["channels"])
+        self.assertEqual((alpha["lowest"]["channel"], alpha["lowest"]["provider"], alpha["lowest"]["via"]), ("openrouter", "OkHost", "openrouter"))
+        # the lab's own serving on OpenRouter is still bought through OpenRouter
+        self.assertEqual({c["via"] for c in alpha["channels"]["primary"]}, {"openrouter"})
+        self.assertEqual(d["config"]["providers"]["approved"], ["openrouter"])
+        self.assertFalse(d["config"]["providers"]["all"])
+
+    def test_direct_lab_only_keeps_models_with_a_list_price(self):
+        # alpha-1's direct list price ties with the lab's OpenRouter endpoint and is pruned when both are approved;
+        # filtering happens before pruning, so it is the price used here
+        d, by = build_with(["acme_direct"])
+        self.assertEqual(set(by), {"acme/alpha-1"})
+        low = by["acme/alpha-1"]["cost"]["lowest"]
+        self.assertEqual((low["channel"], low["provider"], low["via"]), ("primary", "acme_direct (list price)", "acme_direct"))
+        self.assertEqual(list(by["acme/alpha-1"]["cost"]["channels"]), ["primary"])
+
+    def test_picks_are_limited_to_approved_models(self):
+        d, by = build_with(["nous"])
+        self.assertEqual(set(by), {"acme/alpha-1", "acme/nous-only"})
+        for picks in d["alias_picks"].values():
+            self.assertTrue(set(picks["ranked"]) <= set(by))
+            self.assertTrue(set(picks["shortlist"]) <= set(by))
+        self.assertNotIn("acme/gamma-2", d["alias_picks"]["Cheap"]["ranked"])  # only sold via OpenRouter
+
+    def test_empty_list_approves_nothing(self):
+        d, by = build_with([])
+        self.assertEqual(by, {})
+        self.assertEqual(d["alias_picks"]["Cheap"]["shortlist"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

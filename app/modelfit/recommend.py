@@ -7,7 +7,7 @@ benchmark and price data, the workspace's weights and its cost caps, at the snap
 import datetime as dt
 
 NOTE = ("picks[0] is the recommendation for each alias; 'model' is the OpenRouter-style id, and "
-        "cost.channel/provider say where it is cheapest right now.")
+        "cost.channel/provider say where it is cheapest right now, and cost.via which approved provider sells it.")
 
 
 def _iso(ts):
@@ -30,7 +30,7 @@ def build(snapshot, alias_picks, custom=()):
                 "fit": p["fit_of"][mid],
                 "released": m["released"],
                 "cost": {"blended": low["blended"], "input": low["in"], "output": low["out"],
-                         "channel": low["channel"], "provider": low["provider"]},
+                         "channel": low["channel"], "provider": low["provider"], "via": low.get("via")},
             })
         aliases[alias] = {
             "cap": p["cap"],
@@ -47,6 +47,7 @@ def build(snapshot, alias_picks, custom=()):
         "generated_at": snapshot["generated_at"],
         "note": NOTE,
         "cost_basis": snapshot["config"]["blend"],
+        "approved_providers": (snapshot["config"].get("providers") or {}).get("approved"),
         "data_as_of": {name: _iso(s["fetched_at"]) for name, s in snapshot["sources"].items() if s.get("fetched_at")},
         "aliases": aliases,
     }

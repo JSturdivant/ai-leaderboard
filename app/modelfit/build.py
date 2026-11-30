@@ -18,6 +18,7 @@ from .sources import SOURCES
 from .store import load_raw, load_status
 from .util import log, write_json_atomic
 from . import modelmeta
+from . import providers as prov
 from . import picks as picks_mod
 
 _write_lock = threading.Lock()
@@ -82,7 +83,8 @@ def _endpoint_cands(eps, cost_cfg, vendor, first_party_only=False):
         if e.get("quant") in bad_quant and not first:
             continue
         note = e.get("quant") if e.get("quant") not in (None, "unknown") else None
-        out.append({"in": e["in"], "out": e["out"], "provider": e.get("provider") or "?", "note": note, **_cache_fields(e)})
+        out.append({"in": e["in"], "out": e["out"], "provider": e.get("provider") or "?", "note": note, "via": prov.OPENROUTER,
+                    **_cache_fields(e)})
     return _minimal(out)
 
 
@@ -121,6 +123,8 @@ def build(cfg, now=None):
     cost_cfg, sc_cfg = cfg["cost"], cfg["scoring"]
     blend = cost_cfg["blend"]
     exclude = set(cost_cfg.get("exclude_variants") or [])
+    approved = prov.approved(cfg)  # None = every provider; otherwise prices come only from these
+    or_ok, nous_ok = prov.allows(approved, prov.OPENROUTER), prov.allows(approved, prov.NOUS)
 
     raws = {name: load_raw(name) for name in SOURCES}
     or_raw, nous_raw, ll_raw = raws["openrouter"], raws["nous"], raws["litellm"]
@@ -162,23 +166,24 @@ def build(cfg, now=None):
                 "_hf": (om or {}).get("hf"),
             }
 
-    # ── 2. prices from the three channels, then the lowest ───────────────────────────
+    # ── 2. prices from the three channels (approved providers only), then the lowest ─
     for mid, row in list(rows.items()):
         om, nm = or_models.get(mid), nous_models.get(mid)
         chan = {c: [] for c in CHANNELS}
-        if om:
+        if om and or_ok:
             eps = or_eps.get(mid)
             if eps is None:  # endpoint list not fetched: fall back to the catalogue price
                 if _price_ok(om.get("in"), om.get("out")):
-                    chan["openrouter"] = [{"in": om["in"], "out": om["out"], "provider": "catalogue price", "note": None, **_cache_fields(om)}]
+                    chan["openrouter"] = [{"in": om["in"], "out": om["out"], "provider": "catalogue price", "note": None,
+                                           "via": prov.OPENROUTER, **_cache_fields(om)}]
             else:
                 chan["openrouter"] = _endpoint_cands(eps, cost_cfg, row["vendor"])
                 chan["primary"] += _endpoint_cands(eps, cost_cfg, row["vendor"], first_party_only=True)
-        if nm and _price_ok(nm.get("in"), nm.get("out")):
+        if nm and nous_ok and _price_ok(nm.get("in"), nm.get("out")):
             note = None
             if nm.get("orig_in") is not None and nm["orig_in"] > nm["in"] + 1e-12:
                 note = f"promo (was ${nm['orig_in']:g}/${nm['orig_out']:g})"
-            chan["nous"] = [{"in": nm["in"], "out": nm["out"], "provider": "Nous Portal", "note": note}]
+            chan["nous"] = [{"in": nm["in"], "out": nm["out"], "provider": "Nous Portal", "note": note, "via": prov.NOUS}]
         if _variant(mid) != "free":
             cands = [row["base"], row["canonical"] or ""]
             cands_s = [slug(c) for c in cands if c]
@@ -187,18 +192,21 @@ def build(cfg, now=None):
             )
             if hits:  # only the model's own lab counts as a primary source (not e.g. a host re-listing it)
                 chan["primary"] += _minimal(
-                    [{"in": h["in"], "out": h["out"], "provider": f"{h['provider']} (list price)", "note": None, **_cache_fields(h)}
+                    [{"in": h["in"], "out": h["out"], "provider": f"{h['provider']} (list price)", "note": None,
+                      "via": prov.litellm_via(cfg, h["provider"]), **_cache_fields(h)}
                      for h in hits
-                     if _price_ok(h["in"], h["out"]) and row["vendor"] in vendors_of.get(h["provider"], [])]
+                     if _price_ok(h["in"], h["out"]) and row["vendor"] in vendors_of.get(h["provider"], [])
+                     and prov.allows(approved, prov.litellm_via(cfg, h["provider"]))]
                 )
         chan["primary"] = _minimal(chan["primary"]) if chan["primary"] else []
         flat = [(sc.blended(c["in"], c["out"], blend), CHANNELS.index(ch), ch, c) for ch in CHANNELS for c in chan[ch]]
         if not flat:
-            del rows[mid]  # nothing to buy it from right now
+            del rows[mid]  # nothing to buy it from right now (through an approved provider)
             continue
         b, _, ch, c = min(flat, key=lambda t: (t[0], t[1]))
         row["cost"] = {
-            "lowest": {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"]},
+            "lowest": {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"],
+                       "via": c.get("via")},
             "channels": {k: v[:6] for k, v in chan.items() if v},
         }
         row["free"] = b == 0
@@ -334,6 +342,7 @@ def build(cfg, now=None):
             "aliases": aliases,
             "vendors": cfg.get("vendors") or {},
             "cache": cfg.get("cache") or {},
+            "providers": prov.describe(cfg),
             "current_models": cfg.get("current_models") or {},
             "age": cfg["age"],
             "score_floor_for_ratio": sc_cfg["score_floor_for_ratio"],

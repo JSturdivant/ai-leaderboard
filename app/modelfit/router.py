@@ -114,7 +114,8 @@ def model_brief(m, fit=None):
     orc = m["cost"]["channels"].get("openrouter") or []
     return {"model": m["id"], "name": m["name"], "fit": fit, "context": m.get("ctx"), "tools": m.get("tools"),
             "reasoning": m.get("reasoning"),
-            "cost": {"blended": low["blended"], "input": low["in"], "output": low["out"], "channel": low["channel"], "provider": low["provider"]},
+            "cost": {"blended": low["blended"], "input": low["in"], "output": low["out"], "channel": low["channel"], "provider": low["provider"],
+                     "via": low.get("via")},
             "gateway": bool(orc)}
 
 

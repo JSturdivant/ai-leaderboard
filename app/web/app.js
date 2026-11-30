@@ -7,6 +7,12 @@
 
     const CHANNELS = ["primary", "openrouter", "nous"];
     const CHANNEL_NAME = { primary: "primary", openrouter: "OpenRouter", nous: "Nous Portal" };
+    const providerLabel = (id) => (((DATA.config.providers || {}).catalog || {})[id] || {}).label || id;
+    function approvedText() {
+        const p = DATA.config.providers;
+        if (!p || p.all) return "every provider";
+        return p.approved.length ? p.approved.map(providerLabel).join(", ") : "no providers";
+    }
     const FREE_X = 0.004; // where cost-0 models sit on the log axis
     const X_MIN = 0.003;
     const LAB_NAMES = {
@@ -993,7 +999,7 @@
             <div class="sub">${esc(m.id)} · released ${esc(m.released || "?")}${age(m) != null ? ` (${age(m)} days ago)` : ""} · context ${m.ctx ? Math.round(m.ctx / 1000) + "k" : "?"}</div>
             <div class="detail-cols">
               <div><h4>Cost by channel ($/M tokens)</h4><table class="plain"><tr><th>Channel</th><th>Provider</th><th class="num">In</th><th class="num">Out</th><th class="num">Blend</th></tr>
-                ${costRows.map((r) => `<tr class="${Math.abs(r.v - best) < 1e-12 ? "best" : ""}"><td>${CHANNEL_NAME[r.ch]}</td><td>${esc(r.c.provider)}${r.c.note ? ` <span class="muted">· ${esc(r.c.note)}</span>` : ""}</td><td class="num">${usd(r.c.in)}</td><td class="num">${usd(r.c.out)}</td><td class="num">${usd(r.v)}</td></tr>`).join("")}</table></div>
+                ${costRows.map((r) => `<tr class="${Math.abs(r.v - best) < 1e-12 ? "best" : ""}"><td>${CHANNEL_NAME[r.ch]}${r.ch === "primary" && r.c.via ? ` <span class="muted">· via ${esc(providerLabel(r.c.via))}</span>` : ""}</td><td>${esc(r.c.provider)}${r.c.note ? ` <span class="muted">· ${esc(r.c.note)}</span>` : ""}</td><td class="num">${usd(r.c.in)}</td><td class="num">${usd(r.c.out)}</td><td class="num">${usd(r.v)}</td></tr>`).join("")}</table></div>
               <div><h4>Category scores</h4><table class="plain"><tr><th>Category</th><th class="num">Score</th><th class="num">Coverage</th><th class="num">$/100 pts</th></tr>
                 ${Object.entries(cats).map(([k, c]) => { const x = m.scores[k]; return `<tr><td>${esc(c.label)}</td>${x ? `<td class="num">${num1(x.s)}</td><td class="num">${Math.round(x.cov * 100)}% · ${x.n}</td><td class="num">${usd(usd100(m._cost, x.s))}</td>` : '<td class="num muted">—</td><td class="num muted">too little data</td><td></td>'}</tr>`; }).join("")}</table>
                 <h4 style="margin-top:12px">Alias fit</h4><div class="chip-row">${Object.keys(DATA.config.aliases).map((a) => `<button class="chip active" data-fit="${esc(a)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?">${esc(a)} ${fitOf(m, a) == null ? "—" : num1(fitOf(m, a))}</button>`).join("")}</div></div>
@@ -1139,6 +1145,7 @@
             <p>Each metric is rescaled to 0–100 between its ${Math.round(sc.low_quantile * 100)}th and ${Math.round(sc.high_quantile * 100)}th percentile across currently purchasable models, so Elo, % and index scales can be averaged.</p>
             <p>A category score is the weighted mean of the metrics a model has (weights ×n, tunable per alias), shown only if they carry ≥${Math.round(sc.min_coverage * 100)}% of the category's weight. Under ${Math.round(sc.confident_coverage * 100)}% is flagged <i>thin</i>.</p>
             <p>Lowest cost = cheapest of primary-provider list price, OpenRouter's cheapest healthy endpoint, and Nous Portal. Batch, priority/flex tiers and third-party 4-bit endpoints are excluded.</p>
+            <p>Approved providers: ${esc(approvedText())}. Only their prices count, and only models sold through them are shown or picked.</p>
             <p>Reasoning models spend extra output tokens, so per-token cost understates their real cost per task.</p></div>`;
     }
     function renderSources(st) {
@@ -1166,7 +1173,8 @@
             ["Benchmark score, 0–100", `Raw benchmark values are rescaled so the ${lo}th percentile of models you can buy ≈ 0 and the ${hi}th ≈ 100. That is relative to today's field rather than an absolute grade, so scores shift a little as new models arrive.`],
             ["Data (coverage)", "The share of an alias's weight that a model actually has scores for. A missing benchmark is never counted as 0: its weight is spread over the rest. Models below the alias's minimum share aren't ranked."],
             ["Thin", `Fewer benchmarks than usual (under ${Math.round(sc.confident_coverage * 100)}% of the weight) stand behind the score, so treat it as a rougher estimate. Drawn as a hollow dot on the matrix.`],
-            ["Lowest available cost", "The cheapest of three channels: the lab's own price (primary), OpenRouter's cheapest healthy endpoint, and Nous Portal. Batch pricing, priority/flex tiers, unhealthy endpoints and third-party 4-bit endpoints are excluded."],
+            ["Lowest available cost", `The cheapest of three channels: the lab's own price (primary), OpenRouter's cheapest healthy endpoint, and Nous Portal, counting only approved providers (${approvedText()}). Batch pricing, priority/flex tiers, unhealthy endpoints and third-party 4-bit endpoints are excluded.`],
+            ["Approved providers", "The routers and lab APIs this deployment may buy through (config.json → approved_providers). Prices from anyone else are ignored, and a model with no approved price is left out of picks, the matrix, the leaderboard, the ranking API and the gateway."],
             ["Blended cost", "Input and output prices combined into one $/M tokens figure at a chosen ratio (default 3 input : 1 output). Input-only and output-only views are available from the cost-basis menu."],
             ["$ / 100 pts", "Blended $/M tokens ÷ score × 100: what 100 points of capability would cost at that model's efficiency. Lower is better; free models show Free."],
             ["Efficiency frontier", "Models for which nothing else is both cheaper (or equal) and better. Drawn as the dashed line on the matrix."],

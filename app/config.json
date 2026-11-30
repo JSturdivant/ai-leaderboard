@@ -95,6 +95,24 @@
       ]
     }
   },
+  "approved_providers": [
+    "openrouter",
+    "nous",
+    "openai",
+    "anthropic",
+    "google",
+    "xai",
+    "deepseek",
+    "mistral",
+    "moonshot",
+    "zai",
+    "minimax",
+    "alibaba",
+    "meta",
+    "tencent",
+    "xiaomi",
+    "cohere"
+  ],
   "scoring": {
     "low_quantile": 0.05,
     "high_quantile": 0.99,
