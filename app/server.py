@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import auth, billing, build, db, plans, ranker, ratelimit, router, settings, tenants, triage
+from modelfit import aliasconfig, auth, billing, build, db, mcp, plans, ranker, ratelimit, router, settings, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -735,6 +735,89 @@ def v1_route(h, ctx, alias):
     etag = f'"{ctx.ws["id"]}-{out["version"]}-{out["model"]}"'
     hdrs.update({"ETag": etag, "Cache-Control": f"private, max-age={min(router.TTL, 60)}"})
     return HTTPStatus.OK, out, hdrs
+
+
+# ── alias config download (/v1/aliases/config) and the MCP server (/mcp) ─────────────────
+def public_base(h):
+    s = settings.get()
+    return s.base_url or f"http://{h.headers.get('Host') or 'localhost'}"
+
+
+@route("GET", "/v1/aliases/config", "key")
+def v1_alias_config(h, ctx):
+    """The latest alias config to download: every alias's current model and fallbacks (?format=json|env, ?aliases=a,b)."""
+    fmt = (h.query.get("format") or "json").lower()
+    if fmt not in aliasconfig.FORMATS:
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"format must be one of {', '.join(aliasconfig.FORMATS)}")
+    hdrs = metered(h, ctx)
+    only = [a.strip() for a in (h.query.get("aliases") or "").split(",") if a.strip()] or None
+    cfg = aliasconfig.build(ctx.ws, _snap_or_503(), public_base(h), only)
+    etag = f'"{cfg["etag"]}-{fmt}"'
+    hdrs.update({"ETag": etag, "Cache-Control": f"private, max-age={min(router.TTL, 60)}", "X-Modelfit-Config-Version": str(cfg["version"])})
+    if h.query.get("download") in ("1", "true", "yes"):
+        hdrs["Content-Disposition"] = f'attachment; filename="modelfit-aliases.{fmt}"'
+    if etag in [t.strip() for t in (h.headers.get("If-None-Match") or "").split(",")]:
+        h.send_response(HTTPStatus.NOT_MODIFIED)
+        for k, v in hdrs.items():
+            h.send_header(k, v)
+        h.end_headers()
+        return None
+    body, ctype = aliasconfig.render(cfg, fmt)
+    h.send_response(HTTPStatus.OK)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(body)))
+    for k, v in hdrs.items():
+        h.send_header(k, v)
+    h.end_headers()
+    h.wfile.write(body)
+    return None
+
+
+class McpBackend:
+    """What the MCP tools read, for one authenticated workspace. Every data read counts as one API request."""
+
+    def __init__(self, h, ctx):
+        self.h, self.ctx = h, ctx
+
+    def _snap(self):
+        try:
+            metered(self.h, self.ctx)
+            return _snap_or_503()
+        except ApiError as e:
+            raise RuntimeError(str(e)) from None
+
+    def config(self, only=None):
+        return aliasconfig.build(self.ctx.ws, self._snap(), public_base(self.h), only)
+
+    def resolve(self, alias, needs):
+        snap = self._snap()
+        _ensure_routes(self.ctx.ws, snap)
+        return router.resolve(self.ctx.ws, alias, snap, needs)
+
+
+@route("POST", "/mcp", "key")
+def mcp_post(h, ctx):
+    """MCP over Streamable HTTP (stateless, JSON responses). Authenticate with 'Authorization: Bearer mf_live_...'."""
+    if not h._origin_ok():  # the MCP spec requires Origin validation (DNS rebinding)
+        raise ApiError(HTTPStatus.FORBIDDEN, "forbidden origin")
+    try:
+        length = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        length = -1
+    if not 0 < length <= MAX_BODY:
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"expected a JSON-RPC body of at most {MAX_BODY // 1024} KB")
+    out = mcp.handle(h.rfile.read(length), McpBackend(h, ctx))
+    if out is None:  # notifications only
+        h.send_response(HTTPStatus.ACCEPTED)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return None
+    return out
+
+
+@route("GET", "/mcp")
+def mcp_other(h, ctx):
+    raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "this MCP endpoint is stateless: POST JSON-RPC messages to /mcp")
 
 
 def oai_error(h, status, message, code=None, headers=None, **extra):
