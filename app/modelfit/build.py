@@ -114,6 +114,21 @@ def _aggregate(metric, recs):
     return {"v": top["value"], "label": top["label"], "n": len(recs)}
 
 
+def category_priors(rows, norms, cat_w, sc_cfg):
+    """{category: median skip-style score} over distinct models (a model sold paid and ':free' counts once)."""
+    out = {}
+    for cat, w in cat_w.items():
+        by_base = {}
+        for mid, row in rows.items():
+            res = sc.composite(norms[mid], w, sc_cfg["min_coverage"], sc_cfg["confident_coverage"]) if w else None
+            if res:
+                by_base[row["base"]] = res["raw"]
+        m = sc.median(by_base.values())
+        if m is not None:
+            out[cat] = round(m, 1)
+    return out
+
+
 # ── build ─────────────────────────────────────────────────────────────────────────────
 def build(cfg, now=None):
     now = now or time.time()
@@ -253,16 +268,23 @@ def build(cfg, now=None):
 
     # ── 5. category scores, $/intelligence, efficiency frontier ──────────────────────
     cats = cfg["categories"]
+    cat_w = {cat: {m: wt for m, wt in c["metrics"].items() if m in scales} for cat, c in cats.items()}
+    norms = {}
     for mid, row in rows.items():
         for metric, d in values[mid].items():
             if metric in scales:
                 d["s"] = round(sc.normalize(d["v"], scales[metric]), 1)
         row["metrics"] = values[mid]
-        norm = {m: d.get("s") for m, d in values[mid].items()}
+        norms[mid] = {m: d.get("s") for m, d in values[mid].items()}
+    # Priors: each category's median (skip-style) score over distinct purchasable models. An untested benchmark
+    # then counts at the market median instead of being skipped, so thinly tested models are not flattered.
+    priors = category_priors(rows, norms, cat_w, sc_cfg) if sc_cfg.get("impute_missing", True) else {}
+    sc_cfg = {**sc_cfg, "priors": priors}
+    for mid, row in rows.items():
+        norm = norms[mid]
         row["scores"], row["usd_per_100"] = {}, {}
-        for cat, c in cats.items():
-            w = {m: wt for m, wt in c["metrics"].items() if m in scales}
-            res = sc.composite(norm, w, sc_cfg["min_coverage"], sc_cfg["confident_coverage"]) if w else None
+        for cat, w in cat_w.items():
+            res = sc.composite(norm, w, sc_cfg["min_coverage"], sc_cfg["confident_coverage"], priors.get(cat)) if w else None
             if res:
                 row["scores"][cat] = res
                 row["usd_per_100"][cat] = round(
@@ -337,7 +359,8 @@ def build(cfg, now=None):
             "current_models": cfg.get("current_models") or {},
             "age": cfg["age"],
             "score_floor_for_ratio": sc_cfg["score_floor_for_ratio"],
-            "scoring": {k: sc_cfg[k] for k in ("low_quantile", "high_quantile", "min_coverage", "confident_coverage")},
+            "scoring": {**{k: sc_cfg[k] for k in ("low_quantile", "high_quantile", "min_coverage", "confident_coverage")},
+                        "priors": sc_cfg["priors"]},
         },
         "sources": sources,
         "metrics": metric_meta,

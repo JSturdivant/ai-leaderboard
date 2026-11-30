@@ -129,7 +129,7 @@ body (prompt? messages? task? weights? limits? filters?)
 ## Data model
 
 ```
-users ─┬─< members >─┬─ workspaces ── ws_settings (alias_defs, weights, caps, current_models, webhook; version)
+users ─┬─< members >─┬─ workspaces ── ws_settings (alias_defs, weights, caps, floors, current_models, webhook; version)
        │             │              ├─ ws_recommendations (latest picks JSON)
        └─< sessions ─┘              ├─< pick_history (alias, from, to, at)
                                     ├─< api_keys (hashed, prefix, last_used)

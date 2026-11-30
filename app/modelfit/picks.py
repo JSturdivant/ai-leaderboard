@@ -23,10 +23,24 @@ def alias_cat_scores(row, alias_def, cats, scaled, sc_cfg):
     for c, c_cfg in cats.items():
         if c in over:
             w = {m: wt for m, wt in {**c_cfg["metrics"], **over[c]}.items() if m in scaled}
-            res = sc.composite(norm, w, sc_cfg["min_coverage"], sc_cfg["confident_coverage"]) if w else None
+            res = sc.composite(norm, w, sc_cfg["min_coverage"], sc_cfg["confident_coverage"],
+                               (sc_cfg.get("priors") or {}).get(c)) if w else None
         else:
             res = row["scores"].get(c)
         out[c] = res["s"] if res else None
+    return out
+
+
+def alias_weights(alias_def, cats, scaled):
+    """The alias's dimension weights, with any dimension whose benchmarks it has all switched off set to 0
+    (that dimension is off for this alias, so it is neither scored nor filled in with the market prior)."""
+    over = alias_def.get("metric_weights") or {}
+    out = dict(alias_def["weights"])
+    for c, w in out.items():
+        if c in cats:
+            mw = {m: wt for m, wt in {**cats[c]["metrics"], **over.get(c, {})}.items() if m in scaled}
+            if not any(wt > 0 for wt in mw.values()):
+                out[c] = 0
     return out
 
 
@@ -36,10 +50,10 @@ def score_alias(rows, alias_def, cats, scaled, sc_cfg, current_id=None, keep_ran
     fits:  {model id: (fit | None, share)}
     picks: the alias_picks() dict plus `unscored`, `current` and the limits the picks were made under.
     """
-    fits = {}
+    fits, weights = {}, alias_weights(alias_def, cats, scaled)
     for r in rows:
         fits[r["id"]] = sc.fit_score(alias_cat_scores(r, alias_def, cats, scaled, sc_cfg),
-                                     alias_def["weights"], alias_def.get("min_share", 0.6))
+                                     weights, alias_def.get("min_share", 0.6), sc_cfg.get("priors"))
     allc = [{"id": r["id"], "base": r["base"], "cost": r["cost"]["lowest"]["blended"], "fit": fits[r["id"]][0]}
             for r in rows if fits[r["id"]][0] is not None]
     by = {r["id"]: r for r in rows}
@@ -49,7 +63,7 @@ def score_alias(rows, alias_def, cats, scaled, sc_cfg, current_id=None, keep_ran
     picks["current"] = sc.validate_current(current_id, ok, allc, picks)
     picks["ranked"] = picks["ranked"][:keep_ranked]
     picks["fit_of"] = {mid: fits[mid][0] for mid in sorted({*picks["ranked"], *picks["shortlist"]})}
-    picks.update(cap=alias_def.get("max_cost"), require=list(alias_def.get("require") or []),
+    picks.update(cap=alias_def.get("max_cost"), floor=alias_def.get("min_cost"), require=list(alias_def.get("require") or []),
                  min_context=alias_def.get("min_context"))
     return fits, picks
 

@@ -71,6 +71,30 @@ class WorkspaceTests(unittest.TestCase):
             self.assertLessEqual(p["cost"]["blended"], 0.3)
         self.assertNotEqual([(p["model"], p["fit"]) for p in before], [(p["model"], p["fit"]) for p in after["picks"]])
 
+    def test_floors_are_saved_applied_and_reported(self):
+        tenants.save_tuning(self.ws, {}, None, {"Cheap": 0.5})
+        data, _, _ = tenants.get_settings("ws_a")
+        self.assertEqual(data["floors"], {"Cheap": 0.5})
+        self.assertEqual(tenants.effective_defs(data)["Cheap"]["min_cost"], 0.5)
+        after = tenants.recommendations("ws_a")["aliases"]["Cheap"]
+        self.assertEqual(after["floor"], 0.5)
+        self.assertTrue(after["picks"])
+        for p in after["picks"]:
+            self.assertGreaterEqual(p["cost"]["blended"], 0.5)
+        self.assertEqual(tenants.public_settings(self.ws, data, 1)["floors"], {"Cheap": 0.5})
+        tenants.save_tuning(self.ws, {}, None, {"Cheap": None})  # explicit "no floor"
+        self.assertIsNone(tenants.recommendations("ws_a")["aliases"]["Cheap"]["floor"])
+        with self.assertRaises(ValueError):
+            tenants.save_tuning(self.ws, {}, None, {"Cheap": -1})
+        tenants.remove_alias(self.ws, "Cheap")
+        self.assertNotIn("Cheap", tenants.get_settings("ws_a")[0]["floors"])
+
+    def test_settings_saved_before_floors_existed_still_load(self):
+        data, _, _ = tenants.get_settings("ws_a")
+        data.pop("floors", None)
+        self.assertEqual(tenants.clean(data)["floors"], {})
+        self.assertNotIn("min_cost", tenants.effective_defs(data)["Cheap"])
+
     def test_workspace_scoring_matches_the_build_for_an_untouched_preset(self):
         recs = tenants.recompute(self.ws)
         self.assertEqual([p["model"] for p in recs["aliases"]["Cheap"]["picks"]], self.env.snap["alias_picks"]["Cheap"]["shortlist"])

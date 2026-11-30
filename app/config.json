@@ -191,8 +191,9 @@
       }
     },
     "Big": {
-      "note": "A stronger all-rounder for harder everyday work. Under $1/M.",
+      "note": "A stronger all-rounder for harder everyday work. $0.25-$1/M, so it never just repeats Daily's pick.",
       "max_cost": 1.0,
+      "min_cost": 0.25,
       "weights": {
         "chat": 0.25,
         "agentic": 0.25,

@@ -123,5 +123,71 @@ class AliasTests(unittest.TestCase):
         self.assertIsNone(sc.validate_current(None, ok, allc, picks))
 
 
+
+class PriorTests(unittest.TestCase):
+    """Untested benchmarks / missing categories count at the market prior instead of being skipped."""
+    W = {"a": 3, "b": 1}
+
+    def test_untested_metric_counts_at_the_prior(self):
+        r = sc.composite({"b": 40}, self.W, 0.2, 0.6, prior=60)
+        self.assertEqual((r["s"], r["raw"], r["cov"]), (55.0, 40.0, 0.25))  # (40*1 + 60*3) / 4
+
+    def test_full_coverage_is_unaffected_by_the_prior(self):
+        r = sc.composite({"a": 80, "b": 40}, self.W, 0.35, 0.6, prior=10)
+        self.assertEqual((r["s"], r["raw"]), (70.0, 70.0))
+
+    def test_min_coverage_still_applies(self):
+        self.assertIsNone(sc.composite({"b": 40}, self.W, 0.35, 0.6, prior=60))
+
+    def test_no_prior_keeps_the_skip_behaviour(self):
+        self.assertEqual(sc.composite({"b": 40}, self.W, 0.2, 0.6)["s"], 40.0)
+
+    def test_thin_data_no_longer_outranks_broad_data(self):
+        """A model tested only on the benchmark it is good at used to beat one tested on everything."""
+        w = {"gpqa": 1, "hle": 1, "frontiermath": 1}
+        broad = {"gpqa": 80, "hle": 70, "frontiermath": 50}  # tested on the elite benchmarks too
+        thin = {"gpqa": 85}                                  # only the easy one
+        skip = [sc.composite(m, w, 0.3, 0.6)["s"] for m in (broad, thin)]
+        self.assertGreater(skip[1], skip[0])                 # 85 vs 66.7: the old bias
+        prior = [sc.composite(m, w, 0.3, 0.6, prior=50)["s"] for m in (broad, thin)]
+        self.assertGreater(prior[0], prior[1])               # 66.7 vs 61.7
+
+    def test_fit_counts_a_missing_category_at_its_prior(self):
+        w = {"chat": 0.5, "coding": 0.25, "reasoning": 0.25}
+        self.assertEqual(sc.fit_score({"chat": 80, "coding": 60}, w, priors={"reasoning": 40}), (65.0, 0.75))
+        self.assertEqual(sc.fit_score({"chat": 80, "coding": 60}, w), (73.3, 0.75))           # skip: re-spread
+        self.assertEqual(sc.fit_score({"chat": 80}, w, priors={"coding": 0, "reasoning": 0}), (None, 0.5))  # min_share holds
+        self.assertEqual(sc.fit_score({"chat": 80, "coding": 60}, w, priors={}), (73.3, 0.75))  # no prior known: skip
+
+    def test_median(self):
+        self.assertEqual(sc.median([3, None, 1, 2]), 2)
+        self.assertEqual(sc.median([4, 1, 2, 3]), 2.5)
+        self.assertIsNone(sc.median([None]))
+
+
+class FloorTests(unittest.TestCase):
+    ROW = {"free": False, "tools": True, "reasoning": False, "ctx": 200000}
+
+    def test_min_cost_excludes_cheaper_models(self):
+        a = {"max_cost": 1.0, "min_cost": 0.25}
+        self.assertFalse(sc.eligible(self.ROW, a, 0.05))
+        self.assertTrue(sc.eligible(self.ROW, a, 0.25))
+        self.assertTrue(sc.eligible(self.ROW, a, 1.0))
+        self.assertFalse(sc.eligible(self.ROW, a, 1.01))
+        self.assertTrue(sc.eligible(self.ROW, {"min_cost": None}, 0))
+        self.assertTrue(sc.eligible(self.ROW, {"min_cost": 0}, 0))
+
+    def test_a_floor_stops_a_premium_alias_collapsing_onto_the_cheap_pick(self):
+        """Nested caps alone give every alias the cheapest strong model; a floor gives Big its own band."""
+        rows = {"flash": 0.05, "glm": 0.86, "pro": 0.6}
+        fit = {"flash": 74.2, "glm": 70.8, "pro": 70.0}
+        def top(alias):
+            ok = [{"id": i, "cost": c, "fit": fit[i]} for i, c in rows.items() if sc.eligible(self.ROW, alias, c)]
+            return sc.alias_picks(ok)["top"]
+        self.assertEqual(top({"max_cost": 0.25}), "flash")                      # Daily
+        self.assertEqual(top({"max_cost": 1.0}), "flash")                       # Big without a floor: same pick
+        self.assertEqual(top({"max_cost": 1.0, "min_cost": 0.25}), "glm")       # Big with a floor
+
+
 if __name__ == "__main__":
     unittest.main()

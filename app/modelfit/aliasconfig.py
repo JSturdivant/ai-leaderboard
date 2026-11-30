@@ -51,7 +51,7 @@ def build(ws, snap, base_url="", only=None):
             "tools": brief.get("tools"),
             "reasoning": brief.get("reasoning"),
             "cost": brief.get("cost"),
-            "requirements": {"cap": rec.get("cap"), "require": rec.get("require") or [], "min_context": rec.get("min_context")},
+            "requirements": {"cap": rec.get("cap"), "floor": rec.get("floor"), "require": rec.get("require") or [], "min_context": rec.get("min_context")},
         }
     etag = hashlib.sha256(json.dumps(aliases, sort_keys=True).encode()).hexdigest()[:20]
     return {

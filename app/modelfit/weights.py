@@ -5,6 +5,7 @@ A workspace stores its tuning as sparse overlays on its alias definitions:
   weights: {"Coding": {"cats":    {"coding": 0.6},                       # dimension weights
                        "metrics": {"coding": {"swe_bench_verified": 5}}}} # benchmark weights (0 = off)
   caps:    {"Cheap": 0.2, "Thinking": null}                              # blended $/M (null = no cap)
+  floors:  {"Big": 0.25, "Jumbo": null}                                  # blended $/M minimum (null = no floor)
 
 `ctx` below is anything with "aliases" (the workspace's alias definitions) and "categories".
 strict=True (API input) raises ValueError on the first problem; strict=False (stored or hand-edited data)
@@ -103,15 +104,17 @@ def parse(raw, cfg, strict=False):  # cfg: {"aliases": ..., "categories": ...}
     return out
 
 
-def parse_caps(raw, cfg, strict=False):
-    """Validate {alias: cap} where cap is a blended $/M number or null (no cap). Same strictness rules."""
+def parse_caps(raw, cfg, strict=False, what="caps"):
+    """Validate {alias: $} where $ is a blended $/M number or null (none). Same strictness rules.
+    Used for cost caps (max) and, with what="floors", cost floors (min)."""
     def bad(msg):
         if strict:
             raise ValueError(msg)
 
+    label = "cost floor" if what == "floors" else "cost cap"
     out = {}
     if not isinstance(raw, dict):
-        bad("caps must be an object")
+        bad(f"{what} must be an object")
         return out
     for alias, cap in raw.items():
         if alias not in cfg["aliases"]:
@@ -119,8 +122,13 @@ def parse_caps(raw, cfg, strict=False):
         elif cap is None or _num(cap, MAX_CAP):
             out[alias] = cap
         else:
-            bad(f"{alias}: bad cost cap {cap!r}")
+            bad(f"{alias}: bad {label} {cap!r}")
     return out
+
+
+def parse_floors(raw, cfg, strict=False):
+    """Validate {alias: floor}: models cheaper than the floor (blended $/M) are left out; null = no floor."""
+    return parse_caps(raw, cfg, strict, what="floors")
 
 
 # ── alias definitions ────────────────────────────────────────────────────────────────
@@ -140,11 +148,20 @@ def parse_alias_def(name, raw, categories, strict=True):
     if cap is not None and not _num(cap, MAX_CAP):
         bad(f"bad cost cap {cap!r}")
     out["max_cost"] = cap
+    floor = raw.get("min_cost")
+    if floor is not None:
+        if not _num(floor, MAX_CAP):
+            bad(f"bad cost floor {floor!r}")
+        if cap is not None and floor > cap:
+            bad(f"cost floor {floor:g} is above the cost cap {cap:g}")
+        if floor > 0:
+            out["min_cost"] = floor
     req = [r for r in (raw.get("require") or []) if r in REQUIREMENTS]
     if req:
         out["require"] = req
     if "free" in req:
         out["max_cost"] = 0
+        out.pop("min_cost", None)
     ctx = raw.get("min_context")
     if ctx is not None:
         if not _num(ctx, 10_000_000):
@@ -165,9 +182,9 @@ def parse_alias_def(name, raw, categories, strict=True):
 
 
 # ── applying settings to the config ──────────────────────────────────────────────────
-def merge_alias(alias_cfg, overlay, cap=UNSET):
-    """The alias as the build should see it: config.json values with the saved weights and cap applied."""
-    if not overlay and cap is UNSET:
+def merge_alias(alias_cfg, overlay, cap=UNSET, floor=UNSET):
+    """The alias as the build should see it: config.json values with the saved weights, cap and floor applied."""
+    if not overlay and cap is UNSET and floor is UNSET:
         return alias_cfg
     out = dict(alias_cfg)
     if overlay:
@@ -179,4 +196,9 @@ def merge_alias(alias_cfg, overlay, cap=UNSET):
             out["metric_weights"] = metric_weights
     if cap is not UNSET:
         out["max_cost"] = cap
+    if floor is not UNSET:
+        if floor:
+            out["min_cost"] = floor
+        else:
+            out.pop("min_cost", None)
     return out

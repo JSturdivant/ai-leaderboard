@@ -5,6 +5,7 @@ Stored settings (ws_settings.data, JSON):
   {"alias_defs":     {"Coding": {"note", "max_cost", "require", "min_context", "weights", ...}, ...},  # ordered
    "weights":        {"Coding": {"cats": {...}, "metrics": {...}}},   # sparse overlays (see weights.py)
    "caps":           {"Cheap": 0.2},                                  # sparse overlays, null = no cap
+   "floors":         {"Big": 0.25},                                   # sparse overlays, null = no floor
    "current_models": {"Daily": "z-ai/glm-5.3-flash"},                 # what the workspace runs today
    "webhook":        {"url": "...", "secret": "...", "legacy_token": false},
    "routes":         {"Coding": {"mode": "auto", "pinned": null, "min_gain": 1.0, "fallbacks": 2}}}   # see router.py
@@ -67,7 +68,7 @@ def presets():
 
 
 def _blank():
-    return {"alias_defs": {}, "weights": {}, "caps": {}, "current_models": {}, "webhook": {}, "routes": {}}
+    return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}}
 
 
 def init_workspace(wsid, starter=True, data=None):
@@ -110,14 +111,16 @@ def clean(data):
     """Stored settings with anything that no longer validates dropped (aliases, categories, benchmarks)."""
     ctx = _ctx(data)
     return {**data, "weights": W.parse(data.get("weights"), ctx), "caps": W.parse_caps(data.get("caps"), ctx),
+            "floors": W.parse_floors(data.get("floors"), ctx),
             "current_models": {a: m for a, m in (data.get("current_models") or {}).items() if a in data["alias_defs"] and m},
             "routes": {a: r for a, r in (data.get("routes") or {}).items() if a in data["alias_defs"] and isinstance(r, dict)}}
 
 
 def effective_defs(data):
-    """Alias definitions with the workspace's weights and caps applied (what scoring uses)."""
+    """Alias definitions with the workspace's weights, caps and floors applied (what scoring uses)."""
     data = clean(data)
-    return {n: W.merge_alias(d, data["weights"].get(n), data["caps"].get(n, W.UNSET)) for n, d in data["alias_defs"].items()}
+    return {n: W.merge_alias(d, data["weights"].get(n), data["caps"].get(n, W.UNSET), data["floors"].get(n, W.UNSET))
+            for n, d in data["alias_defs"].items()}
 
 
 def public_settings(ws, data, ver):
@@ -125,12 +128,12 @@ def public_settings(ws, data, ver):
     data = clean(data)
     hook = data.get("webhook") or {}
     return {"alias_defs": data["alias_defs"], "weights": data["weights"], "caps": data["caps"],
-            "current_models": data["current_models"], "routes": data["routes"], "version": ver,
+            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "version": ver,
             "webhook": {"url": hook.get("url") or "", "secret_hint": (hook.get("secret") or "")[-4:], "has_secret": bool(hook.get("secret"))}}
 
 
-def save_tuning(ws, raw_weights, raw_caps=None):
-    """Validate and store weights (and caps unless None). Custom weights need a plan that includes them."""
+def save_tuning(ws, raw_weights, raw_caps=None, raw_floors=None):
+    """Validate and store weights (and caps / floors unless None). Custom weights need a plan that includes them."""
     data, _, _ = get_settings(ws["id"])
     ctx = _ctx(data)
     weights = W.parse(raw_weights, ctx, strict=True)
@@ -139,6 +142,8 @@ def save_tuning(ws, raw_weights, raw_caps=None):
     data["weights"] = weights
     if raw_caps is not None:
         data["caps"] = W.parse_caps(raw_caps, ctx, strict=True)
+    if raw_floors is not None:
+        data["floors"] = W.parse_floors(raw_floors, ctx, strict=True)
     ver = _put(ws["id"], data)
     recompute(ws)
     return data, ver
@@ -169,8 +174,8 @@ def remove_alias(ws, name):
     data, _, _ = get_settings(ws["id"])
     if name not in data["alias_defs"]:
         raise KeyError(name)
-    for k in ("alias_defs", "weights", "caps", "current_models", "routes"):
-        data[k].pop(name, None)
+    for k in ("alias_defs", "weights", "caps", "floors", "current_models", "routes"):
+        data.setdefault(k, {}).pop(name, None)
     ver = _put(ws["id"], data)
     recompute(ws)
     return data, ver
