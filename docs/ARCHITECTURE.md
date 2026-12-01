@@ -17,7 +17,10 @@ The single-user version rebuilt everything (fetch → join → score → picks) 
  sources/*  ──►  build.py  ──►  app/data/latest.json  (market snapshot: prices, benchmark scores, preset fits)
  (OpenRouter,                         │
   Nous, LiteLLM,                      │  ON_SNAPSHOT hook
-  Arena, Epoch)                       ▼
+  Arena, Epoch, AA,                   │
+  LiveBench, HF,                      │
+  BenchLM, Vellum,                    │
+  HELM)                               ▼
                                tenants.on_snapshot ──► for each workspace: picks.score_workspace()
                                                          └─► ws_recommendations, pick_history, webhook
                  on every save (cheap, milliseconds)

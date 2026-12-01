@@ -226,7 +226,7 @@ def shell(title, desc, body, path):
 <a class="btn btn-ghost hide-sm" href="/login">Sign in</a><a class="btn btn-primary" href="/signup">Start free</a></div></div></header>
 <main class="wrap blog">{body}</main>
 <footer class="site-footer"><div class="wrap"><div><a class="brand" href="/">{MARK}</a>
-<p class="fine">Benchmark data: Artificial Analysis (via OpenRouter), Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0). Prices: OpenRouter, Nous Portal, LiteLLM.</p></div>
+<p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p></div>
 <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
 <div><h4>Blog</h4><ul><li><a href="/blog">All posts</a></li><li><a href="/blog/model-rankings">Rankings</a></li><li><a href="/blog/model-economics">Economics</a></li></ul></div>
 </div></footer><script src="/assets/site.js"></script></body></html>"""

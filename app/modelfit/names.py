@@ -46,6 +46,28 @@ def strip_date(s):
     return s
 
 
+# Suffix-style mode specs ('-thinking-64k-high-effort', '-xhigh', '-thinking-auto') used by LiveBench and HELM ids.
+# A bare trailing 'max' stays part of the name ('qwen3.7-max'); 'max' only counts as an effort before '-effort'.
+_MODE_SUFFIX = re.compile(
+    r"(?P<mode>-thinking-(?:auto|\d+k)|-auto|-\d+k)?"
+    r"(?:-(?P<eff>xhigh|high|medium|low|minimal)|-(?P<eff2>xhigh|high|medium|low|minimal|max)-effort)?$", re.I)
+
+
+def suffix_mode_label(raw):
+    """'claude-opus-4-5-20251101-thinking-64k-high-effort' -> 'claude-opus-4-5-20251101 (high)';
+    'gemini-3.1-pro-preview-high' -> 'gemini-3.1-pro-preview (high)'; 'claude-x-thinking-10k' -> 'claude-x (10k)'.
+    A plain '-thinking' (a separate model such as 'kimi-k2.6-thinking') is left alone."""
+    s = (raw or "").strip()
+    m = _MODE_SUFFIX.search(s)
+    if not m or not m.group(0) or m.start() == 0:
+        return s
+    effort = (m.group("eff") or m.group("eff2") or "").lower()
+    mode = (m.group("mode") or "").lower()
+    tag = effort or (re.search(r"\d+k", mode).group(0) if re.search(r"\d+k", mode) else "")
+    base = s[: m.start()]
+    return f"{base} ({tag})" if tag else base
+
+
 def parse_benchmark_name(raw):
     """Split a benchmark-source label into (slug, effort, variant).
 

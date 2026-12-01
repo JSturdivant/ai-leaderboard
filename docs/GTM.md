@@ -103,6 +103,8 @@ per paid workspace, logo churn, NRR. Track via `events` (`signup`, `login`, `ali
 
 * Open-source the self-host mode (trust, distribution) or keep it source-available?
 * Usage-based overage for API volume vs. hard daily caps.
-* Data licensing: Epoch and LMArena data are CC-BY 4.0 (attribution shown everywhere); confirm commercial terms
-  for each source before launch, and add an "about our data" page.
+* Data licensing: Epoch and LMArena data are CC-BY 4.0 (attribution shown everywhere). **BenchLM is CC BY-NC 4.0:
+  commercial use needs a licence from BenchLM** (until then, add `benchlm` to `refresh.disabled_sources` in the
+  cloud deployment). Artificial Analysis's free API has its own terms; Vellum permits commercial reuse of its
+  compilation. Confirm commercial terms for each source before launch, and add an "about our data" page.
 * Domain and trademark search for the name "Modelfit".

@@ -11,10 +11,38 @@ with the same exactly-rounded arithmetic, so all three agree to the last decimal
 | Cost, OpenRouter | `openrouter.ai/api/v1/models` + each model's `/endpoints` (every provider's own price, uptime, quantization) | none |
 | Cost, Nous Portal | `inference-api.nousresearch.com/v1/models` (live prices, `:free` tier, promos) | none |
 | Cost, primary providers | the model lab's own endpoint on OpenRouter, plus [LiteLLM's price table](https://github.com/BerriAI/litellm) filtered to first-party providers | none |
-| Coding / Agentic / Reasoning / Math / Enterprise | Artificial Analysis intelligence, coding and agentic indices (as republished by OpenRouter); Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Aider Polyglot, Terminal-Bench, OSWorld, GPQA, HLE, ARC-AGI-2, FrontierMath, Mock AIME, SimpleQA Verified, GDPval, APEX-Agents, LiveBench) | none |
-| Chat, Multimodal, plus coding/agentic/enterprise votes | Arena (LMArena) text, instruction-following, multi-turn, coding, factuality, vision, WebDev and agent leaderboards via Hugging Face | none |
+| Human preference | Arena (LMArena) text, coding, hard prompts, instruction-following, multi-turn, factuality, vision, WebDev and agent leaderboards, from its Hugging Face dataset | none |
+| Aggregate intelligence + speed | [Artificial Analysis](https://artificialanalysis.ai) Data API (`/api/v2/language/models/free`): intelligence, coding and agentic indices plus measured tokens/s and time to first token. Without a key, the indices come from OpenRouter's republication | optional `ARTIFICIALANALYSIS_API_KEY` (free) |
+| Contamination-limited tasks | [LiveBench 2.0](https://livebench.ai): long agentic, browser, coding, design, reasoning, research and data-analysis suites, newest release | none |
+| Verified frontier evals | Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Aider Polyglot, Terminal-Bench, OSWorld, GPQA Diamond, HLE, ARC-AGI-2, FrontierMath, Mock AIME, SimpleQA Verified, GDPval, APEX-Agents, and its LiveBench mirror) | none |
+| Open-weights harness | [Hugging Face Open LLM Leaderboard](https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard) v2 (average, IFEval, MMLU-Pro), matched by exact Hugging Face repository id | none |
+| Meta-aggregators | [BenchLM](https://benchlm.ai) `data/models.json`, **verified scores only** (self-reported and generated rows excluded); [Vellum leaderboard](https://www.vellum.ai/llm-leaderboard) Agent Index (served from llmleaderboard.com) | none |
+| Transparent academic suite | [Stanford HELM](https://crfm.stanford.edu/helm/) Capabilities and Safety (incl. BBQ bias), newest release from HELM's public bucket | none |
 
-Epoch data is CC-BY-4.0 (credit Epoch AI); the Arena dataset is CC-BY-4.0.
+Licences and credit: Epoch AI and the Arena dataset are CC-BY-4.0; BenchLM is CC BY-NC 4.0 ("Data from BenchLM.ai"),
+so a commercial deployment needs BenchLM's licence or `benchlm` in `refresh.disabled_sources`; HELM results are
+published openly by Stanford CRFM (credit HELM);
+Vellum permits reuse of its compilation; Artificial Analysis data is subject to its API terms.
+
+### How the sources are weighted
+
+Every source feeds the seven use-case categories (weights in `config.json` → `categories`, tunable per alias):
+
+* **Direct evaluators carry the most weight** (Artificial Analysis, Epoch, Arena, LiveBench). LiveBench 2.0 suites
+  count ×0.5–1.5 in coding, agentic (long agentic, browser), reasoning, chat (research) and multimodal (design).
+* **Meta-aggregators get modest weights** (×0.5–1.5), because they re-publish results that partly appear here already:
+  BenchLM's verified coding, agentic, reasoning, math, knowledge, multimodal and instruction-following scores, and
+  Vellum's Agent Index.
+* **HELM**: Capabilities ×1 in reasoning; Safety ×1 and BBQ (bias) ×0.5 in Enterprise & Compliance.
+  **Open LLM Leaderboard** average ×0.5 in reasoning (it closed in 2025, so only older open models have it).
+* **Tracked at weight 0** (shown on every model, normalised, and available on the per-alias sliders, but not scored
+  by default): LiveBench 2.0 overall and data analysis, BenchLM's overall verified score, and the Open LLM
+  Leaderboard's IFEval and MMLU-Pro.
+* **Latency** uses measured data: OpenRouter's endpoint measurements first, then Artificial Analysis's measured
+  throughput and time to first token, and only then an estimate (`latency.basis` says which).
+
+A source can be switched off for a deployment with `refresh.disabled_sources` (e.g. `["benchlm"]`): it is no longer
+fetched, and its cached data is ignored by the build.
 
 **Lowest available cost** = the cheapest of: primary-provider list price, OpenRouter's cheapest healthy
 endpoint, and Nous Portal. To keep the comparison honest, it ignores batch pricing, priority/flex tiers,
@@ -41,7 +69,8 @@ Two levels:
 ## Keeping it fresh
 
 Each source has its own interval (`config.json` → `refresh.intervals_minutes`): OpenRouter and Nous every
-30 min, LiteLLM every 6 h, Arena every 12 h, Epoch daily. While `server.py` runs, anything past its
+30 min, LiteLLM every 6 h, Arena, Artificial Analysis, LiveBench, BenchLM and Vellum every 12 h, Epoch and HELM daily,
+the Open LLM Leaderboard weekly. While `server.py` runs, anything past its
 interval is refreshed automatically, and the **Refresh** button fetches everything now (heavy sources are
 skipped if fetched within `min_force_minutes`).
 

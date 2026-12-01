@@ -9,15 +9,28 @@
       "nous": 30,
       "litellm": 360,
       "arena": 720,
-      "epoch": 1440
+      "epoch": 1440,
+      "aa": 720,
+      "livebench": 720,
+      "hf_openllm": 10080,
+      "benchlm": 720,
+      "vellum": 720,
+      "helm": 1440
     },
     "min_force_minutes": {
       "openrouter": 2,
       "nous": 2,
       "litellm": 30,
       "arena": 120,
-      "epoch": 120
+      "epoch": 120,
+      "aa": 240,
+      "livebench": 120,
+      "hf_openllm": 1440,
+      "benchlm": 120,
+      "vellum": 120,
+      "helm": 240
     },
+    "disabled_sources": [],
     "check_seconds": 60,
     "workers": 8
   },
@@ -130,7 +143,9 @@
         "aa_coding": 2.5,
         "swe_bench_verified": 2,
         "arena_coding": 3,
-        "aider_polyglot": 1
+        "aider_polyglot": 1,
+        "livebench_coding": 1.5,
+        "benchlm_coding": 1
       }
     },
     "agentic": {
@@ -142,7 +157,11 @@
         "terminal_bench": 2,
         "osworld": 2,
         "apex_agents": 2,
-        "arena_agent": 2
+        "arena_agent": 2,
+        "vellum_agent_index": 1.5,
+        "livebench_long_agentic": 1.5,
+        "livebench_browser": 1,
+        "benchlm_agentic": 1
       }
     },
     "reasoning": {
@@ -155,7 +174,14 @@
         "arc_agi_2": 1.5,
         "epoch_eci": 1.5,
         "aa_intelligence": 1.5,
-        "arena_hard_prompts": 1
+        "arena_hard_prompts": 1,
+        "livebench_reasoning": 1.5,
+        "helm_capabilities": 1,
+        "benchlm_reasoning": 1,
+        "hf_openllm": 0.5,
+        "livebench_global": 0,
+        "benchlm_verified": 0,
+        "livebench_data_analysis": 0
       }
     },
     "math": {
@@ -164,7 +190,8 @@
       "explain": "Multi-step symbolic maths from competition exams and unpublished research problems built to defeat memorisation. Matters for quantitative, proof and analysis work.",
       "metrics": {
         "frontiermath": 2,
-        "otis_aime": 2
+        "otis_aime": 2,
+        "benchlm_math": 1
       }
     },
     "chat": {
@@ -176,7 +203,12 @@
         "arena_instruction_following": 1.5,
         "arena_multi_turn": 1.5,
         "livebench": 2,
-        "aa_intelligence": 1
+        "aa_intelligence": 1,
+        "benchlm_knowledge": 1,
+        "benchlm_if": 0.5,
+        "livebench_research": 0.5,
+        "hf_ifeval": 0,
+        "hf_mmlu_pro": 0
       }
     },
     "multimodal": {
@@ -186,7 +218,9 @@
       "metrics": {
         "arena_vision": 3,
         "arena_webdev": 2,
-        "design_arena_code": 0.5
+        "design_arena_code": 0.5,
+        "benchlm_multimodal": 1,
+        "livebench_design": 0.5
       }
     },
     "enterprise": {
@@ -196,7 +230,9 @@
       "metrics": {
         "arena_factuality": 2,
         "simpleqa_verified": 2,
-        "gdpval": 1
+        "gdpval": 1,
+        "helm_safety": 1,
+        "helm_bbq": 0.5
       }
     }
   },

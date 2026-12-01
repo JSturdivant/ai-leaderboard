@@ -16,6 +16,8 @@ MODELFIT_UPSTREAM_URL   the gateway's OpenAI-compatible upstream (default https:
 MODELFIT_BETA_KEY       the shared public key for the free ranking-API beta (default mf_beta_public)
 MODELFIT_BETA           0 to turn the public beta key off
 MODELFIT_BETA_DAILY     ranking requests per day per IP address on the beta key (default 1000)
+ARTIFICIALANALYSIS_API_KEY  optional (free at artificialanalysis.ai): read AA's indices and measured speed directly
+                        (alias AA_API_KEY); without it AA indices come from OpenRouter's catalogue
 """
 
 import os
