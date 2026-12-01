@@ -247,6 +247,20 @@ def remove_alias(ws, name):
     return data, ver
 
 
+def reorder_aliases(ws, order):
+    """Store the alias order. Names not listed keep their relative order after the listed ones."""
+    data, _, _ = get_settings(ws["id"])
+    if not isinstance(order, list):
+        raise ValueError("expected a list of alias names")
+    defs = data["alias_defs"]
+    names = [n for n in dict.fromkeys(order) if n in defs]
+    names += [n for n in defs if n not in names]
+    data["alias_defs"] = {n: defs[n] for n in names}
+    ver = _put(ws["id"], data)
+    recompute(ws)
+    return data, ver
+
+
 def set_current(ws, alias, model_id):
     data, _, _ = get_settings(ws["id"])
     if alias not in data["alias_defs"]:

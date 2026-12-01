@@ -88,6 +88,8 @@ body.app { background: var(--bg-primary); min-height: 100vh; }
 .alias-card { padding: 18px 18px 14px; display: flex; flex-direction: column; gap: 14px; transition: border-color var(--transition), box-shadow var(--transition); }
 .alias-card:hover { border-color: color-mix(in srgb, var(--accent) 30%, var(--border-color)); }
 .alias-card.viewing { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.alias-card.dragging { opacity: .45; }
+.alias-card:not(.dragging) .ac-head { cursor: grab; }
 .ac-head { display: flex; align-items: flex-start; gap: 10px; }
 .ac-title { min-width: 0; flex: 1; }
 .alias-name { font-size: 1.12rem; font-weight: 720; letter-spacing: -0.025em; display: flex; align-items: center; gap: 8px; }
