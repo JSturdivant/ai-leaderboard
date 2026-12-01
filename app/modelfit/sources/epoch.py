@@ -21,9 +21,13 @@ FILES = {
     "arc_agi_2": ("arc_agi_2_external.csv", "Score", 100),
     "frontiermath": ("frontiermath_tiers_1_3_v2.csv", "Best score (across scorers)", 100),
     "aider_polyglot": ("aider_polyglot_external.csv", "Percent correct", 1),
-    "scicode": ("scicode_external.csv", "Score", 100),
     "terminal_bench": ("terminalbench_external.csv", "Accuracy mean", 100),
     "apex_agents": ("apex_agents_external.csv", "Pass@1 score", 100),
+    "osworld": ("os_world_external.csv", "Score", 1),
+    "livebench": ("live_bench_external.csv", "Global average", 1),
+    "otis_aime": ("otis_mock_aime_2024_2025.csv", "Best score (across scorers)", 100),
+    "simpleqa_verified": ("simpleqa_verified.csv", "Best score (across scorers)", 100),
+    "gdpval": ("gdpval_external.csv", "Win + tie rate (%)", 100),
 }
 ECI_FILE = "epoch_capabilities_index/eci_scores.csv"
 

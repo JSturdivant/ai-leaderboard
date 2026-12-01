@@ -8,8 +8,8 @@ Standard library only. Three layers, combined in log space:
    tool definitions and tool-call messages, "translate into <language>", JSON/schema requests, images;
 3. weighting by source: an explicit task description counts double, the latest user turn more than older turns.
 
-The task-type posterior is mapped onto the four benchmark dimensions (coding, agentic, reasoning, chat) that the
-ranker scores with, plus complexity, needs (tools, vision, long context, structured output), language and a
+The task-type posterior is mapped onto the seven use-case dimensions (coding, agentic, reasoning, math, chat, multimodal,
+enterprise) that the ranker scores with, plus complexity, needs (tools, vision, long context, structured output), language and a
 token estimate.
 """
 
@@ -19,7 +19,8 @@ from collections import Counter
 
 from .triage_corpus import EXAMPLES, TASKS
 
-DIMENSIONS = ("coding", "agentic", "reasoning", "chat")
+DIMENSIONS = ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")
+SPARSE = ("math", "multimodal", "enterprise")  # fewer benchmarks, so fewer models have a score
 STOP = set("""a an the and or but if then else of to in on at for from by with without about into over under is are was
 were be been being am do does did done have has had having i me my we our you your he she it its they them their this
 that these those there here what which who whom whose when where why how can could should would will shall may might
@@ -66,6 +67,8 @@ SIGNALS = [
     ("ml_translate", re.compile(r"翻译|翻訳|번역|tradu[cz]|übersetz|tradurr|перевед", re.I), {"translation": 3.0}, "translation request (non-English)"),
     ("ml_code", re.compile(r"代码|程序|函数|コード|関数|코드|código|programa[rc]|programm|código|funci[oó]n|код|функци", re.I), {"code_generation": 1.2, "code_review": 0.4}, "code (non-English)"),
     ("ml_math", re.compile(r"证明|方程|数学|証明|数学|증명|demostr|ecuaci[oó]n|beweis|gleichung|уравнен|доказ", re.I), {"math": 2.0}, "math (non-English)"),
+    ("compliance", re.compile(r"\b(complian\w*|gdpr|hipaa|sox|regulat\w*|audit\w*|hallucinat\w*|fact[- ]?check\w*|disclosure|policy violation|pii)\b", re.I),
+     {"compliance": 1.8}, "compliance / factual-accuracy language"),
     ("question", re.compile(r"^\s*¿?(what|who|when|where|why|how|which|is|are|can|should|do|does|qu[eé]|c[oó]mo|cu[aá]l|pourquoi|comment|warum|wie|was)\b.{0,160}\?\s*$", re.I | re.S),
      {"conversation": 0.8}, "short question"),
 ]
@@ -211,6 +214,9 @@ def classify(prompt=None, messages=None, task=None, tools=None, response_format=
     if tools or conv["tool_messages"]:
         logits["agentic"] += 3.0
         fired.append({"signal": "tools", "reason": "tool definitions or tool calls in the request"})
+    if conv["images"]:
+        logits["image_understanding"] += 4.5
+        fired.append({"signal": "images", "reason": "images in the request"})
     if response_format:
         logits["extraction"] += 1.0
         fired.append({"signal": "response_format", "reason": "structured output requested"})
@@ -221,6 +227,9 @@ def classify(prompt=None, messages=None, task=None, tools=None, response_format=
     for task_type, p in probs.items():
         for d, w in TASKS[task_type][1].items():
             mix[d] += p * w
+    if empty:  # nothing to go on: stay on the broadly covered dimensions rather than spreading mass onto sparse ones
+        for d in SPARSE:
+            mix[d] = 0.0
     z = sum(mix.values()) or 1
     mix = {d: round(v / z, 3) for d, v in mix.items()}
 

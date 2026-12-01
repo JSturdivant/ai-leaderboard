@@ -11,8 +11,8 @@ with the same exactly-rounded arithmetic, so all three agree to the last decimal
 | Cost, OpenRouter | `openrouter.ai/api/v1/models` + each model's `/endpoints` (every provider's own price, uptime, quantization) | none |
 | Cost, Nous Portal | `inference-api.nousresearch.com/v1/models` (live prices, `:free` tier, promos) | none |
 | Cost, primary providers | the model lab's own endpoint on OpenRouter, plus [LiteLLM's price table](https://github.com/BerriAI/litellm) filtered to first-party providers | none |
-| Coding / Agentic / Reasoning | Artificial Analysis intelligence, coding and agentic indices (as republished by OpenRouter); Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Terminal-Bench, GPQA, HLE, ARC-AGI-2, APEX-Agents, …) | none |
-| Everyday chat, plus coding/agentic votes | Arena (LMArena) text, instruction-following, multi-turn, coding, WebDev and agent leaderboards via Hugging Face | none |
+| Coding / Agentic / Reasoning / Math / Enterprise | Artificial Analysis intelligence, coding and agentic indices (as republished by OpenRouter); Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Aider Polyglot, Terminal-Bench, OSWorld, GPQA, HLE, ARC-AGI-2, FrontierMath, Mock AIME, SimpleQA Verified, GDPval, APEX-Agents, LiveBench) | none |
+| Chat, Multimodal, plus coding/agentic/enterprise votes | Arena (LMArena) text, instruction-following, multi-turn, coding, factuality, vision, WebDev and agent leaderboards via Hugging Face | none |
 
 Epoch data is CC-BY-4.0 (credit Epoch AI); the Arena dataset is CC-BY-4.0.
 
@@ -64,6 +64,30 @@ Example crontab (daily at 06:10): `10 6 * * * cd /path/to/ai-leaderboard/app && 
 category scores, $/intelligence and the fits of the preset aliases. It is served at `/api/snapshot`; workspaces
 re-score from it (see [ARCHITECTURE.md](ARCHITECTURE.md)). Source caches live in `data/raw/`, refresh status in `data/status.json`. Everything under
 `data/` is disposable: delete it and the next run rebuilds it.
+
+## Use cases
+
+Every model gets a 0-100 score in each of seven use cases. Benchmarks are the ones Modelfit can ingest from its
+sources; the weights are in `config.json` → `categories` and can be tuned per alias.
+
+| Use case (id) | Benchmarks in use | What they measure |
+|---|---|---|
+| Software Engineering & Coding (`coding`) | AA Coding Index (includes LiveCodeBench), SWE-bench Verified, Arena coding, Aider Polyglot | Resolving real GitHub issues against repository tests, multi-file edits, post-cutoff programming |
+| Agentic Workflows & Tool Use (`agentic`) | AA Agentic Index, Terminal-Bench 2.0, OSWorld, APEX-Agents, Arena agent | Multi-step shell work, error recovery, autonomous browser/OS navigation, tool use |
+| Complex & PhD-Level Reasoning (`reasoning`) | GPQA Diamond, Humanity's Last Exam, ARC-AGI-2, Epoch ECI, AA Intelligence Index, Arena hard prompts | Graduate-level science, expert multi-domain synthesis, novel pattern induction |
+| Advanced Mathematics (`math`) | FrontierMath T1-3, OTIS Mock AIME | Multi-step symbolic maths from competition-style and unpublished research problems |
+| General Knowledge & Chat (`chat`) | Arena text, instruction following and multi-turn, LiveBench, AA Intelligence Index | Blind human preference in dialogue, broad knowledge, rotating contamination-resistant tasks |
+| Multimodal Understanding (`multimodal`) | Arena vision, Arena WebDev, Design Arena | Reasoning over images, diagrams and documents; visual UI and front-end generation |
+| Enterprise & Compliance (`enterprise`) | Arena factuality, SimpleQA Verified, GDPval | Hallucination resistance, factual accuracy, professional-grade deliverables |
+
+Not ingested, because no source Modelfit reads publishes them as data: SWE-bench Pro/Live, LiveCodeBench (only inside
+the AA Coding Index), BFCL, GAIA, AIME 2025/2026 and MathArena (OTIS Mock AIME stands in), MMLU-Pro (only inside the AA
+Intelligence Index), MMMU-Pro, HELM and TruthfulQA (Arena factuality and SimpleQA Verified stand in). Each is a
+`METRICS` entry plus one line in a source module once a feed exists.
+
+`math`, `multimodal` and `enterprise` have fewer benchmarks and models than the other four. A model without a score
+there is ranked at the market prior (see below) rather than dropped, and the preset aliases give those use cases no
+weight or, for Thinking, a small one, so they only drive a pick when you or the request's triage ask for them.
 
 ## How scores are built
 

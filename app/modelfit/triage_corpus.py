@@ -1,7 +1,8 @@
 """Seed corpus for the request classifier (triage.py): short, typical requests per task type.
 
-Each task type maps onto the four benchmark dimensions the scores are built from (coding, agentic, reasoning,
-chat). Add examples freely: the naive Bayes model is trained from this list at import time.
+Each task type maps onto the seven use-case dimensions the scores are built from (coding, agentic, reasoning, math,
+chat, multimodal, enterprise). Sparse dimensions (math, multimodal, enterprise) carry at most 45% of a mix,
+so a model without data there is still ranked (at the market prior) rather than dropped. Add examples freely: the naive Bayes model is trained from this list at import time.
 """
 
 # task type -> (label, dimension mix)
@@ -11,7 +12,7 @@ TASKS = {
     "code_review": ("Code review & refactoring", {"coding": 0.8, "reasoning": 0.15, "chat": 0.05}),
     "data_analysis": ("Data & SQL analysis", {"coding": 0.45, "reasoning": 0.45, "chat": 0.1}),
     "agentic": ("Agentic / tool use", {"agentic": 0.75, "coding": 0.15, "reasoning": 0.1}),
-    "math": ("Math", {"reasoning": 0.9, "coding": 0.1}),
+    "math": ("Math", {"math": 0.45, "reasoning": 0.4, "coding": 0.1, "chat": 0.05}),
     "logic": ("Logic & planning", {"reasoning": 0.8, "agentic": 0.1, "chat": 0.1}),
     "research": ("Research & analysis", {"reasoning": 0.55, "chat": 0.35, "agentic": 0.1}),
     "summarization": ("Summarization", {"chat": 0.75, "reasoning": 0.25}),
@@ -20,6 +21,8 @@ TASKS = {
     "writing": ("Writing & editing", {"chat": 0.9, "reasoning": 0.1}),
     "creative": ("Creative writing", {"chat": 0.95, "reasoning": 0.05}),
     "conversation": ("Conversation & Q&A", {"chat": 0.85, "reasoning": 0.15}),
+    "image_understanding": ("Image & document understanding", {"multimodal": 0.45, "chat": 0.3, "reasoning": 0.25}),
+    "compliance": ("Compliance & factual accuracy", {"enterprise": 0.4, "reasoning": 0.3, "chat": 0.3}),
 }
 
 EXAMPLES = {
@@ -201,5 +204,32 @@ EXAMPLES = {
         "what is the best way to learn programming as a beginner",
         "how should I prepare for a marathon",
         "help desk assistant for employees",
+    ],    "image_understanding": [
+        "describe what is in this image",
+        "read the text in this screenshot and transcribe it",
+        "what does this chart show about revenue by quarter",
+        "extract the table from this scanned pdf page",
+        "look at this diagram and explain the architecture",
+        "what is wrong with this ui screenshot",
+        "identify the objects in this photo",
+        "turn this wireframe image into html and css",
+        "answer questions about this slide deck image",
+        "compare these two photos and list the differences",
+        "read this receipt image and list the items",
+        "explain the figure in this scientific paper",
+    ],
+    "compliance": [
+        "check this policy against gdpr requirements",
+        "does this marketing copy make claims we cannot substantiate",
+        "review this response for hallucinated facts and cite sources",
+        "flag regulatory risks in this customer communication",
+        "verify that every statement in this report is supported by the source documents",
+        "audit this process for sox compliance gaps",
+        "write a compliant disclosure for this financial product",
+        "is this answer factually accurate and free of fabricated citations",
+        "screen this contract for hipaa privacy obligations",
+        "draft a risk and controls assessment for this vendor",
+        "make sure the assistant never gives medical or legal advice",
+        "fact check these claims and say how confident you are",
     ],
 }
