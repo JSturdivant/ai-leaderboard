@@ -37,8 +37,8 @@ class ParseTests(unittest.TestCase):
                 W.parse(raw, CFG, strict=True)
 
     def test_lenient_keeps_the_good_and_drops_the_bad(self):
-        raw = {"Coding": {"cats": {"coding": 0.5, "flying": 1}, "metrics": {"coding": {"scicode": 3, "made_up": 1}}}, "Nope": {"cats": {"chat": 1}}}
-        self.assertEqual(W.parse(raw, CFG), {"Coding": {"cats": {"coding": 0.5}, "metrics": {"coding": {"scicode": 3}}}})
+        raw = {"Coding": {"cats": {"coding": 0.5, "flying": 1}, "metrics": {"coding": {"aider_polyglot": 3, "made_up": 1}}}, "Nope": {"cats": {"chat": 1}}}
+        self.assertEqual(W.parse(raw, CFG), {"Coding": {"cats": {"coding": 0.5}, "metrics": {"coding": {"aider_polyglot": 3}}}})
 
     def test_empty_entries_vanish(self):
         self.assertEqual(W.parse({"Coding": {"cats": {}, "metrics": {}}}, CFG), {})

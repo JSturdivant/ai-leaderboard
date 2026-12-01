@@ -4,8 +4,8 @@ Inputs (all optional): a prompt, a conversation, a task description, weights for
 limits and filters. The request is triaged (triage.py) into a mix of benchmark dimensions, a complexity and its
 needs; then every model in the market snapshot that passes the hard filters is scored 0-100 on each factor:
 
-  performance  weighted mean of the model's coding / agentic / reasoning / chat scores (the same 0-100 category
-               scores as the leaderboard), using your mix or the triage's
+  performance  weighted mean of the model's use-case scores (coding / agentic / reasoning / math / chat / multimodal /
+               enterprise: the same 0-100 category scores as the leaderboard), using your mix or the triage's
   savings      estimated $ for this request, or over the next few turns of a conversation with prompt caching
                priced in (convcost.py), log-scaled against the other candidates (cheapest = 100)
   latency      time to a ~500-token answer, from measured endpoint data or an estimate (labelled)
@@ -29,18 +29,19 @@ from . import scoring as sc
 from . import triage as triage_mod
 
 FACTORS = {
-    "performance": "Benchmark quality for this request: weighted coding / agentic / reasoning / chat scores.",
+    "performance": "Benchmark quality for this request: weighted use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise).",
     "savings": "Estimated cost of this request (or of the next turns, cache-aware), log-scaled across candidates (cheapest = 100).",
     "latency": "Speed to a ~500-token answer (measured when available, otherwise estimated).",
     "reliability": "Best endpoint uptime over the last day plus number of providers serving the model.",
     "context": "Context window size, log-scaled from 8k tokens (0) to 2M tokens (100).",
     "recency": "How new the model is: 100 when released today, 0 at two years old.",
 }
-DIMENSIONS = ("coding", "agentic", "reasoning", "chat")
+DIMENSIONS = ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")
 ALIASES = {"quality": "performance", "capability": "performance", "cost": "savings", "price": "savings", "cheap": "savings",
            "speed": "latency", "fast": "latency", "uptime": "reliability", "stability": "reliability", "context_window": "context",
            "freshness": "recency", "new": "recency", "code": "coding", "agents": "agentic", "agent": "agentic",
-           "tool_use": "agentic", "math": "reasoning", "conversation": "chat", "writing": "chat"}
+           "tool_use": "agentic", "maths": "math", "conversation": "chat", "writing": "chat", "vision": "multimodal",
+           "images": "multimodal", "compliance": "enterprise", "factuality": "enterprise", "hallucination": "enterprise"}
 MAX_PROMPT = 400_000
 MAX_MESSAGES = 1000
 MAX_LIMIT = 50

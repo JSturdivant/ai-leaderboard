@@ -24,6 +24,9 @@ CATEGORIES = {
     "benchlm_coding": "coding",
     "benchlm_agentic": "agentic",
     "benchlm_reasoning": "reasoning",
+    "benchlm_math": "math",
+    "benchlm_knowledge": "knowledge",
+    "benchlm_multimodal": "multimodalGrounded",
     "benchlm_if": "instructionFollowing",
 }
 

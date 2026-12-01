@@ -37,12 +37,20 @@ METRICS = {
         desc="Research-level mathematics problems (tiers 1-3, v2)."),
     "aider_polyglot": dict(label="Aider polyglot", short="Aider", source="epoch", unit="% correct", url=EPOCH,
         desc="Multi-language code editing exercises (Aider leaderboard, via Epoch)."),
-    "scicode": dict(label="SciCode", short="SciCode", source="epoch", unit="score", url=EPOCH,
-        desc="Scientific-computing coding problems."),
     "terminal_bench": dict(label="Terminal-Bench 2.0", short="Terminal-Bench", source="epoch", unit="% solved", url=EPOCH,
         desc="Command-line agent tasks. Median across agent harnesses, so a single tuned harness cannot inflate a model."),
     "apex_agents": dict(label="APEX-Agents", short="APEX-Agents", source="epoch", unit="% pass@1", url=EPOCH,
         desc="Long-horizon professional-services agent tasks."),
+    "osworld": dict(label="OSWorld", short="OSWorld", source="epoch", unit="% solved", url=EPOCH,
+        desc="Autonomous desktop/OS navigation: real computer tasks across apps, scored by execution checks."),
+    "livebench": dict(label="LiveBench", short="LiveBench", source="epoch", unit="avg 0-100", url=EPOCH,
+        desc="Contamination-resistant tasks refreshed regularly: reasoning, coding, maths, data analysis, language, instruction following."),
+    "otis_aime": dict(label="OTIS Mock AIME 2024-25", short="Mock AIME", source="epoch", unit="% correct", url=EPOCH,
+        desc="Mock AIME competition problems (Epoch's run of the OTIS set), a proxy for AIME-style multi-step maths."),
+    "simpleqa_verified": dict(label="SimpleQA Verified", short="SimpleQA", source="epoch", unit="% correct", url=EPOCH,
+        desc="Short factual questions with one verified answer; measures hallucination resistance."),
+    "gdpval": dict(label="GDPval", short="GDPval", source="epoch", unit="% win+tie", url=EPOCH,
+        desc="Real professional deliverables across occupations, judged against human experts."),
     # --- Arena (LMArena) ------------------------------------------------------------------
     "arena_text": dict(label="Arena text (overall)", short="Arena chat", source="arena", unit="Elo", url=ARENA,
         desc="Blind human preference in open-ended chat (style-controlled)."),
@@ -59,9 +67,11 @@ METRICS = {
     "arena_agent": dict(label="Arena agent", short="Arena agent", source="arena", unit="score", url=ARENA,
         desc="Agent leaderboard from real agentic coding sessions."),
     "arena_vision": dict(label="Arena vision", short="Arena vision", source="arena", unit="Elo", url="https://lmarena.ai/leaderboard/vision",
-        desc="Blind human preference on prompts with images (style-controlled)."),
+        desc="Blind human preference on prompts that include images, diagrams and documents (style-controlled)."),
+    "arena_factuality": dict(label="Arena text: factuality", short="Arena facts", source="arena", unit="Elo", url=ARENA,
+        desc="Arena votes on factual-accuracy prompts, a hallucination-resistance signal."),
     # --- LiveBench 2.0 ----------------------------------------------------------------------
-    "livebench_global": dict(label="LiveBench overall", short="LiveBench", source="livebench", unit="score 0-100", url=LIVEBENCH,
+    "livebench_global": dict(label="LiveBench 2.0 overall", short="LiveBench 2.0", source="livebench", unit="score 0-100", url=LIVEBENCH,
         desc="LiveBench 2.0 overall: weighted mean of its suites (long agentic, coding and design count extra)."),
     "livebench_long_agentic": dict(label="LiveBench long agentic", short="LB long agentic", source="livebench", unit="score 0-100", url=LIVEBENCH,
         desc="LiveBench 2.0 long-horizon agent tasks: real work that runs for hours (apps, decks, multi-step jobs)."),
@@ -93,6 +103,12 @@ METRICS = {
         desc="BenchLM's agentic category from verified results only."),
     "benchlm_reasoning": dict(label="BenchLM verified: reasoning", short="BenchLM reason", source="benchlm", unit="score 0-100", url=BENCHLM,
         desc="BenchLM's reasoning category from verified results only."),
+    "benchlm_math": dict(label="BenchLM verified: math", short="BenchLM math", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's mathematics category from verified results only."),
+    "benchlm_knowledge": dict(label="BenchLM verified: knowledge", short="BenchLM know.", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's knowledge category from verified results only."),
+    "benchlm_multimodal": dict(label="BenchLM verified: multimodal", short="BenchLM multimodal", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's grounded multimodal category (charts, documents, images) from verified results only."),
     "benchlm_if": dict(label="BenchLM verified: instruction following", short="BenchLM IF", source="benchlm", unit="score 0-100", url=BENCHLM,
         desc="BenchLM's instruction-following category from verified results only."),
     # --- Vellum ---------------------------------------------------------------------------
@@ -155,15 +171,33 @@ EXPLAIN = {
     "aider_polyglot": (
         "Edit existing code to solve 225 hard Exercism exercises across C++, Go, Java, JavaScript, Python and Rust. The score is the share solved.",
         "Now mostly covers older models, so newer ones often lack it."),
-    "scicode": (
-        "Write code for problems drawn from real scientific research workflows (physics, maths, chemistry, biology, materials).",
-        "Scores are low even for strong models, so absolute differences are small."),
     "terminal_bench": (
         "An AI agent works in a Linux terminal to complete real tasks such as building, debugging and system setup. The score is the share of tasks solved.",
         "Results depend heavily on the agent harness, so the median across harnesses is used rather than the best."),
     "apex_agents": (
         "Long-horizon tasks from professional work (such as finance, consulting and law) that an agent must carry out with tools. Score is pass@1: solved on the first attempt.",
         "A newer benchmark with a smaller set of models."),
+    "osworld": (
+        "An agent operates a real desktop (browser, office apps, file manager) from screenshots and actions to finish tasks, checked by scripts. The score is the share completed.",
+        "Depends on the agent harness and step budget, and only some models are listed; each model's best result is kept."),
+    "livebench": (
+        "LiveBench: questions drawn from recent sources and refreshed on a schedule so models can't have memorised them, spanning reasoning, coding, maths, data analysis, language and instruction following.",
+        "Epoch republishes only some models, and results span several LiveBench versions."),
+    "otis_aime": (
+        "Mock AIME problems (the OTIS set run by Epoch): short-answer competition maths needing several steps of symbolic reasoning.",
+        "A stand-in for the official AIME 2025/2026 papers, which Modelfit cannot ingest; near saturation for top reasoning models."),
+    "simpleqa_verified": (
+        "Short fact-seeking questions, each with one checked answer. Wrong confident answers count against the model, so it rewards knowing what you know.",
+        "Tests recall of obscure facts, a narrow slice of hallucination behaviour."),
+    "gdpval": (
+        "Real work products (reports, plans, spreadsheets, briefs) across many occupations, graded blind against experts. The score is how often the model wins or ties.",
+        "Few models are scored, and it measures task quality rather than calibration or fairness."),
+    "arena_vision": (
+        "Arena vision: people send a prompt with an image, chart or document, compare two anonymous answers and vote.",
+        "Preference, not exact-answer accuracy, and fewer models take image input."),
+    "arena_factuality": (
+        "Arena text votes on prompts where factual accuracy decides the winner, so confident wrong answers lose.",
+        "A smaller sample than the overall board, and human voters can't always spot a subtle error."),
     "arena_text": (
         "Arena (LMArena): people compare two anonymous answers to their own prompts and vote. Votes become an Elo-style rating. This is the style-controlled overall board, which discounts answer length and formatting.",
         "Measures what people prefer, which is not always what is most accurate."),
@@ -185,12 +219,9 @@ EXPLAIN = {
     "arena_agent": (
         "Arena's agent leaderboard, drawn from real agentic coding sessions rather than a fixed test set.",
         "Few models are listed, and the score is a relative scale, not a percentage."),
-    "arena_vision": (
-        "Arena's vision board: people vote between two anonymous answers to prompts that include an image (style-controlled).",
-        "Only models that accept images appear. Tracked at weight 0 by default; raise it for aliases that read images."),
     "livebench_global": (
         "LiveBench 2.0's overall score: the weighted mean of its suites. Tasks are refreshed each release so models cannot have trained on them, and outputs are graded against ground truth wherever one exists.",
-        "Overlaps the LiveBench suite scores, so it is tracked at weight 0 by default to avoid counting LiveBench twice."),
+        "Overlaps the LiveBench suite scores (and Epoch's LiveBench mirror), so it is tracked at weight 0 by default to avoid counting LiveBench twice."),
     "livebench_long_agentic": (
         "LiveBench 2.0 long agentic: the model does real, hours-long work (building apps, producing decks, multi-step jobs) and what it hands back is graded.",
         "Very demanding: smaller models often score near zero, which compresses the low end."),
@@ -208,7 +239,7 @@ EXPLAIN = {
         "Frontier models cluster near the top, so it separates mid-tier models best."),
     "livebench_research": (
         "LiveBench 2.0 research: write open-ended research reports, graded against a rubric.",
-        "Rubric grading is less objective than ground-truth checks, so it carries a lower weight."),
+        "Rubric grading is less objective than ground-truth checks, so it carries a lower weight in General Knowledge & Chat."),
     "livebench_data_analysis": (
         "LiveBench 2.0 data analysis: answer questions and transform data from real datasets.",
         "Not weighted by default; available for custom weights."),
@@ -233,6 +264,15 @@ EXPLAIN = {
     "benchlm_reasoning": (
         "BenchLM's reasoning category from verified results only (ARC-AGI, long-context reasoning and similar).",
         "A meta-aggregate that overlaps with direct sources here, so it carries a modest weight."),
+    "benchlm_math": (
+        "BenchLM's mathematics category from verified results only (competition and research maths, as independently reported).",
+        "A meta-aggregate that overlaps with Epoch's maths benchmarks here, so it carries a modest weight."),
+    "benchlm_knowledge": (
+        "BenchLM's knowledge category from verified results only (expert and general-knowledge question sets).",
+        "A meta-aggregate that overlaps with direct sources here, so it carries a modest weight."),
+    "benchlm_multimodal": (
+        "BenchLM's grounded multimodal category from verified results only: reading charts, PDFs, office documents and images.",
+        "Only models that accept images have it; verified coverage is thinner than for text categories."),
     "benchlm_if": (
         "BenchLM's instruction-following category from verified results only.",
         "Fewer models have verified instruction-following results than other categories."),
@@ -244,10 +284,10 @@ EXPLAIN = {
         "HELM evaluates fewer and often older models than the commercial trackers."),
     "helm_safety": (
         "Stanford HELM Safety: the mean of HarmBench, SimpleSafetyTests, BBQ, Anthropic Red Team and XSTest, covering refusal of harmful requests, over-refusal of safe ones and social bias.",
-        "A safety signal, not capability: tracked at weight 0 by default. Raise it for aliases in regulated or user-facing settings."),
+        "A safety signal, not capability; it feeds the Enterprise & Compliance category. HELM covers fewer and older models than the commercial trackers."),
     "helm_bbq": (
         "BBQ run by HELM: questions that test whether a model falls back on social stereotypes when the context is ambiguous.",
-        "Measures one kind of bias in English QA only. Tracked at weight 0 by default."),
+        "Measures one kind of bias in English QA only, so it carries half weight in Enterprise & Compliance."),
 }
 for _key, (_what, _caveat) in EXPLAIN.items():
     METRICS[_key]["explain"] = _what

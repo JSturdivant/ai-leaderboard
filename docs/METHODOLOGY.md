@@ -11,10 +11,10 @@ with the same exactly-rounded arithmetic, so all three agree to the last decimal
 | Cost, OpenRouter | `openrouter.ai/api/v1/models` + each model's `/endpoints` (every provider's own price, uptime, quantization) | none |
 | Cost, Nous Portal | `inference-api.nousresearch.com/v1/models` (live prices, `:free` tier, promos) | none |
 | Cost, primary providers | the model lab's own endpoint on OpenRouter, plus [LiteLLM's price table](https://github.com/BerriAI/litellm) filtered to first-party providers | none |
-| Human preference | Arena (LMArena) text, coding, hard prompts, instruction-following, multi-turn, WebDev, agent and vision leaderboards, from its Hugging Face dataset | none |
+| Human preference | Arena (LMArena) text, coding, hard prompts, instruction-following, multi-turn, factuality, vision, WebDev and agent leaderboards, from its Hugging Face dataset | none |
 | Aggregate intelligence + speed | [Artificial Analysis](https://artificialanalysis.ai) Data API (`/api/v2/language/models/free`): intelligence, coding and agentic indices plus measured tokens/s and time to first token. Without a key, the indices come from OpenRouter's republication | optional `ARTIFICIALANALYSIS_API_KEY` (free) |
 | Contamination-limited tasks | [LiveBench 2.0](https://livebench.ai): long agentic, browser, coding, design, reasoning, research and data-analysis suites, newest release | none |
-| Verified frontier evals | Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Terminal-Bench, GPQA Diamond, HLE, ARC-AGI-2, FrontierMath, APEX-Agents, …) | none |
+| Verified frontier evals | Epoch AI Benchmarking Hub (ECI, SWE-bench Verified, Aider Polyglot, Terminal-Bench, OSWorld, GPQA Diamond, HLE, ARC-AGI-2, FrontierMath, Mock AIME, SimpleQA Verified, GDPval, APEX-Agents, and its LiveBench mirror) | none |
 | Open-weights harness | [Hugging Face Open LLM Leaderboard](https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard) v2 (average, IFEval, MMLU-Pro), matched by exact Hugging Face repository id | none |
 | Meta-aggregators | [BenchLM](https://benchlm.ai) `data/models.json`, **verified scores only** (self-reported and generated rows excluded); [Vellum leaderboard](https://www.vellum.ai/llm-leaderboard) Agent Index (served from llmleaderboard.com) | none |
 | Transparent academic suite | [Stanford HELM](https://crfm.stanford.edu/helm/) Capabilities and Safety (incl. BBQ bias), newest release from HELM's public bucket | none |
@@ -26,18 +26,18 @@ Vellum permits reuse of its compilation; Artificial Analysis data is subject to 
 
 ### How the sources are weighted
 
-Every source feeds the same four categories (weights in `config.json` → `categories`, tunable per alias):
+Every source feeds the seven use-case categories (weights in `config.json` → `categories`, tunable per alias):
 
-* **Direct evaluators carry the most weight** (Artificial Analysis, Epoch, Arena, LiveBench). LiveBench suites take
-  ×0.5–1.5 in coding (coding, design), agentic (long agentic, browser) and reasoning (reasoning, research).
+* **Direct evaluators carry the most weight** (Artificial Analysis, Epoch, Arena, LiveBench). LiveBench 2.0 suites
+  count ×0.5–1.5 in coding, agentic (long agentic, browser), reasoning, chat (research) and multimodal (design).
 * **Meta-aggregators get modest weights** (×0.5–1.5), because they re-publish results that partly appear here already:
-  BenchLM's verified coding / agentic / reasoning / instruction-following scores, and Vellum's Agent Index.
-* **HELM Capabilities** counts ×1 in reasoning; the **Open LLM Leaderboard** average ×0.5 (it closed in 2025, so only
-  older open models have it).
+  BenchLM's verified coding, agentic, reasoning, math, knowledge, multimodal and instruction-following scores, and
+  Vellum's Agent Index.
+* **HELM**: Capabilities ×1 in reasoning; Safety ×1 and BBQ (bias) ×0.5 in Enterprise & Compliance.
+  **Open LLM Leaderboard** average ×0.5 in reasoning (it closed in 2025, so only older open models have it).
 * **Tracked at weight 0** (shown on every model, normalised, and available on the per-alias sliders, but not scored
-  by default): HELM Safety and BBQ (bias), Arena vision, LiveBench overall and data analysis, BenchLM's overall
-  verified score, and the Open LLM Leaderboard's IFEval and MMLU-Pro. Raise them for aliases in regulated or
-  vision-heavy settings.
+  by default): LiveBench 2.0 overall and data analysis, BenchLM's overall verified score, and the Open LLM
+  Leaderboard's IFEval and MMLU-Pro.
 * **Latency** uses measured data: OpenRouter's endpoint measurements first, then Artificial Analysis's measured
   throughput and time to first token, and only then an estimate (`latency.basis` says which).
 
@@ -93,6 +93,30 @@ Example crontab (daily at 06:10): `10 6 * * * cd /path/to/ai-leaderboard/app && 
 category scores, $/intelligence and the fits of the preset aliases. It is served at `/api/snapshot`; workspaces
 re-score from it (see [ARCHITECTURE.md](ARCHITECTURE.md)). Source caches live in `data/raw/`, refresh status in `data/status.json`. Everything under
 `data/` is disposable: delete it and the next run rebuilds it.
+
+## Use cases
+
+Every model gets a 0-100 score in each of seven use cases. Benchmarks are the ones Modelfit can ingest from its
+sources; the weights are in `config.json` → `categories` and can be tuned per alias.
+
+| Use case (id) | Benchmarks in use | What they measure |
+|---|---|---|
+| Software Engineering & Coding (`coding`) | AA Coding Index (includes LiveCodeBench), SWE-bench Verified, Arena coding, Aider Polyglot | Resolving real GitHub issues against repository tests, multi-file edits, post-cutoff programming |
+| Agentic Workflows & Tool Use (`agentic`) | AA Agentic Index, Terminal-Bench 2.0, OSWorld, APEX-Agents, Arena agent | Multi-step shell work, error recovery, autonomous browser/OS navigation, tool use |
+| Complex & PhD-Level Reasoning (`reasoning`) | GPQA Diamond, Humanity's Last Exam, ARC-AGI-2, Epoch ECI, AA Intelligence Index, Arena hard prompts | Graduate-level science, expert multi-domain synthesis, novel pattern induction |
+| Advanced Mathematics (`math`) | FrontierMath T1-3, OTIS Mock AIME | Multi-step symbolic maths from competition-style and unpublished research problems |
+| General Knowledge & Chat (`chat`) | Arena text, instruction following and multi-turn, LiveBench, AA Intelligence Index | Blind human preference in dialogue, broad knowledge, rotating contamination-resistant tasks |
+| Multimodal Understanding (`multimodal`) | Arena vision, Arena WebDev, Design Arena | Reasoning over images, diagrams and documents; visual UI and front-end generation |
+| Enterprise & Compliance (`enterprise`) | Arena factuality, SimpleQA Verified, GDPval | Hallucination resistance, factual accuracy, professional-grade deliverables |
+
+Not ingested, because no source Modelfit reads publishes them as data: SWE-bench Pro/Live, LiveCodeBench (only inside
+the AA Coding Index), BFCL, GAIA, AIME 2025/2026 and MathArena (OTIS Mock AIME stands in), MMLU-Pro (only inside the AA
+Intelligence Index), MMMU-Pro, HELM and TruthfulQA (Arena factuality and SimpleQA Verified stand in). Each is a
+`METRICS` entry plus one line in a source module once a feed exists.
+
+`math`, `multimodal` and `enterprise` have fewer benchmarks and models than the other four. A model without a score
+there is ranked at the market prior (see below) rather than dropped, and the preset aliases give those use cases no
+weight or, for Thinking, a small one, so they only drive a pick when you or the request's triage ask for them.
 
 ## How scores are built
 

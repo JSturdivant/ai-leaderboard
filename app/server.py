@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, build, db, mcp, plans, providers, ranker, ratelimit, router, settings, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, mcp, plans, providers, ranker, ratelimit, router, settings, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -296,6 +296,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self._redirect("/app")
         if path in ("/login", "/signup", "/pricing") and not s.cloud:
             return self._redirect("/app")
+        if path.rstrip("/") == "/blog" or path.startswith("/blog/"):
+            snap = tenants.snapshot()
+            slug = path[len("/blog"):].strip("/")
+            html = blog.index_page(snap) if not slug else blog.page(slug, snap)
+            if html is None:
+                return self._bytes((WEB / "404.html").read_bytes(), "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
+            return self._bytes(html.encode(), "text/html; charset=utf-8")
         page = PAGES.get(path.rstrip("/") or "/")
         if page:
             return self._bytes((WEB / page).read_bytes(), "text/html; charset=utf-8")

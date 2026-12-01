@@ -1005,7 +1005,7 @@
                 <td class="num">${usd(m._cost)}<span class="ch">${esc(CHANNEL_NAME[m._ch])}</span></td>
                 <td class="num"><span class="scorebar"><b style="width:${r.di.s}%"></b></span>${num1(r.di.s)}</td>
                 <td class="num"><b>${usd(r.usd)}</b></td>
-                ${["coding", "agentic", "reasoning", "chat"].map(cell).join("")}</tr>`;
+                ${Object.keys(DATA.config.categories).map(cell).join("")}</tr>`;
         }).join("") || `<tr><td colspan="${COLS.length + 4}" class="muted" style="padding:24px;text-align:center">No models match these filters.</td></tr>`;
         $("rowCount").textContent = `${shown.length} of ${rows.length} models`;
         $("showAll").hidden = showAllRows || rows.length <= 100;
@@ -1368,7 +1368,7 @@
         if (lim != null && n >= lim) return openUpgrade("aliases", `Your plan includes ${lim} aliases.`);
         const have = new Set(Object.keys(DATA.config.aliases));
         const presets = Object.entries(PRESETS).map(([k, a]) => `<button type="button" class="preset" data-preset="${esc(k)}" ${have.has(k) ? "disabled" : ""}><b>${esc(k)}</b><span>${esc(a.note || "")}</span></button>`).join("");
-        const cats = Object.entries(DATA.config.categories).map(([c, d]) => `<label class="field"><span class="lbl">${esc(d.short)} weight</span><input type="number" min="0" max="1" step="0.05" name="w_${esc(c)}" value="${c === "chat" ? 0.4 : 0.2}"></label>`).join("");
+        const cats = Object.entries(DATA.config.categories).map(([c, d]) => `<label class="field"><span class="lbl">${esc(d.short)} weight</span><input type="number" min="0" max="1" step="0.05" name="w_${esc(c)}" value="${c === "chat" ? 0.4 : ["agentic", "coding", "reasoning"].includes(c) ? 0.2 : 0}"></label>`).join("");
         openDialog(`<div class="dlg"><h2>Add an alias</h2><p>An alias is a model slot in your product, like <i>Summarizer</i> or <i>Code review</i>. Start from a preset or define your own.</p>
             <form id="aliasForm">
                 <div class="field"><span class="lbl">Start from a preset</span><div class="preset-grid">${presets}<button type="button" class="preset on" data-preset=""><b>Custom</b><span>Set the budget, requirements and weights yourself.</span></button></div></div>
