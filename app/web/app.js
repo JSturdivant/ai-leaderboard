@@ -927,6 +927,7 @@
     }
     function renderAliases() {
         $("aliasGrid").innerHTML = Object.keys(DATA.config.aliases).map(aliasCard).join("") + addCard();
+        initAliasDrag();
     }
     // Re-render one card's picks without replacing its slider (which would cancel a drag in progress).
     function refreshAlias(name, { skipSlider = false } = {}) {
@@ -1400,6 +1401,41 @@
             }
             try { const ws = await api("POST", "/api/workspace/aliases", body); closeDialog(); adoptWorkspace(ws); invalidateFit(); rerenderViews(); refreshMe(); toast(`Added ${body.name}`); }
             catch (err) { if (err.status === 402) { closeDialog(); apiFail(err); } else { $("aliasErr").textContent = err.message; $("aliasErr").hidden = false; } }
+        });
+    }
+    // Drag a card by its header to reorder; the new order is saved to the workspace.
+    function initAliasDrag() {
+        const grid = $("aliasGrid");
+        if (!grid || grid._dnd) return;
+        grid._dnd = true;
+        let dragged = null;
+        const cards = () => [...grid.querySelectorAll(".alias-card")];
+        grid.addEventListener("pointerdown", (e) => {
+            const card = e.target.closest(".alias-card");
+            card && (card.draggable = !isGuest() && !!e.target.closest(".ac-head") && !e.target.closest("input,button,select,textarea"));
+        });
+        grid.addEventListener("dragstart", (e) => {
+            dragged = e.target.closest && e.target.closest(".alias-card");
+            if (!dragged) return;
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", dragged.dataset.alias);
+            requestAnimationFrame(() => dragged && dragged.classList.add("dragging"));
+        });
+        grid.addEventListener("dragover", (e) => {
+            if (!dragged) return;
+            e.preventDefault();
+            const over = e.target.closest(".alias-card");
+            if (!over || over === dragged) return;
+            const list = cards();
+            grid.insertBefore(dragged, list.indexOf(over) < list.indexOf(dragged) ? over : over.nextSibling);
+        });
+        grid.addEventListener("dragend", async () => {
+            if (!dragged) return;
+            dragged.classList.remove("dragging"); dragged.draggable = false; dragged = null;
+            const order = cards().map((c) => c.dataset.alias);
+            if (order.join("\u0000") === Object.keys(DATA.config.aliases).join("\u0000")) return;
+            try { adoptWorkspace(await api("PUT", "/api/workspace/aliases/order", { order })); invalidateFit(); setSaveState("saved", "Saved"); }
+            catch (e) { apiFail(e); renderAliases(); }
         });
     }
     async function removeAlias(name) {

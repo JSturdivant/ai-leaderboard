@@ -522,6 +522,13 @@ def api_remove_alias(h, ctx, name):
     return workspace_payload(ctx)
 
 
+@route("PUT", "/api/workspace/aliases/order", "user")
+def api_alias_order(h, ctx):
+    write_limit(ctx)
+    tenants.reorder_aliases(ctx.ws, (h.body() or {}).get("order"))
+    return workspace_payload(ctx)
+
+
 @route("PUT", "/api/workspace/current", "user")
 def api_current(h, ctx):
     write_limit(ctx)
