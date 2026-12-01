@@ -49,14 +49,31 @@ def _first_party(vendor, provider, overrides):
 
 def _minimal(cands):
     """Keep only endpoints not beaten on input, output *and* cached-input price (a pricier endpoint with much cheaper
-    cache reads can be the cheapest choice for a long conversation, so it must survive)."""
+    cache reads can be the cheapest choice for a long conversation, so it must survive). Only offers from the same
+    provider (`via`) beat each other: an equal price from another provider stays, because a workspace may approve one
+    of them and not the other."""
     def cr(c):
         return c.get("cr") if c.get("cr") is not None else c["in"]
     out = []
     for c in sorted(cands, key=lambda c: (c["in"], c["out"], cr(c))):
-        if not any(o["in"] <= c["in"] + 1e-12 and o["out"] <= c["out"] + 1e-12 and cr(o) <= cr(c) + 1e-12 for o in out):
+        if not any(o.get("via") == c.get("via") and o["in"] <= c["in"] + 1e-12 and o["out"] <= c["out"] + 1e-12
+                   and cr(o) <= cr(c) + 1e-12 for o in out):
             out.append(c)
     return out
+
+
+def lowest_price(chan, blend):
+    """(blended, channel, candidate) of the cheapest offer across the channels, ties to the earlier channel; None if empty."""
+    flat = [(sc.blended(c["in"], c["out"], blend), CHANNELS.index(ch), ch, c) for ch in CHANNELS for c in chan.get(ch) or []]
+    if not flat:
+        return None
+    b, _, ch, c = min(flat, key=lambda t: (t[0], t[1]))
+    return b, ch, c
+
+
+def lowest_entry(b, ch, c):
+    return {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"],
+            "via": c.get("via")}
 
 
 def _cache_fields(src):
@@ -214,14 +231,13 @@ def build(cfg, now=None):
                      and prov.allows(approved, prov.litellm_via(cfg, h["provider"]))]
                 )
         chan["primary"] = _minimal(chan["primary"]) if chan["primary"] else []
-        flat = [(sc.blended(c["in"], c["out"], blend), CHANNELS.index(ch), ch, c) for ch in CHANNELS for c in chan[ch]]
-        if not flat:
+        best = lowest_price(chan, blend)
+        if not best:
             del rows[mid]  # nothing to buy it from right now (through an approved provider)
             continue
-        b, _, ch, c = min(flat, key=lambda t: (t[0], t[1]))
+        b, ch, c = best
         row["cost"] = {
-            "lowest": {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"],
-                       "via": c.get("via")},
+            "lowest": lowest_entry(b, ch, c),
             "channels": {k: v[:6] for k, v in chan.items() if v},
         }
         row["free"] = b == 0

@@ -870,7 +870,10 @@
             const ws = await getJSON("/api/workspace");
             if (saving || dirty) return;
             const rc = recommendationChanges(WS && WS.recommendations, ws.recommendations);
-            adoptWorkspace(ws); invalidateFit(); rerenderViews(); renderSettings(); renderRouting();
+            const provChanged = JSON.stringify((WS || {}).approved_providers) !== JSON.stringify(ws.approved_providers);
+            adoptWorkspace(ws);
+            if (provChanged) await loadData();  // the workspace's slice of the market is different now
+            invalidateFit(); rerenderViews(); renderSettings(); renderRouting();
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
         } catch (e) { /* the next tick tries again */ } finally { checkingWs = false; }
     }
@@ -1176,7 +1179,7 @@
             <p>Each metric is rescaled to 0–100 between its ${Math.round(sc.low_quantile * 100)}th and ${Math.round(sc.high_quantile * 100)}th percentile across currently purchasable models, so Elo, % and index scales can be averaged.</p>
             <p>A category score is the weighted mean of the metrics a model has (weights ×n, tunable per alias), shown only if they carry ≥${Math.round(sc.min_coverage * 100)}% of the category's weight. Under ${Math.round(sc.confident_coverage * 100)}% is flagged <i>thin</i>.</p>
             <p>Lowest cost = cheapest of primary-provider list price, OpenRouter's cheapest healthy endpoint, and Nous Portal. Batch, priority/flex tiers and third-party 4-bit endpoints are excluded.</p>
-            <p>Approved providers: ${esc(approvedText())}. Only their prices count, and only models sold through them are shown or picked.${isGuest() ? "" : ` <a href="#settings/providers">${cloud() ? "View" : "Manage"}</a>`}</p>
+            <p>Approved providers: ${esc(approvedText())}. Only their prices count, and only models sold through them are shown or picked.${isGuest() ? "" : ' <a href="#settings/providers">Manage</a>'}</p>
             <p>Reasoning models spend extra output tokens, so per-token cost understates their real cost per task.</p></div>`;
     }
     function renderSources(st) {
@@ -1205,7 +1208,7 @@
             ["Data (coverage)", "The share of an alias's weight that a model actually has scores for. A missing benchmark is never counted as 0: its weight is spread over the rest. Models below the alias's minimum share aren't ranked."],
             ["Thin", `Fewer benchmarks than usual (under ${Math.round(sc.confident_coverage * 100)}% of the weight) stand behind the score, so treat it as a rougher estimate. Drawn as a hollow dot on the matrix.`],
             ["Lowest available cost", `The cheapest of three channels: the lab's own price (primary), OpenRouter's cheapest healthy endpoint, and Nous Portal, counting only approved providers (${approvedText()}). Batch pricing, priority/flex tiers, unhealthy endpoints and third-party 4-bit endpoints are excluded.`],
-            ["Approved providers", "The routers and lab APIs this deployment may buy through (config.json → approved_providers). Prices from anyone else are ignored, and a model with no approved price is left out of picks, the matrix, the leaderboard, the ranking API and the gateway."],
+            ["Approved providers", "The routers and lab APIs this workspace may buy through, set by its owners and admins under Settings (the deployment's config.json decides which are offered at all). Prices from anyone else are ignored, and a model with no approved price is left out of picks, the matrix, the leaderboard, the ranking API and the gateway."],
             ["Blended cost", "Input and output prices combined into one $/M tokens figure at a chosen ratio (default 3 input : 1 output). Input-only and output-only views are available from the cost-basis menu."],
             ["$ / 100 pts", "Blended $/M tokens ÷ score × 100: what 100 points of capability would cost at that model's efficiency. Lower is better; free models show Free."],
             ["Efficiency frontier", "Models for which nothing else is both cheaper (or equal) and better. Drawn as the dashed line on the matrix."],
@@ -1457,33 +1460,34 @@
     }
 
     // ── approved providers (Settings) ────────────────────────────────────────────────
-    // A global setting: only these providers' prices count, and only models sold through them are picked or routed.
-    // Editable on a self-hosted instance; in the cloud the operator sets it (config.json), so it is shown read-only.
+    // Per workspace: only these providers' prices count, and only models sold through them are picked, ranked or routed
+    // for this workspace. Owners and admins edit it; members see it read-only. config.json decides which providers a
+    // deployment offers at all (the rest are shown greyed out).
     let PROV = null, provDraft = null;
     const PROV_GROUPS = [["router", "Routers & gateways", "One account that sells many labs' models."], ["lab", "Lab APIs", "The lab's own API, at its list price."]];
     function providersCard() {
         if (!PROV) return "";
-        const edit = PROV.editable;
+        const edit = PROV.editable, offered = new Set(PROV.offered);
         const groups = PROV_GROUPS.map(([kind, title, hint]) => {
             const items = Object.entries(PROV.catalog).filter(([, p]) => p.kind === kind);
             if (!items.length) return "";
             return `<div class="prov-group"><div class="prov-title"><b>${esc(title)}</b><span class="muted">${esc(hint)}</span></div>
-                <div class="prov-grid">${items.map(([id, p]) => `<label class="check prov-opt"><input type="checkbox" data-prov="${esc(id)}" ${provDraft.has(id) ? "checked" : ""} ${edit ? "" : "disabled"}><span>${esc(p.label)}</span></label>`).join("")}</div></div>`;
+                <div class="prov-grid">${items.map(([id, p]) => `<label class="check prov-opt" ${offered.has(id) ? "" : 'title="Not offered on this deployment"'}><input type="checkbox" data-prov="${esc(id)}" ${provDraft.has(id) ? "checked" : ""} ${edit && offered.has(id) ? "" : "disabled"}><span>${esc(p.label)}</span></label>`).join("")}</div></div>`;
         }).join("");
         return `<div class="card set-card full" id="set-providers"><h2>${icon("shield")}Approved providers</h2>
-            <p>Prices are taken only from the providers you approve, and only models you can buy through them are picked, ranked, charted or routed. Everything else is left out.</p>
-            ${edit ? "" : `<div class="lock-note">${icon("lock")}<span>Set by the operator of this deployment (<code>approved_providers</code> in <code>config.json</code>), so it can't be changed here.</span></div>`}
+            <p>Prices are taken only from the providers this workspace approves, and only models you can buy through them are picked, ranked, charted or routed. Everything else is left out.</p>
+            ${edit ? "" : `<div class="lock-note">${icon("lock")}<span>Only workspace owners and admins can change the approved providers.</span></div>`}
             ${groups}
             <div class="prov-note" id="provNote" hidden></div>
             <div class="w-actions prov-actions"><span class="muted" id="provSummary" style="font-size:.84rem"></span><span style="flex:1"></span>
                 ${edit ? `<button class="btn btn-sm btn-ghost" id="provAll">Select all</button><button class="btn btn-sm btn-ghost" id="provNone">Clear</button>
-                <button class="btn btn-sm" id="provReset" ${PROV.overridden ? "" : "hidden"} title="Go back to the list in config.json">Reset to default</button>
+                <button class="btn btn-sm" id="provReset" ${PROV.overridden ? "" : "hidden"} title="Approve every provider this deployment offers">Reset to default</button>
                 <button class="btn btn-primary" id="provSave" disabled>Save</button>` : ""}</div></div>`;
     }
     function provDirty() { return !!PROV && !(provDraft.size === PROV.approved.length && PROV.approved.every((id) => provDraft.has(id))); }
     function updateProvCard() {
         if (!PROV || !$("provSummary")) return;
-        const n = provDraft.size, total = Object.keys(PROV.catalog).length, dirty = provDirty();
+        const n = provDraft.size, total = PROV.offered.length, dirty = provDirty();
         $("provSummary").textContent = `${n} of ${total} approved${dirty ? " · unsaved changes" : PROV.models != null ? ` · ${PROV.models} models available` : ""}`;
         const notes = [];
         if (!n) notes.push("Nothing is approved, so no model would be priced, picked or ranked.");
@@ -1533,12 +1537,12 @@
             const t = e.target.closest("button");
             if (!t) return;
             if (t.id === "provAll" || t.id === "provNone") {
-                provDraft = new Set(t.id === "provAll" ? Object.keys(PROV.catalog) : []);
+                provDraft = new Set(t.id === "provAll" ? PROV.offered : []);
                 box.querySelectorAll("input[data-prov]").forEach((c) => { c.checked = provDraft.has(c.dataset.prov); });
                 updateProvCard();
             }
             else if (t.id === "provSave") await saveProviders({ approved: [...provDraft] });
-            else if (t.id === "provReset" && confirm("Go back to the default list from config.json?")) await saveProviders({ reset: true });
+            else if (t.id === "provReset" && confirm("Approve every provider this deployment offers again?")) await saveProviders({ reset: true });
             else if (t.dataset.revoke && confirm("Revoke this key? Anything using it stops working immediately.")) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
             else if (t.dataset.unmember && confirm("Remove this member from the workspace?")) await settingsAction(() => api("DELETE", "/api/members/" + t.dataset.unmember), "Member removed");
             else if (t.id === "hookTest") { const r = await settingsAction(() => api("POST", "/api/workspace/webhook/test")); if (r) toast(r.ok ? "Test event delivered" : "Delivery failed: " + r.error); }

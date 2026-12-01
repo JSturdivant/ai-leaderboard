@@ -4,7 +4,6 @@ import threading
 import time
 
 from . import CONFIG_PATH, LATEST
-from . import providers
 from .build import build_and_write
 from .sources import SOURCES
 from .store import forceable_sources, load_config, refresh_sources, stale_sources
@@ -12,17 +11,11 @@ from .util import log
 
 
 def needs_rebuild(refreshed):
-    """Rebuild after any fetch, when no output exists yet, or when config.json or the approved-providers override was edited."""
+    """Rebuild after any fetch, when no output exists yet, or when config.json was edited."""
     if refreshed or not LATEST.exists():
         return True
     try:
-        built = LATEST.stat().st_mtime
-        if CONFIG_PATH.stat().st_mtime > built:
-            return True
-        try:
-            return providers.override_path().stat().st_mtime > built
-        except OSError:  # no override saved
-            return False
+        return CONFIG_PATH.stat().st_mtime > LATEST.stat().st_mtime
     except OSError:
         return True
 

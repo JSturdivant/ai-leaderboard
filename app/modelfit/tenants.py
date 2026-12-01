@@ -8,7 +8,8 @@ Stored settings (ws_settings.data, JSON):
    "floors":         {"Big": 0.25},                                   # sparse overlays, null = no floor
    "current_models": {"Daily": "z-ai/glm-5.3-flash"},                 # what the workspace runs today
    "webhook":        {"url": "...", "secret": "...", "legacy_token": false},
-   "routes":         {"Coding": {"mode": "auto", "pinned": null, "min_gain": 1.0, "fallbacks": 2}}}   # see router.py
+   "routes":         {"Coding": {"mode": "auto", "pinned": null, "min_gain": 1.0, "fallbacks": 2}},   # see router.py
+   "approved_providers": ["openrouter", "anthropic"]}   # null/absent = every provider the deployment offers
 
 Every change bumps `version` (the UI polls it so teammates and other tabs see edits) and re-scores the
 workspace against the current market snapshot. Every new snapshot re-scores every workspace.
@@ -26,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
-from . import LATEST, db, plans, recommend, router, settings
+from . import LATEST, db, plans, providers, recommend, router, settings, view
 from . import picks as picks_mod
 from . import weights as W
 from .store import load_config
@@ -54,6 +55,70 @@ def snapshot():
         return _snap["data"]
 
 
+_views = {"snap": None, "items": {}}
+_json_cache = {}
+
+
+def approved_ids(ws, snap):
+    """The provider ids a workspace buys through (None = everything the snapshot holds): its own list narrowed to
+    what the deployment offers."""
+    if not ws:
+        return None
+    ids = get_settings(ws["id"])[0].get("approved_providers")
+    if not isinstance(ids, list):
+        return None
+    ids = {i for i in ids if isinstance(i, str)}
+    offered = (snap["config"].get("providers") or {}).get("offered")
+    return ids & set(offered) if offered is not None else ids
+
+
+def view_for(ws, snap=None):
+    """The workspace's slice of the market snapshot (the snapshot itself when it approves everything). Cached per
+    snapshot and provider set; an already-restricted view is returned as is."""
+    snap = snap or snapshot()
+    if not snap or snap.get("_view"):
+        return snap
+    ids = approved_ids(ws, snap)
+    if ids is None:
+        return snap
+    key = frozenset(ids)
+    with _snap_lock:
+        if _views["snap"] is not snap:
+            _views.update(snap=snap, items={})
+        hit = _views["items"].get(key)
+    if hit is None:
+        hit = view.restrict(snap, ids)
+        with _snap_lock:
+            if _views["snap"] is snap:
+                if len(_views["items"]) >= 64:
+                    _views["items"].pop(next(iter(_views["items"])))
+                _views["items"][key] = hit
+    return hit
+
+
+snapshot_for = view_for
+
+
+def snapshot_json_for(ws):
+    """The workspace's snapshot as JSON bytes: the file as built, or the cached serialization of its view."""
+    snap = snapshot()
+    if not snap:
+        return None
+    v = view_for(ws, snap)
+    if v is snap:
+        try:
+            return LATEST.read_bytes()
+        except OSError:
+            return json.dumps(snap).encode()
+    with _snap_lock:
+        hit = _json_cache.get(id(v))
+        if hit is None or hit[0] is not v:
+            hit = _json_cache[id(v)] = (v, json.dumps(v).encode())
+        while len(_json_cache) > 64:
+            _json_cache.pop(next(iter(_json_cache)))
+    return hit[1]
+
+
 def remember_snapshot(data):
     with _snap_lock:
         try:
@@ -68,7 +133,7 @@ def presets():
 
 
 def _blank():
-    return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}}
+    return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}, "approved_providers": None}
 
 
 def init_workspace(wsid, starter=True, data=None):
@@ -113,7 +178,8 @@ def clean(data):
     return {**data, "weights": W.parse(data.get("weights"), ctx), "caps": W.parse_caps(data.get("caps"), ctx),
             "floors": W.parse_floors(data.get("floors"), ctx),
             "current_models": {a: m for a, m in (data.get("current_models") or {}).items() if a in data["alias_defs"] and m},
-            "routes": {a: r for a, r in (data.get("routes") or {}).items() if a in data["alias_defs"] and isinstance(r, dict)}}
+            "routes": {a: r for a, r in (data.get("routes") or {}).items() if a in data["alias_defs"] and isinstance(r, dict)},
+            "approved_providers": [i for i in data["approved_providers"] if isinstance(i, str)] if isinstance(data.get("approved_providers"), list) else None}
 
 
 def effective_defs(data):
@@ -128,7 +194,7 @@ def public_settings(ws, data, ver):
     data = clean(data)
     hook = data.get("webhook") or {}
     return {"alias_defs": data["alias_defs"], "weights": data["weights"], "caps": data["caps"],
-            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "version": ver,
+            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "version": ver,
             "webhook": {"url": hook.get("url") or "", "secret_hint": (hook.get("secret") or "")[-4:], "has_secret": bool(hook.get("secret"))}}
 
 
@@ -207,6 +273,16 @@ def set_route(ws, alias, raw):
     return data, ver
 
 
+def set_approved_providers(ws, raw):
+    """Save the providers this workspace buys through (a list of catalogue ids), or None to approve everything offered."""
+    data, _, _ = get_settings(ws["id"])
+    data["approved_providers"] = None if raw is None else providers.parse(raw, load_config())
+    ver = _put(ws["id"], data)
+    recompute(ws)
+    db.event("providers.updated", ws["id"], approved=data["approved_providers"])
+    return data, ver
+
+
 def set_webhook(ws, url, rotate=False):
     plans.require(ws, "webhooks")
     data, _, _ = get_settings(ws["id"])
@@ -231,7 +307,7 @@ def recommendations(wsid):
 
 def recompute(ws, snap=None, notify=True):
     """Re-score one workspace against the snapshot, store the result, log and announce #1 changes."""
-    snap = snap or snapshot()
+    snap = view_for(ws, snap)  # this workspace's slice: only what its approved providers sell
     if not snap:
         return None
     data, _, _ = get_settings(ws["id"])

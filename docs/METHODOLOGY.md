@@ -21,19 +21,22 @@ endpoint, and Nous Portal. To keep the comparison honest, it ignores batch prici
 unhealthy endpoints (status ≠ OK or <80% uptime) and *third-party* 4-bit endpoints (benchmarks were run on
 full-precision serving). A lab's own endpoint is never excluded. All of that is in `config.json`.
 
-**Approved providers** (`config.json` → `approved_providers`) limit where models may be bought: a list of
-provider ids such as `openrouter`, `nous`, `anthropic`, `openai`, `google` (the catalogue and the LiteLLM keys
-each lab id maps to are in `app/modelfit/providers.py`; add or relabel entries with `provider_catalog`). Every
-price carries `via`, the provider you would pay: `openrouter` for any OpenRouter endpoint (the lab's own serving
-there included), `nous` for Nous Portal, the lab id for a direct list price. Prices from unapproved providers are
-dropped before the lowest is chosen, and a model with no approved price leaves the snapshot, so picks, the matrix,
-the leaderboard, the ranking API and the gateway only see models you can buy through an approved provider. Leave
-the key out (or include `"*"`) to approve everything; editing it triggers a rebuild, no refetch needed.
+**Approved providers** limit where models may be bought. Every price carries `via`, the provider you would pay:
+`openrouter` for any OpenRouter endpoint (the lab's own serving there included), `nous` for Nous Portal, the lab id
+(`anthropic`, `openai`, `google`, …) for a direct list price. The provider catalogue and the LiteLLM keys each lab id
+maps to are in `app/modelfit/providers.py`; add or relabel entries with `provider_catalog` in `config.json`.
 
-On a self-hosted instance the list is managed in the app under **Settings → Approved providers**: tick the
-providers, Save, and the snapshot is rebuilt at once. The choice is stored in `approved_providers.json` next to the
-database (so `config.json` stays the committed default, and **Reset to default** deletes the override). In cloud mode
-the setting is global and operator-owned, so the page shows it read-only and `PUT /api/providers` is refused.
+Two levels:
+
+* **Deployment** (`config.json` → `approved_providers`): which providers the instance offers at all. The market
+  snapshot is built from these; models with no offer from them leave it. Leave the key out (or include `"*"`) to offer
+  everything.
+* **Workspace** (Settings → Approved providers, owners and admins; members read it): the providers that workspace buys
+  through. Its picks, matrix, leaderboard, ranking API (with its key) and gateway all use its slice of the snapshot
+  (`modelfit/view.py`): the other offers are removed, the lowest price, $/100 pts and efficiency frontier recomputed,
+  and models left with no approved offer dropped. Benchmark scores and fits keep the scale of the whole offered
+  market, so a score means the same thing in every workspace. Saving applies at once; **Reset to default** approves
+  everything the deployment offers again.
 
 ## Keeping it fresh
 

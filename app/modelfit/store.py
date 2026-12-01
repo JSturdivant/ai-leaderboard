@@ -4,7 +4,6 @@ import threading
 import time
 
 from . import CONFIG_PATH, DATA_DIR, RAW_DIR
-from . import providers
 from .sources import SOURCES
 from .util import log, read_json, write_json_atomic
 
@@ -16,7 +15,7 @@ def load_config():
     cfg = read_json(CONFIG_PATH)
     if cfg is None:
         raise SystemExit(f"Missing or invalid {CONFIG_PATH}")
-    return providers.apply_override(cfg)
+    return cfg
 
 
 def raw_path(name):

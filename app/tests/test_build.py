@@ -113,7 +113,9 @@ class BuildTests(unittest.TestCase):
 
     def test_primary_is_the_labs_own_price_only(self):
         prim = self.by["acme/alpha-1"]["cost"]["channels"]["primary"]
-        self.assertEqual([c["provider"] for c in prim], ["Acme"])  # the reseller's $0.01 list price must not count
+        # the lab's own endpoint and its direct list price (kept apart: they are different providers); never the reseller's $0.01
+        self.assertEqual({c["provider"] for c in prim}, {"Acme", "acme_direct (list price)"})
+        self.assertEqual({c["via"] for c in prim}, {"openrouter", "acme_direct"})
 
     def test_first_party_quantisation_is_kept(self):
         prim = self.by["acme/delta-3"]["cost"]["channels"]["primary"]
@@ -325,8 +327,8 @@ class ApprovedProviderTests(unittest.TestCase):
         self.assertFalse(d["config"]["providers"]["all"])
 
     def test_direct_lab_only_keeps_models_with_a_list_price(self):
-        # alpha-1's direct list price ties with the lab's OpenRouter endpoint and is pruned when both are approved;
-        # filtering happens before pruning, so it is the price used here
+        # alpha-1's direct list price ties with the lab's own OpenRouter endpoint; the tie survives pruning (different
+        # providers), so approving only the lab's direct API still finds it
         d, by = build_with(["acme_direct"])
         self.assertEqual(set(by), {"acme/alpha-1"})
         low = by["acme/alpha-1"]["cost"]["lowest"]
