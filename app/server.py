@@ -369,9 +369,10 @@ def api_plans(h, ctx):
 @route("GET", "/data/latest.json")
 @route("GET", "/api/snapshot")
 def api_snapshot(h, ctx):
-    if not LATEST.exists():
+    body = tenants.snapshot_json_for(ctx.ws) if LATEST.exists() else None
+    if body is None:
         raise ApiError(HTTPStatus.NOT_FOUND, "no data yet")
-    h._bytes(LATEST.read_bytes(), "application/json")
+    h._bytes(body, "application/json")
 
 
 @route("GET", "/api/status")
@@ -395,30 +396,26 @@ def api_refresh(h, ctx):
 
 @route("GET", "/api/providers")
 def api_providers(h, ctx):
-    """The approved providers: the catalogue, what is approved, the committed default and whether it is overridden."""
-    snap = tenants.snapshot()
-    return {**providers.state(load_config()), "editable": not settings.get().cloud,
+    """This workspace's approved providers: the catalogue, what the deployment offers, what the workspace approves."""
+    ids = tenants.get_settings(ctx.ws["id"])[0].get("approved_providers") if ctx.ws else None
+    snap = tenants.snapshot_for(ctx.ws)
+    return {**providers.state(load_config(), ids if isinstance(ids, list) else None), "editable": bool(ctx.ws and ctx.admin),
             "models": len(snap["models"]) if snap else None}
 
 
 @route("PUT", "/api/providers", "user")
 def api_providers_save(h, ctx):
-    """Save the approved providers ({"approved": [...]}, or {"reset": true} for the config.json default) and rebuild
-    the market snapshot at once, so picks, the matrix, the ranking API and the gateway all follow."""
-    if settings.get().cloud:
-        raise ApiError(HTTPStatus.FORBIDDEN, "approved providers are set by the operator of this deployment")
+    """Save the workspace's approved providers ({"approved": [...]}, or {"reset": true} for everything offered). Its
+    picks, matrix, ranking API and gateway all follow at once."""
+    need_admin(ctx)
+    write_limit(ctx)
     b = h.body()
     if not isinstance(b, dict) or not (b.get("reset") or "approved" in b):
         raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"approved": ["openrouter", ...]} or {"reset": true}')
-    before = tenants.snapshot()
-    if b.get("reset"):
-        providers.clear_override()
-    else:
-        providers.save_override(providers.parse(b["approved"], load_config()))
-    if LATEST.exists():  # on a first run the scheduler's first build picks the setting up
-        build.build_and_write(load_config())
-    after = tenants.snapshot()
-    return {**providers.state(load_config()), "editable": True,
+    before = tenants.snapshot_for(ctx.ws)
+    data, _ = tenants.set_approved_providers(ctx.ws, None if b.get("reset") else b["approved"])
+    after = tenants.snapshot_for(ctx.ws)
+    return {**providers.state(load_config(), data["approved_providers"]), "editable": True,
             "models": len(after["models"]) if after else None, "models_before": len(before["models"]) if before else None}
 
 
@@ -692,7 +689,7 @@ def v1_rec(h, ctx, alias):
 def v1_market(h, ctx):
     """The market snapshot: every purchasable model with its lowest price and use-case scores."""
     hdrs = metered(h, ctx)
-    snap = tenants.snapshot()
+    snap = tenants.snapshot_for(ctx.ws)
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading")
     q = (h.query.get("q") or "").lower()
@@ -708,8 +705,8 @@ def v1_market(h, ctx):
 
 
 # ── routing (/v1/routes, and the OpenAI-compatible gateway) ─────────────────────────────
-def _snap_or_503():
-    snap = tenants.snapshot()
+def _snap_or_503(ws=None):
+    snap = tenants.snapshot_for(ws)
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading")
     return snap
@@ -738,7 +735,7 @@ def _needs_from_query(q):
 def v1_models(h, ctx):
     """OpenAI-compatible model list: your aliases, each resolving to its live route (so SDKs can list them)."""
     hdrs = metered(h, ctx)
-    snap = _ensure_routes(ctx.ws, _snap_or_503())
+    snap = _ensure_routes(ctx.ws, _snap_or_503(ctx.ws))
     routes, _ = router.load(ctx.ws["id"])
     data = [{"id": alias, "object": "model", "created": int(r.get("since") or 0), "owned_by": "modelfit",
              "modelfit": {"routes_to": r.get("model"), "mode": r.get("mode"), "fallbacks": r.get("fallbacks")}}
@@ -749,7 +746,7 @@ def v1_models(h, ctx):
 @route("GET", "/v1/routes", "key")
 def v1_routes(h, ctx):
     hdrs = metered(h, ctx)
-    snap = _ensure_routes(ctx.ws, _snap_or_503())
+    snap = _ensure_routes(ctx.ws, _snap_or_503(ctx.ws))
     routes, ver = router.load(ctx.ws["id"])
     needs = _needs_from_query(h.query)
     return HTTPStatus.OK, {"version": ver, "generated_at": snap["generated_at"], "ttl_seconds": router.TTL,
@@ -759,7 +756,7 @@ def v1_routes(h, ctx):
 @route("GET", "/v1/routes/<alias>", "key")
 def v1_route(h, ctx, alias):
     hdrs = metered(h, ctx)
-    snap = _ensure_routes(ctx.ws, _snap_or_503())
+    snap = _ensure_routes(ctx.ws, _snap_or_503(ctx.ws))
     out = router.resolve(ctx.ws, alias, snap, _needs_from_query(h.query))
     etag = f'"{ctx.ws["id"]}-{out["version"]}-{out["model"]}"'
     hdrs.update({"ETag": etag, "Cache-Control": f"private, max-age={min(router.TTL, 60)}"})
@@ -811,7 +808,7 @@ class McpBackend:
     def _snap(self):
         try:
             metered(self.h, self.ctx)
-            return _snap_or_503()
+            return _snap_or_503(self.ctx.ws)
         except ApiError as e:
             raise RuntimeError(str(e)) from None
 
@@ -872,7 +869,7 @@ def v1_chat(h, ctx):
         return oai_error(h, e.status, str(e))
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         return oai_error(h, 400, "expected an OpenAI chat-completions body with messages")
-    snap = tenants.snapshot()
+    snap = tenants.snapshot_for(ctx.ws)
     if not snap:
         return oai_error(h, 503, "market data is still loading")
     by = {m["id"]: m for m in snap["models"]}
@@ -974,7 +971,7 @@ def _relay_stream(h, resp, headers):
 def api_routing(h, ctx):
     if ctx.ws is None:
         raise ApiError(HTTPStatus.UNAUTHORIZED, "sign in first", signin="/login")
-    snap = tenants.snapshot()
+    snap = tenants.snapshot_for(ctx.ws)
     if snap:
         _ensure_routes(ctx.ws, snap)
     routes, ver = router.load(ctx.ws["id"])
@@ -1043,7 +1040,7 @@ def v1_rank(h, ctx):
     """Rank every purchasable model for one request (prompt / conversation / task + weights, limits, filters)."""
     hdrs = rank_metered(h, ctx)
     req = _rank_body(h)
-    snap = tenants.snapshot()
+    snap = tenants.snapshot_for(ctx.ws)  # a workspace key ranks within that workspace's approved providers
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading; try again in a minute")
     out = ranker.rank(snap, req)
@@ -1064,7 +1061,7 @@ def v1_triage(h, ctx):
 
 @route("GET", "/v1/rank/options", "rank")
 def v1_rank_options(h, ctx):
-    snap = tenants.snapshot()
+    snap = tenants.snapshot_for(ctx.ws)
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading")
     return ranker.options(snap)
