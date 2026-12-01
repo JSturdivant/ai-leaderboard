@@ -48,9 +48,16 @@ def active_params_b(text):
     return best
 
 
-def latency(row, eps=None):
-    """{"basis", "ttft_s", "tokens_per_s", "index"}: index 0-100, higher = faster."""
+def latency(row, eps=None, aa=None):
+    """{"basis", "ttft_s", "tokens_per_s", "index"}: index 0-100, higher = faster.
+
+    Measured endpoint data (OpenRouter) comes first, then Artificial Analysis's measured speed (`aa`:
+    {"tokens_per_s", "ttft_s"}), then an estimate."""
     measured = [e for e in (eps or []) if e.get("throughput") or e.get("latency")]
+    if not measured and aa and (aa.get("tokens_per_s") or aa.get("ttft_s")):
+        tps, ttft_s = aa.get("tokens_per_s"), aa.get("ttft_s")
+        return {"basis": "measured", "source": "Artificial Analysis", "ttft_s": round(ttft_s, 2) if ttft_s else None,
+                "tokens_per_s": round(tps) if tps else None, "index": _index(tps or 60, ttft_s or 1.0)}
     if measured:
         tps = max((e.get("throughput") or 0) for e in measured) or None
         ttft = min((e["latency"] for e in measured if e.get("latency")), default=None)

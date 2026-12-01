@@ -127,8 +127,8 @@
       <p>Each candidate is scored 0–100 on every factor; the final <code>score</code> is the weighted mean, and <code>contributions</code> shows each factor's share of it.</p>
       <table id="factorTable"><tr><th>Factor</th><th>How it is measured</th></tr></table>
       <p><b>Automatic weights.</b> Without <code>weights</code>, Modelfit uses the triage: <code>performance 0.55, savings 0.30, latency 0.10, reliability 0.05</code> for medium complexity; <code>0.70 / 0.17 / 0.06 / 0.07</code> for high; <code>0.45 / 0.35 / 0.15 / 0.05</code> for low, with extra reliability for agentic and tool-using work. Auto mode also applies a <b>quality floor</b>: models below 60% (low complexity), 75% (medium) or 85% (high) of the best candidate's performance are left out, so nothing near-useless wins on price alone. Set <code>filters.min_performance</code> to control this yourself.</p>
-      <p><b>Performance</b> uses the same 0–100 category scores as the leaderboard, built from two dozen benchmarks (Artificial Analysis, Epoch AI, LMArena). A model needs scores covering at least half of your mix to be ranked on performance; <code>performance.coverage</code> says how much it had.</p>
-      <p><b>Latency</b> is measured endpoint data where the source publishes it; otherwise an estimate from model size signals (parameter count, tier names like <i>mini</i> or <i>pro</i>), output price and reasoning support. <code>latency.basis</code> says which. Treat estimated latency as a coarse ranking signal, not a benchmark.</p>
+      <p><b>Performance</b> uses the same 0–100 category scores as the leaderboard, built from forty benchmarks (Artificial Analysis, Epoch AI, LMArena, LiveBench, Hugging Face, BenchLM, Vellum, Stanford HELM). A model needs scores covering at least half of your mix to be ranked on performance; <code>performance.coverage</code> says how much it had.</p>
+      <p><b>Latency</b> is measured data where a source publishes it (OpenRouter endpoints, else Artificial Analysis's own speed measurements when an AA key is configured); otherwise an estimate from model size signals (parameter count, tier names like <i>mini</i> or <i>pro</i>), output price and reasoning support. <code>latency.basis</code> says which. Treat estimated latency as a coarse ranking signal, not a benchmark.</p>
 
       <h2 id="triage">Triage (NLP)</h2>
       <p>Every request is classified before ranking; the result comes back in <code>triage</code> and drives the automatic performance mix, weights, token estimates and implied requirements.</p>
@@ -217,7 +217,7 @@
     <div class="wrap">
         <div>
             <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
-            <p class="fine">Benchmark data: Artificial Analysis (via OpenRouter), Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0). Prices: OpenRouter, Nous Portal, LiteLLM.</p>
+            <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p>
         </div>
         <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>

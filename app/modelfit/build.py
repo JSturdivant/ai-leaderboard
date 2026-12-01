@@ -14,7 +14,7 @@ from . import LATEST
 from . import scoring as sc
 from .metrics import METRICS, SOURCE_LABELS
 from .names import NameIndex, slug, strip_date
-from .sources import SOURCES
+from .sources import BENCHMARK_SOURCES, SOURCES
 from .store import load_raw, load_status
 from .util import log, write_json_atomic
 from . import modelmeta
@@ -158,7 +158,8 @@ def build(cfg, now=None):
     approved = prov.approved(cfg)  # None = every provider; otherwise prices come only from these
     or_ok, nous_ok = prov.allows(approved, prov.OPENROUTER), prov.allows(approved, prov.NOUS)
 
-    raws = {name: load_raw(name) for name in SOURCES}
+    disabled = set((cfg.get("refresh") or {}).get("disabled_sources") or [])
+    raws = {name: (None if name in disabled else load_raw(name)) for name in SOURCES}
     or_raw, nous_raw, ll_raw = raws["openrouter"], raws["nous"], raws["litellm"]
     or_models = {m["id"]: m for m in (or_raw or {}).get("models", [])}
     or_eps = (or_raw or {}).get("endpoints", {})
@@ -197,6 +198,13 @@ def build(cfg, now=None):
                 "vision": "image" in ((om or nm or {}).get("input_modalities") or []),
                 "_hf": (om or {}).get("hf"),
             }
+
+    # measured speed from Artificial Analysis, used when OpenRouter has no measured endpoint data
+    aa_perf = NameIndex(cfg.get("name_overrides"))
+    for p in (raws.get("aa") or {}).get("perf", []):
+        for n in [p["name"], *(p.get("aliases") or [])]:
+            aa_perf.add(n, p)
+    hf_of = {}  # mid -> Hugging Face repository id (open-weight models), for exact-id benchmark matching
 
     # ── 2. prices from the three channels (approved providers only), then the lowest ─
     for mid, row in list(rows.items()):
@@ -243,10 +251,12 @@ def build(cfg, now=None):
         row["free"] = b == 0
         # facts the ranking API filters and scores on (see modelmeta.py)
         eps = or_eps.get(mid) or []
-        row["open_weights"] = modelmeta.open_weights(row, row.pop("_hf", None))
+        hf_of[mid] = row.pop("_hf", None)
+        row["open_weights"] = modelmeta.open_weights(row, hf_of[mid])
         row["country"] = modelmeta.country(row["vendor"], cfg.get("vendors"))
         row["reliability"], row["providers"] = modelmeta.reliability(eps)
-        row["latency"] = modelmeta.latency(row, eps)
+        perf, _ = aa_perf.lookup([slug(row["base"])] + ([slug(row["canonical"])] if row["canonical"] else []))
+        row["latency"] = modelmeta.latency(row, eps, max(perf, key=lambda p: p.get("tokens_per_s") or 0) if perf else None)
 
     # ── 3. attach benchmark metrics ───────────────────────────────────────────────────
     values = {mid: {} for mid in rows}  # mid -> metric -> {v,label,how,n}
@@ -261,12 +271,16 @@ def build(cfg, now=None):
         for e in b.get("design_arena") or []:
             if e.get("arena") == "models" and e.get("category") == "codecategories" and e.get("elo") is not None:
                 values[mid]["design_arena_code"] = {"v": float(e["elo"]), "label": "Design Arena codecategories", "how": "exact", "n": 1}
-    # 3b. name-matched metrics (Arena, Epoch)
+    # 3b. name-matched metrics (Arena, Epoch, Artificial Analysis, LiveBench, BenchLM, Vellum, HELM). AA's own API
+    #     runs after the OpenRouter copy above, so a direct AA value replaces the republished one.
     indexes = {}
-    for src_name in ("arena", "epoch"):
-        for rec in (raws[src_name] or {}).get("records", []):
+    for src_name in BENCHMARK_SOURCES:
+        if src_name == "hf_openllm":
+            continue
+        for rec in (raws.get(src_name) or {}).get("records", []):
             idx = indexes.setdefault(rec["metric"], NameIndex(cfg.get("name_overrides")))
-            idx.add(rec["name"], rec)
+            for n in [rec["name"], *(rec.get("aliases") or [])]:
+                idx.add(n, rec)
     matched_labels = set()
     for mid, row in rows.items():
         cands = [slug(row["base"])] + ([slug(row["canonical"])] if row["canonical"] else [])
@@ -277,6 +291,20 @@ def build(cfg, now=None):
                 agg["how"] = how
                 values[mid][metric] = agg
                 matched_labels.update((metric, r["label"]) for r in recs)
+    # 3c. Hugging Face Open LLM Leaderboard: exact repository id only (fine-tunes and merges share base-model names)
+    hf_recs = {}
+    for rec in (raws.get("hf_openllm") or {}).get("records", []):
+        hf_recs.setdefault((rec["metric"], rec["hf_id"]), []).append(dict(rec, label=rec["name"]))
+    for mid, row in rows.items():
+        hf = (hf_of.get(mid) or hf_of.get(row["base"]) or "").lower()
+        if not hf:
+            continue
+        for metric in {m for m, _ in hf_recs}:
+            recs = hf_recs.get((metric, hf))
+            if recs:
+                agg = _aggregate(metric, recs)
+                agg["how"] = "exact"
+                values[mid][metric] = agg
 
     # ── 4. normalise every metric against the purchasable population ─────────────────
     used = {m for c in cfg["categories"].values() for m in c["metrics"]}
@@ -337,17 +365,24 @@ def build(cfg, now=None):
         st = status.get(name) or {}
         sources[name] = {
             "label": mod.LABEL, "url": mod.URL, "ok": st.get("ok"), "fetched_at": st.get("fetched_at"),
-            "error": st.get("error"), "records": st.get("records"),
-            "interval_minutes": cfg["refresh"]["intervals_minutes"].get(name),
+            "error": st.get("error"), "records": st.get("records"), "note": st.get("note"),
+            "interval_minutes": cfg["refresh"]["intervals_minutes"].get(name), "disabled": name in disabled,
         }
-    published = (raws["arena"] or {}).get("published", {})
+    published = {}
+    for raw in raws.values():
+        for k, v in ((raw or {}).get("published") or {}).items():
+            if v:
+                published[k] = v
     metric_meta = {}
     for metric in sorted(used):
         meta = dict(METRICS[metric])
         meta["source_label"] = SOURCE_LABELS.get(meta["source"], meta["source"])
         meta["scale"] = {"lo": scales[metric][0], "hi": scales[metric][1]} if metric in scales else None
         meta["models"] = sum(1 for r in rows.values() if metric in r["metrics"])
-        meta["as_of"] = published.get(metric) or _date_of((raws.get(meta["source"]) or {}).get("fetched_at"))
+        src_raw = raws.get(meta["source"]) or {}
+        if meta["source"] == "aa" and not src_raw.get("records"):
+            src_raw = raws.get("openrouter") or {}  # no AA key: the indices came from OpenRouter
+        meta["as_of"] = published.get(metric) or _date_of(src_raw.get("fetched_at"))
         metric_meta[metric] = meta
     families = {strip_date(slug(r["base"])) for r in rows.values()}
     unmatched = []

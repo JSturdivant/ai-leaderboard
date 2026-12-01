@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Modelfit — the right LLM for every job, at the right price</title>
-    <meta name="description" content="Modelfit tracks live LLM prices across providers and two dozen benchmarks, then routes each of your app's model slots to the best model through one OpenAI-compatible endpoint, with automatic failover.">
+    <meta name="description" content="Modelfit tracks live LLM prices across providers and forty benchmarks, then routes each of your app's model slots to the best model through one OpenAI-compatible endpoint, with automatic failover.">
     <meta property="og:title" content="Modelfit — the right LLM for every job">
     <meta property="og:description" content="Live price × benchmark intelligence for 300+ models, and a router your agents can rely on.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
@@ -32,7 +32,7 @@
             <div>
                 <span class="pill"><span class="dot ok"></span>Live market data · refreshed every 30 minutes</span>
                 <h1>The right model for <span class="grad-text">every job</span>. At the right price.</h1>
-                <p class="lead">Modelfit joins live prices from every major provider with two dozen independent benchmarks, then routes each model slot in your product to the best LLM for it through one OpenAI-compatible endpoint, with automatic failover and no markup.</p>
+                <p class="lead">Modelfit joins live prices from every major provider with forty independent benchmarks, then routes each model slot in your product to the best LLM for it through one OpenAI-compatible endpoint, with automatic failover and no markup.</p>
                 <div class="hero-cta">
                     <a class="btn btn-grad btn-lg" href="/signup">Start free <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a>
                     <a class="btn btn-lg" href="/app">Explore the live matrix</a>
@@ -58,7 +58,7 @@
 
     <section class="sources wrap">
         <p>Built on open, cited data from</p>
-        <ul><li>OpenRouter</li><li>Artificial Analysis</li><li>Epoch AI</li><li>LMArena</li><li>LiteLLM</li><li>Nous Portal</li></ul>
+        <ul><li>OpenRouter</li><li>Artificial Analysis</li><li>Epoch AI</li><li>LMArena</li><li>LiveBench</li><li>Hugging Face</li><li>BenchLM</li><li>Vellum</li><li>Stanford HELM</li><li>LiteLLM</li><li>Nous Portal</li></ul>
     </section>
 
     <section class="section" id="features">
@@ -86,7 +86,7 @@
                 <h2>From market noise to a routing decision</h2>
             </div>
             <div class="steps-row">
-                <div class="card step"><h3>We collect the market</h3><p>Prices from labs, OpenRouter endpoints and Nous Portal; benchmarks from Artificial Analysis, Epoch AI and LMArena. Unhealthy and 4-bit endpoints are excluded.</p></div>
+                <div class="card step"><h3>We collect the market</h3><p>Prices from labs, OpenRouter endpoints and Nous Portal; benchmarks from Artificial Analysis, Epoch AI, LMArena, LiveBench, Hugging Face, BenchLM, Vellum and Stanford HELM. Unhealthy and 4-bit endpoints are excluded.</p></div>
                 <div class="card step"><h3>You describe your slots</h3><p>Each alias has a budget, hard requirements (tools, reasoning, context) and weights for what matters. Start from presets in seconds.</p></div>
                 <div class="card step"><h3>Your agents call an alias</h3><p>Point any OpenAI SDK at Modelfit and use the alias as the model name. We route, fail over and log every call; signed webhooks tell you when a route moves.</p></div>
             </div>
@@ -141,7 +141,7 @@ reply = client.chat.completions.create(
         <div class="wrap">
             <div class="section-head"><h2>Questions</h2></div>
             <div class="faq">
-                <details class="card"><summary>Where does the data come from?</summary><p>Prices come from each lab's own endpoint, every provider endpoint on OpenRouter, Nous Portal and LiteLLM's price table. Benchmarks come from Artificial Analysis (via OpenRouter), the Epoch AI Benchmarking Hub and LMArena. All sources are cited and refreshed on their own schedules.</p></details>
+                <details class="card"><summary>Where does the data come from?</summary><p>Prices come from each lab's own endpoint, every provider endpoint on OpenRouter, Nous Portal and LiteLLM's price table. Benchmarks come from Artificial Analysis, the Epoch AI Benchmarking Hub, LMArena, LiveBench, the Hugging Face Open LLM Leaderboard, BenchLM (verified results only), the Vellum leaderboard and Stanford HELM. All sources are cited and refreshed on their own schedules.</p></details>
                 <details class="card"><summary>How is “fit” calculated?</summary><p>Each benchmark is rescaled to 0–100 against today's purchasable models, averaged into four use-case scores, then weighted per alias. A missing benchmark is never counted as zero, and the app shows the full arithmetic for every number.</p></details>
                 <details class="card"><summary>Is per-token price the whole story?</summary><p>No — reasoning models spend more output tokens, so treat picks as a shortlist and check real task cost. Modelfit flags reasoning support and lets you switch the cost basis to input-only or output-only.</p></details>
                 <details class="card"><summary>Do you proxy my traffic or mark up tokens?</summary><p>The gateway forwards each request to the routed model with your own OpenRouter key, so you pay provider prices directly — we never add a margin. Prefer to keep traffic in your own gateway? Call <code>/v1/routes/{alias}</code> and route it yourself.</p></details>
@@ -163,7 +163,7 @@ reply = client.chat.completions.create(
     <div class="wrap">
         <div>
             <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
-            <p class="fine">Benchmark data: Artificial Analysis (via OpenRouter), Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0). Prices: OpenRouter, Nous Portal, LiteLLM.</p>
+            <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p>
         </div>
         <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>

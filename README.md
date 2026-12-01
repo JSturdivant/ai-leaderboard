@@ -1,7 +1,7 @@
 # Modelfit
 
 **The right LLM for every job, at the right price.** Modelfit joins live prices from every major provider with
-two dozen independent benchmarks, picks the best model for each model slot ("alias") in your product, and routes
+forty independent benchmarks from nine evaluators, picks the best model for each model slot ("alias") in your product, and routes
 your agents' requests to it through one OpenAI-compatible endpoint, keeping the answer current as the market moves.
 
 * **Routing:** point any OpenAI SDK at `/v1` and use an alias as `model`. Each alias has a stable route (switches
@@ -99,5 +99,5 @@ cd app
 python3 -m unittest discover -s tests -t .
 ```
 
-Data: Artificial Analysis (via OpenRouter), Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0); prices from OpenRouter,
+Data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM; prices from OpenRouter,
 Nous Portal and LiteLLM. Chart.js (MIT) is vendored in `app/web/vendor/`; Inter (OFL) in `app/web/assets/fonts/`.

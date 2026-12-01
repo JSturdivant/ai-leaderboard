@@ -6,14 +6,19 @@ Which metrics feed which category, and with what weight, lives in config.json.
 AA = "https://artificialanalysis.ai/"
 EPOCH = "https://epoch.ai/benchmarks"
 ARENA = "https://lmarena.ai/leaderboard"
+LIVEBENCH = "https://livebench.ai/"
+HF_OPENLLM = "https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard"
+BENCHLM = "https://benchlm.ai/"
+VELLUM = "https://www.vellum.ai/llm-leaderboard"
+HELM = "https://crfm.stanford.edu/helm/"
 
 METRICS = {
-    # --- Artificial Analysis indices, republished by OpenRouter -------------------------
-    "aa_intelligence": dict(label="AA Intelligence Index", short="AA Intel", source="openrouter", unit="index 0-100", url=AA,
+    # --- Artificial Analysis indices: AA's own API when a key is set, else OpenRouter's republication ---
+    "aa_intelligence": dict(label="AA Intelligence Index", short="AA Intel", source="aa", unit="index 0-100", url=AA,
         desc="Artificial Analysis composite across knowledge, reasoning, math, coding and agentic evals."),
-    "aa_coding": dict(label="AA Coding Index", short="AA Code", source="openrouter", unit="index 0-100", url=AA,
+    "aa_coding": dict(label="AA Coding Index", short="AA Code", source="aa", unit="index 0-100", url=AA,
         desc="Artificial Analysis coding composite (e.g. LiveCodeBench, SciCode, Terminal-Bench)."),
-    "aa_agentic": dict(label="AA Agentic Index", short="AA Agent", source="openrouter", unit="index 0-100", url=AA,
+    "aa_agentic": dict(label="AA Agentic Index", short="AA Agent", source="aa", unit="index 0-100", url=AA,
         desc="Artificial Analysis agentic composite (tool use, multi-step tasks)."),
     "design_arena_code": dict(label="Design Arena (code)", short="Design Arena", source="openrouter", unit="Elo", url="https://www.designarena.ai/",
         desc="Human-preference Elo for generated code/UI (Design Arena, 'codecategories'), via OpenRouter."),
@@ -53,12 +58,65 @@ METRICS = {
         desc="Human votes on web apps built by the model."),
     "arena_agent": dict(label="Arena agent", short="Arena agent", source="arena", unit="score", url=ARENA,
         desc="Agent leaderboard from real agentic coding sessions."),
+    "arena_vision": dict(label="Arena vision", short="Arena vision", source="arena", unit="Elo", url="https://lmarena.ai/leaderboard/vision",
+        desc="Blind human preference on prompts with images (style-controlled)."),
+    # --- LiveBench 2.0 ----------------------------------------------------------------------
+    "livebench_global": dict(label="LiveBench overall", short="LiveBench", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 overall: weighted mean of its suites (long agentic, coding and design count extra)."),
+    "livebench_long_agentic": dict(label="LiveBench long agentic", short="LB long agentic", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 long-horizon agent tasks: real work that runs for hours (apps, decks, multi-step jobs)."),
+    "livebench_browser": dict(label="LiveBench browser", short="LB browser", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 browser-use tasks driven from screenshots."),
+    "livebench_coding": dict(label="LiveBench coding", short="LB coding", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 coding suite: bug fixes and builds checked against tests."),
+    "livebench_design": dict(label="LiveBench design", short="LB design", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 design suite: visual artefacts such as apps and decks."),
+    "livebench_reasoning": dict(label="LiveBench reasoning", short="LB reasoning", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 reasoning suite, checked against ground truth."),
+    "livebench_research": dict(label="LiveBench research", short="LB research", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 open-ended research reports, graded against a rubric."),
+    "livebench_data_analysis": dict(label="LiveBench data analysis", short="LB data", source="livebench", unit="score 0-100", url=LIVEBENCH,
+        desc="LiveBench 2.0 data-analysis suite on real datasets."),
+    # --- Hugging Face Open LLM Leaderboard ------------------------------------------------
+    "hf_openllm": dict(label="Open LLM Leaderboard average", short="HF Open LLM", source="hf_openllm", unit="normalised %", url=HF_OPENLLM,
+        desc="Hugging Face's standard harness for open-weights models: mean of IFEval, BBH, MATH Lvl 5, GPQA, MuSR, MMLU-Pro."),
+    "hf_ifeval": dict(label="Open LLM Leaderboard: IFEval", short="HF IFEval", source="hf_openllm", unit="% strict", url=HF_OPENLLM,
+        desc="Verifiable formatting and content instructions, run on Hugging Face's harness."),
+    "hf_mmlu_pro": dict(label="Open LLM Leaderboard: MMLU-Pro", short="HF MMLU-Pro", source="hf_openllm", unit="normalised %", url=HF_OPENLLM,
+        desc="Ten-option knowledge and reasoning questions, run on Hugging Face's harness."),
+    # --- BenchLM (verified scores only) ---------------------------------------------------
+    "benchlm_verified": dict(label="BenchLM verified score", short="BenchLM", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's overall score recomputed from substantiated, independently run results only (no self-reported rows)."),
+    "benchlm_coding": dict(label="BenchLM verified: coding", short="BenchLM code", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's coding category from verified results only."),
+    "benchlm_agentic": dict(label="BenchLM verified: agentic", short="BenchLM agent", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's agentic category from verified results only."),
+    "benchlm_reasoning": dict(label="BenchLM verified: reasoning", short="BenchLM reason", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's reasoning category from verified results only."),
+    "benchlm_if": dict(label="BenchLM verified: instruction following", short="BenchLM IF", source="benchlm", unit="score 0-100", url=BENCHLM,
+        desc="BenchLM's instruction-following category from verified results only."),
+    # --- Vellum ---------------------------------------------------------------------------
+    "vellum_agent_index": dict(label="Vellum Agent Index", short="Vellum agent", source="vellum", unit="index 0-100", url=VELLUM,
+        desc="Vellum leaderboard's composite of seven agentic benchmark tracks; ranked only with all seven present."),
+    # --- Stanford HELM --------------------------------------------------------------------
+    "helm_capabilities": dict(label="HELM Capabilities", short="HELM", source="helm", unit="mean score %", url=HELM,
+        desc="Stanford HELM capabilities mean: MMLU-Pro, GPQA, IFEval, WildBench, Omni-MATH, with published prompts and outputs."),
+    "helm_safety": dict(label="HELM Safety", short="HELM safety", source="helm", unit="mean score %", url=HELM,
+        desc="Stanford HELM safety mean: HarmBench, SimpleSafetyTests, BBQ, Anthropic Red Team, XSTest."),
+    "helm_bbq": dict(label="HELM Safety: BBQ (bias)", short="HELM BBQ", source="helm", unit="% correct", url=HELM,
+        desc="Question answering that probes reliance on social stereotypes (BBQ), run by HELM."),
 }
 
 SOURCE_LABELS = {
     "openrouter": "OpenRouter (incl. Artificial Analysis indices)",
+    "aa": "Artificial Analysis (direct API; OpenRouter republication as fallback)",
     "epoch": "Epoch AI Benchmarking Hub",
     "arena": "Arena (LMArena)",
+    "livebench": "LiveBench",
+    "hf_openllm": "Hugging Face Open LLM Leaderboard",
+    "benchlm": "BenchLM (verified scores)",
+    "vellum": "Vellum LLM Leaderboard",
+    "helm": "Stanford HELM",
 }
 
 
@@ -66,7 +124,7 @@ SOURCE_LABELS = {
 EXPLAIN = {
     "aa_intelligence": (
         "Artificial Analysis's headline score: one number combining many evaluations of knowledge, reasoning, maths, coding and agentic tasks. A good general-ability anchor.",
-        "The mix of evaluations behind it changes between index versions, and OpenRouter republishes it for only some models."),
+        "The mix of evaluations behind it changes between index versions. Read from AA's API when a key is configured, otherwise from OpenRouter, which republishes it for only some models."),
     "aa_coding": (
         "Artificial Analysis's coding composite, built from several programming and scientific-coding evaluations.",
         "Covers fewer models than the intelligence index, and the evaluations included change between versions."),
@@ -127,6 +185,69 @@ EXPLAIN = {
     "arena_agent": (
         "Arena's agent leaderboard, drawn from real agentic coding sessions rather than a fixed test set.",
         "Few models are listed, and the score is a relative scale, not a percentage."),
+    "arena_vision": (
+        "Arena's vision board: people vote between two anonymous answers to prompts that include an image (style-controlled).",
+        "Only models that accept images appear. Tracked at weight 0 by default; raise it for aliases that read images."),
+    "livebench_global": (
+        "LiveBench 2.0's overall score: the weighted mean of its suites. Tasks are refreshed each release so models cannot have trained on them, and outputs are graded against ground truth wherever one exists.",
+        "Overlaps the LiveBench suite scores, so it is tracked at weight 0 by default to avoid counting LiveBench twice."),
+    "livebench_long_agentic": (
+        "LiveBench 2.0 long agentic: the model does real, hours-long work (building apps, producing decks, multi-step jobs) and what it hands back is graded.",
+        "Very demanding: smaller models often score near zero, which compresses the low end."),
+    "livebench_browser": (
+        "LiveBench 2.0 browser use: tasks completed in a web browser from screenshots.",
+        "A model without image input scores zero here by design, so it favours vision-capable models."),
+    "livebench_coding": (
+        "LiveBench 2.0 coding: fix bugs and build working software, checked by tests.",
+        "LiveBench lists one row per reasoning-effort setting; the model's best setting is kept."),
+    "livebench_design": (
+        "LiveBench 2.0 design: produce visual artefacts such as app interfaces and slide decks, graded on the result.",
+        "Judges visual output, so it rewards polish as well as correctness."),
+    "livebench_reasoning": (
+        "LiveBench 2.0 reasoning: hard problems with exact answers, checked against ground truth.",
+        "Frontier models cluster near the top, so it separates mid-tier models best."),
+    "livebench_research": (
+        "LiveBench 2.0 research: write open-ended research reports, graded against a rubric.",
+        "Rubric grading is less objective than ground-truth checks, so it carries a lower weight."),
+    "livebench_data_analysis": (
+        "LiveBench 2.0 data analysis: answer questions and transform data from real datasets.",
+        "Not weighted by default; available for custom weights."),
+    "hf_openllm": (
+        "Hugging Face's Open LLM Leaderboard: every open-weights model run on the same harness over IFEval, BBH, MATH level 5, GPQA, MuSR and MMLU-Pro, with scores normalised so random guessing is 0.",
+        "Closed to new submissions since 2025, so only older open models have it; matched by exact Hugging Face repository id."),
+    "hf_ifeval": (
+        "IFEval run on Hugging Face's harness: instructions whose compliance can be checked by code (word counts, formats, keywords).",
+        "Open-weights models only, and only those submitted before the leaderboard closed. Not weighted by default."),
+    "hf_mmlu_pro": (
+        "MMLU-Pro run on Hugging Face's harness: ten-option questions across 14 subjects, harder and less guessable than MMLU.",
+        "Open-weights models only, and only those submitted before the leaderboard closed. Not weighted by default."),
+    "benchlm_verified": (
+        "BenchLM's overall score recomputed from verified results only: benchmark runs substantiated by a leaderboard or independent evaluator, with self-reported and generated numbers left out.",
+        "An aggregate of benchmarks that partly appear here already, so tracked at weight 0 by default."),
+    "benchlm_coding": (
+        "BenchLM's coding category from verified results only (SWE-bench variants, LiveCodeBench, Terminal-Bench and others, as independently reported).",
+        "A meta-aggregate that overlaps with direct sources here, so it carries a modest weight."),
+    "benchlm_agentic": (
+        "BenchLM's agentic category from verified results only (browsing, tool use, terminal and computer-use benchmarks).",
+        "A meta-aggregate that overlaps with direct sources here, so it carries a modest weight."),
+    "benchlm_reasoning": (
+        "BenchLM's reasoning category from verified results only (ARC-AGI, long-context reasoning and similar).",
+        "A meta-aggregate that overlaps with direct sources here, so it carries a modest weight."),
+    "benchlm_if": (
+        "BenchLM's instruction-following category from verified results only.",
+        "Fewer models have verified instruction-following results than other categories."),
+    "vellum_agent_index": (
+        "The Vellum leaderboard's Agent Index: seven agentic tracks (including screenshot-based browsing, terminal work and tool use), each normalised against frozen anchors and weighted. A model is scored only when all seven are published.",
+        "Built from published results that Vellum compiles rather than runs itself; a preview methodology that may be revised."),
+    "helm_capabilities": (
+        "Stanford HELM Capabilities: the mean of MMLU-Pro, GPQA, IFEval, WildBench and Omni-MATH, run by Stanford CRFM with every prompt and output published, which makes it auditable for regulated settings.",
+        "HELM evaluates fewer and often older models than the commercial trackers."),
+    "helm_safety": (
+        "Stanford HELM Safety: the mean of HarmBench, SimpleSafetyTests, BBQ, Anthropic Red Team and XSTest, covering refusal of harmful requests, over-refusal of safe ones and social bias.",
+        "A safety signal, not capability: tracked at weight 0 by default. Raise it for aliases in regulated or user-facing settings."),
+    "helm_bbq": (
+        "BBQ run by HELM: questions that test whether a model falls back on social stereotypes when the context is ambiguous.",
+        "Measures one kind of bias in English QA only. Tracked at weight 0 by default."),
 }
 for _key, (_what, _caveat) in EXPLAIN.items():
     METRICS[_key]["explain"] = _what

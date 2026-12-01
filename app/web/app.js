@@ -1289,7 +1289,7 @@
         renderSettings(); renderRouting(); updateFooter();
     }
     function rerenderViews() { renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); }
-    function updateFooter() { $("footerText").innerHTML = `${DATA.models.length} models · market data built ${esc(new Date(DATA.generated_at).toLocaleString())} · benchmarks: Artificial Analysis (via OpenRouter), Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0)`; }
+    function updateFooter() { $("footerText").innerHTML = `${DATA.models.length} models · market data built ${esc(new Date(DATA.generated_at).toLocaleString())} · benchmarks: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM`; }
 
     // ── views (hash routing) ─────────────────────────────────────────────────────────
     function showView(v, sub) {

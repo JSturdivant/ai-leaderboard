@@ -34,11 +34,18 @@ def interval_seconds(cfg, name):
     return float(cfg["refresh"]["intervals_minutes"].get(name, 60)) * 60
 
 
+def disabled_sources(cfg):
+    """Sources switched off under refresh.disabled_sources (e.g. one whose licence does not cover your use)."""
+    return set((cfg.get("refresh") or {}).get("disabled_sources") or [])
+
+
 def stale_sources(cfg, status=None, now=None):
     status = status if status is not None else load_status()
     now = now or time.time()
     out = []
     for name in SOURCES:
+        if name in disabled_sources(cfg):
+            continue
         last = (status.get(name) or {}).get("fetched_at")
         if last is None or now - last >= interval_seconds(cfg, name):
             # after a failure, retry at most every 5 minutes instead of hammering the source
@@ -55,6 +62,8 @@ def forceable_sources(cfg, status=None, now=None):
     mins = cfg["refresh"].get("min_force_minutes", {})
     out = []
     for name in SOURCES:
+        if name in disabled_sources(cfg):
+            continue
         last = (status.get(name) or {}).get("fetched_at")
         if last is None or now - last >= float(mins.get(name, 2)) * 60:
             out.append(name)
@@ -77,7 +86,8 @@ def refresh_sources(cfg, names=None, progress=None):
             try:
                 raw = mod.fetch(cfg, load_raw(name))
                 write_json_atomic(raw_path(name), raw)
-                entry.update(ok=True, fetched_at=raw.get("fetched_at", started), error=None, records=mod.count(raw))
+                entry.update(ok=True, fetched_at=raw.get("fetched_at", started), error=None, records=mod.count(raw),
+                             note=raw.get("note"))
                 results[name] = "ok"
             except Exception as exc:  # noqa: BLE001 - any source failure must be survivable
                 log.error("source %s failed: %s", name, exc)

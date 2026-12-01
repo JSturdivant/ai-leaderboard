@@ -26,6 +26,7 @@ BOARDS = {
     "arena_multi_turn": ("text_style_control", "multi_turn", "rating"),
     "arena_webdev": ("webdev", "overall", "rating"),
     "arena_agent": ("agent", "overall", "score"),
+    "arena_vision": ("vision_style_control", "overall", "rating"),
 }
 
 
