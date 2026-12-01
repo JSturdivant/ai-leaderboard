@@ -129,7 +129,7 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
         <div class="endpoint"><span class="verb">GET</span>/v1/models</div>
         <p>OpenAI-compatible list of your aliases (so SDKs and agent frameworks can discover them), each with the model it routes to.</p>
         <div class="endpoint"><span class="verb">GET</span>/v1/market?q=flash&amp;limit=50</div>
-        <p>The market snapshot: every purchasable model with its lowest price and use-case scores (coding, agentic, reasoning, chat). <code>q</code> filters by id or name; <code>limit</code> is 1–500.</p>
+        <p>The market snapshot: every purchasable model with its lowest price and use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise). <code>q</code> filters by id or name; <code>limit</code> is 1–500.</p>
 
         <h2 id="webhooks">Webhooks <span class="pill" style="vertical-align:3px">Pro</span></h2>
         <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes Modelfit POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>

@@ -123,53 +123,80 @@
   },
   "categories": {
     "coding": {
-      "label": "Coding / Engineering",
+      "label": "Software Engineering & Coding",
       "short": "Coding",
-      "explain": "How well a model writes, fixes and reviews software: patching real repositories, solving programming exercises and building working apps and UIs. Matters most for coding aliases and agent loops that edit code.",
+      "explain": "End-to-end software work: resolving real GitHub issues against repository tests, multi-file edits and refactors, and post-cutoff programming problems. Matters most for coding aliases and agent loops that edit code.",
       "metrics": {
-        "aa_coding": 3,
+        "aa_coding": 2.5,
         "swe_bench_verified": 2,
-        "arena_webdev": 1.5,
-        "arena_coding": 1.5,
-        "aider_polyglot": 1,
-        "scicode": 1,
-        "design_arena_code": 0.5
+        "arena_coding": 3,
+        "aider_polyglot": 1
       }
     },
     "agentic": {
-      "label": "Agentic task execution",
+      "label": "Agentic Workflows & Tool Use",
       "short": "Agentic",
-      "explain": "How reliably a model does multi-step work on its own: choosing and calling tools, working in a terminal, recovering from errors and finishing long tasks. The key dimension for autonomous task aliases.",
+      "explain": "How reliably a model works on its own: calling tools and APIs correctly, running multi-step shell commands, recovering from errors and navigating browsers or operating systems. The key dimension for autonomous task aliases.",
       "metrics": {
         "aa_agentic": 3,
         "terminal_bench": 2,
+        "osworld": 2,
         "apex_agents": 2,
         "arena_agent": 2
       }
     },
     "reasoning": {
-      "label": "Reasoning & problem solving",
+      "label": "Complex & PhD-Level Reasoning",
       "short": "Reasoning",
-      "explain": "How well a model solves hard problems that need careful multi-step thought: graduate-level science, maths, abstract puzzles and expert questions. The key dimension for reasoning aliases.",
+      "explain": "Graduate-level science questions, expert multi-domain synthesis and novel abstract pattern induction. The key dimension for reasoning aliases.",
       "metrics": {
-        "aa_intelligence": 2,
-        "epoch_eci": 2,
         "gpqa_diamond": 2,
         "hle": 2,
         "arc_agi_2": 1.5,
-        "frontiermath": 1,
+        "epoch_eci": 1.5,
+        "aa_intelligence": 1.5,
         "arena_hard_prompts": 1
       }
     },
+    "math": {
+      "label": "Advanced Mathematics",
+      "short": "Math",
+      "explain": "Multi-step symbolic maths from competition exams and unpublished research problems built to defeat memorisation. Matters for quantitative, proof and analysis work.",
+      "metrics": {
+        "frontiermath": 2,
+        "otis_aime": 2
+      }
+    },
     "chat": {
-      "label": "Everyday agent chat",
+      "label": "General Knowledge & Chat",
       "short": "Chat",
-      "explain": "How useful and pleasant the model is in everyday conversation as judged by people: following instructions, handling multi-turn dialogue, answering clearly. The key dimension for everyday and budget aliases.",
+      "explain": "Open-ended dialogue as judged by people, broad knowledge, instruction following and multi-turn conversation, plus contamination-resistant tasks that rotate over time. The key dimension for everyday and budget aliases.",
       "metrics": {
         "arena_text": 3,
         "arena_instruction_following": 1.5,
         "arena_multi_turn": 1.5,
+        "livebench": 2,
         "aa_intelligence": 1
+      }
+    },
+    "multimodal": {
+      "label": "Multimodal Understanding",
+      "short": "Multimodal",
+      "explain": "Reasoning across images, diagrams and documents, and generating visual UI and front-end code. Matters when requests include images or ask for working interfaces.",
+      "metrics": {
+        "arena_vision": 3,
+        "arena_webdev": 2,
+        "design_arena_code": 0.5
+      }
+    },
+    "enterprise": {
+      "label": "Enterprise & Compliance",
+      "short": "Enterprise",
+      "explain": "Dependability for business use: resisting hallucination, answering factual questions correctly and producing professional-grade deliverables. Matters for regulated, customer-facing and knowledge-work deployments.",
+      "metrics": {
+        "arena_factuality": 2,
+        "simpleqa_verified": 2,
+        "gdpval": 1
       }
     }
   },
@@ -236,7 +263,8 @@
         "reasoning"
       ],
       "weights": {
-        "reasoning": 0.7,
+        "reasoning": 0.55,
+        "math": 0.15,
         "agentic": 0.15,
         "chat": 0.15
       }

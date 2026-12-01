@@ -14,7 +14,7 @@ class TriageTests(unittest.TestCase):
     CASES = [
         ("Fix this: Traceback (most recent call last): File app.py line 3 KeyError: 'user'", "debugging", "coding"),
         ("Write a Python function that merges two sorted lists", "code_generation", "coding"),
-        ("Prove that there are infinitely many primes", "math", "reasoning"),
+        ("Prove that there are infinitely many primes", "math", "math"),
         ("Summarize this meeting transcript in five bullets", "summarization", "chat"),
         ("Translate this paragraph into Japanese", "translation", "chat"),
         ("Write a poem about autumn leaves", "creative", "chat"),
@@ -22,6 +22,7 @@ class TriageTests(unittest.TestCase):
         ("Use the browser tool to find flights and book the cheapest one", "agentic", "agentic"),
         ("write a sql query: select customers grouped by region with total revenue", "data_analysis", None),
         ("请帮我总结这篇文章的要点", "summarization", "chat"),
+        ("Check this marketing copy for GDPR compliance risks and unsupported claims", "compliance", "enterprise"),
     ]
 
     def test_typical_requests_are_classified(self):
@@ -36,12 +37,13 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(triage.classify(task="customer support chatbot for a bank")["task_types"][0]["type"], "conversation")
         msgs = [{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": "Hello!"}, {"role": "user", "content": "Now prove that sqrt 2 is irrational"}]
-        self.assertEqual(triage.classify(messages=msgs)["category"], "reasoning")
+        self.assertEqual(triage.classify(messages=msgs)["category"], "math")
 
     def test_needs_are_detected(self):
         r = triage.classify(messages=[{"role": "user", "content": [{"type": "text", "text": "what is in this picture?"},
                                                                     {"type": "image_url", "image_url": {"url": "data:"}}]}])
         self.assertTrue(r["needs"]["vision"])
+        self.assertEqual(r["category"], "multimodal")
         r = triage.classify(prompt="look this up", tools=[{"type": "function", "function": {"name": "search"}}])
         self.assertTrue(r["needs"]["tools"])
         self.assertEqual(r["category"], "agentic")

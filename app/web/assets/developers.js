@@ -19,9 +19,9 @@
     }
 
     const FACTORS = ["performance", "savings", "latency", "reliability", "context", "recency"];
-    const DIMS = ["coding", "agentic", "reasoning", "chat"];
+    const DIMS = ["coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise"];
     const W0 = { performance: 6, savings: 3, latency: 1, reliability: 0, context: 0, recency: 0 };
-    const M0 = { coding: 5, agentic: 2, reasoning: 2, chat: 1 };
+    const M0 = { coding: 5, agentic: 2, reasoning: 2, math: 0, chat: 1, multimodal: 0, enterprise: 0 };
     const EXAMPLES = [
         { label: "Fix a bug", prompt: "My Flask app crashes on startup:\nTraceback (most recent call last):\n  File \"app.py\", line 12, in <module>\n    db.init_app(app)\nAttributeError: 'NoneType' object has no attribute 'init_app'\nWhat's wrong and how do I fix it?" },
         { label: "Math proof", prompt: "Prove that for every integer n ≥ 1, the sum 1 + 3 + 5 + … + (2n − 1) equals n². Show each step." },

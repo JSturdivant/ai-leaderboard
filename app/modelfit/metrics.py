@@ -32,12 +32,20 @@ METRICS = {
         desc="Research-level mathematics problems (tiers 1-3, v2)."),
     "aider_polyglot": dict(label="Aider polyglot", short="Aider", source="epoch", unit="% correct", url=EPOCH,
         desc="Multi-language code editing exercises (Aider leaderboard, via Epoch)."),
-    "scicode": dict(label="SciCode", short="SciCode", source="epoch", unit="score", url=EPOCH,
-        desc="Scientific-computing coding problems."),
     "terminal_bench": dict(label="Terminal-Bench 2.0", short="Terminal-Bench", source="epoch", unit="% solved", url=EPOCH,
         desc="Command-line agent tasks. Median across agent harnesses, so a single tuned harness cannot inflate a model."),
     "apex_agents": dict(label="APEX-Agents", short="APEX-Agents", source="epoch", unit="% pass@1", url=EPOCH,
         desc="Long-horizon professional-services agent tasks."),
+    "osworld": dict(label="OSWorld", short="OSWorld", source="epoch", unit="% solved", url=EPOCH,
+        desc="Autonomous desktop/OS navigation: real computer tasks across apps, scored by execution checks."),
+    "livebench": dict(label="LiveBench", short="LiveBench", source="epoch", unit="avg 0-100", url=EPOCH,
+        desc="Contamination-resistant tasks refreshed regularly: reasoning, coding, maths, data analysis, language, instruction following."),
+    "otis_aime": dict(label="OTIS Mock AIME 2024-25", short="Mock AIME", source="epoch", unit="% correct", url=EPOCH,
+        desc="Mock AIME competition problems (Epoch's run of the OTIS set), a proxy for AIME-style multi-step maths."),
+    "simpleqa_verified": dict(label="SimpleQA Verified", short="SimpleQA", source="epoch", unit="% correct", url=EPOCH,
+        desc="Short factual questions with one verified answer; measures hallucination resistance."),
+    "gdpval": dict(label="GDPval", short="GDPval", source="epoch", unit="% win+tie", url=EPOCH,
+        desc="Real professional deliverables across occupations, judged against human experts."),
     # --- Arena (LMArena) ------------------------------------------------------------------
     "arena_text": dict(label="Arena text (overall)", short="Arena chat", source="arena", unit="Elo", url=ARENA,
         desc="Blind human preference in open-ended chat (style-controlled)."),
@@ -53,6 +61,10 @@ METRICS = {
         desc="Human votes on web apps built by the model."),
     "arena_agent": dict(label="Arena agent", short="Arena agent", source="arena", unit="score", url=ARENA,
         desc="Agent leaderboard from real agentic coding sessions."),
+    "arena_vision": dict(label="Arena vision", short="Arena vision", source="arena", unit="Elo", url="https://lmarena.ai/leaderboard/vision",
+        desc="Blind human preference on prompts that include images, diagrams and documents (style-controlled)."),
+    "arena_factuality": dict(label="Arena text: factuality", short="Arena facts", source="arena", unit="Elo", url=ARENA,
+        desc="Arena votes on factual-accuracy prompts, a hallucination-resistance signal."),
 }
 
 SOURCE_LABELS = {
@@ -97,15 +109,33 @@ EXPLAIN = {
     "aider_polyglot": (
         "Edit existing code to solve 225 hard Exercism exercises across C++, Go, Java, JavaScript, Python and Rust. The score is the share solved.",
         "Now mostly covers older models, so newer ones often lack it."),
-    "scicode": (
-        "Write code for problems drawn from real scientific research workflows (physics, maths, chemistry, biology, materials).",
-        "Scores are low even for strong models, so absolute differences are small."),
     "terminal_bench": (
         "An AI agent works in a Linux terminal to complete real tasks such as building, debugging and system setup. The score is the share of tasks solved.",
         "Results depend heavily on the agent harness, so the median across harnesses is used rather than the best."),
     "apex_agents": (
         "Long-horizon tasks from professional work (such as finance, consulting and law) that an agent must carry out with tools. Score is pass@1: solved on the first attempt.",
         "A newer benchmark with a smaller set of models."),
+    "osworld": (
+        "An agent operates a real desktop (browser, office apps, file manager) from screenshots and actions to finish tasks, checked by scripts. The score is the share completed.",
+        "Depends on the agent harness and step budget, and only some models are listed; each model's best result is kept."),
+    "livebench": (
+        "LiveBench: questions drawn from recent sources and refreshed on a schedule so models can't have memorised them, spanning reasoning, coding, maths, data analysis, language and instruction following.",
+        "Epoch republishes only some models, and results span several LiveBench versions."),
+    "otis_aime": (
+        "Mock AIME problems (the OTIS set run by Epoch): short-answer competition maths needing several steps of symbolic reasoning.",
+        "A stand-in for the official AIME 2025/2026 papers, which Modelfit cannot ingest; near saturation for top reasoning models."),
+    "simpleqa_verified": (
+        "Short fact-seeking questions, each with one checked answer. Wrong confident answers count against the model, so it rewards knowing what you know.",
+        "Tests recall of obscure facts, a narrow slice of hallucination behaviour."),
+    "gdpval": (
+        "Real work products (reports, plans, spreadsheets, briefs) across many occupations, graded blind against experts. The score is how often the model wins or ties.",
+        "Few models are scored, and it measures task quality rather than calibration or fairness."),
+    "arena_vision": (
+        "Arena vision: people send a prompt with an image, chart or document, compare two anonymous answers and vote.",
+        "Preference, not exact-answer accuracy, and fewer models take image input."),
+    "arena_factuality": (
+        "Arena text votes on prompts where factual accuracy decides the winner, so confident wrong answers lose.",
+        "A smaller sample than the overall board, and human voters can't always spot a subtle error."),
     "arena_text": (
         "Arena (LMArena): people compare two anonymous answers to their own prompts and vote. Votes become an Elo-style rating. This is the style-controlled overall board, which discounts answer length and formatting.",
         "Measures what people prefer, which is not always what is most accurate."),
