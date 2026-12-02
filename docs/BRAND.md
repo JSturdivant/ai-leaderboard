@@ -1,7 +1,8 @@
 # Brand
 
-**Name:** League of Models, short form **L.O.M.** (wordmark: `League of` + `Models` in the brand gradient; the header
-switches to `L.O.` + `M.` under 1100px). The internal/backend name stays **Modelfit**: package, env vars, HTTP headers,
+**Name:** League of Models, short form **L.O.M.** (wordmark: `League of` + `Models` in the brand gradient, always
+spelled out; on very narrow screens the mark stands alone). Use L.O.M. in copy only where space is tight, never next
+to the wordmark. The internal/backend name stays **Modelfit**: package, env vars, HTTP headers,
 URLs, API and MCP identifiers are unchanged.
 **Promise:** the right model for every job, at the right price.
 **Tagline options:** "Ship on the frontier, not on habit." · "Every slot, the best model its budget can buy."

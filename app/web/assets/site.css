@@ -12,8 +12,8 @@
 .nav-links a.on { color: var(--text-primary); background: var(--accent-soft); }
 .nav-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 /* Narrower screens: drop the two in-page anchors (Product, How it works) first, then the whole bar */
-@media (max-width: 1040px) { .site-nav .wrap { gap: 20px; } .nav-links a:nth-child(-n+2) { display: none; } }
-@media (max-width: 860px) { .nav-links { display: none; } }
+@media (max-width: 1140px) { .site-nav .wrap { gap: 20px; } .nav-links a:nth-child(-n+2) { display: none; } }
+@media (max-width: 960px) { .nav-links { display: none; } }
 .icon-sun, .icon-moon { display: none; }
 :root[data-theme="dark"] .icon-sun { display: block; }
 :root[data-theme="light"] .icon-moon { display: block; }
@@ -194,3 +194,8 @@
     .pp-row { grid-template-columns: 70px 1fr auto; gap: 8px; padding: 10px 6px; }
     .nav-right .hide-sm { display: none; }
 }
+@media (max-width: 420px) {
+    .site-nav .brand { font-size: 1rem; gap: 8px; }
+    .site-nav .nav-right { gap: 4px; }
+}
+@media (max-width: 350px) { .site-nav .brand-word { display: none; } }
