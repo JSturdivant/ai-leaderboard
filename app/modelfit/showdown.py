@@ -364,13 +364,16 @@ def _model_grid(results):
     levels = cost_levels([r["stats"]["cost_usd"] for r in results])
     fracs = time_fractions([r["stats"]["total_s"] for r in results])
     cols = len(results)
-    chips = "".join(f'<button type="button" class="chip" data-go="{i}">{esc(r["label"])}</button>' for i, r in enumerate(results))
+    chips = "".join(f'<button type="button" class="chip" data-go="{i}"'
+                    f' data-cost="{"" if r["stats"]["cost_usd"] is None else r["stats"]["cost_usd"]}"'
+                    f' data-time="{"" if r["stats"]["total_s"] is None else r["stats"]["total_s"]}">{esc(r["label"])}</button>'
+                    for i, r in enumerate(results))
     costs = "".join(_dollars(levels[i], r["stats"]["cost_usd"], r["label"], i) for i, r in enumerate(results))
     times = "".join(_stopwatch(fracs[i], r["stats"]["total_s"], r["label"], i) for i, r in enumerate(results))
     return (f'<div class="carousel-models" style="--cols:{cols}">'
             f'<span class="sd-row-label" aria-hidden="true"></span>{chips}'
-            f'<span class="sd-row-label">Cost</span>{costs}'
-            f'<span class="sd-row-label">Total time</span>{times}</div>')
+            f'<button type="button" class="sd-row-label sd-sort" data-sort="cost" title="Sort by cost">Cost<i aria-hidden="true"></i></button>{costs}'
+            f'<button type="button" class="sd-row-label sd-sort" data-sort="time" title="Sort by total time">Total time<i aria-hidden="true"></i></button>{times}</div>')
 
 
 def _prompt_section(p):

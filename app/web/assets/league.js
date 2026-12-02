@@ -5,12 +5,18 @@
         const track = root.querySelector(".carousel-track");
         const slides = Array.from(track.children);
         const marks = Array.from(root.querySelectorAll("[data-go]"));
+        const dotBox = root.querySelector(".carousel-dots");
+        const dots = Array.from(dotBox.children);
+        const cells = Array.from(root.querySelectorAll(".carousel-models > *"));
+        const chips = Array.from(root.querySelectorAll(".chip"));
         let cur = 0;
+        let seq = slides.map((_, i) => i); // display order: original indexes
         const mark = (i) => {
             cur = i;
             marks.forEach((b) => b.classList.toggle("on", +b.dataset.go === i));
-            root.querySelector("[data-prev]").disabled = i === 0;
-            root.querySelector("[data-next]").disabled = i === slides.length - 1;
+            const pos = seq.indexOf(i);
+            root.querySelector("[data-prev]").disabled = pos === 0;
+            root.querySelector("[data-next]").disabled = pos === seq.length - 1;
         };
         const go = (i) => {
             i = Math.max(0, Math.min(slides.length - 1, i));
@@ -18,9 +24,39 @@
             track.scrollTo({ left, behavior: "smooth" });
             mark(i);
         };
-        root.querySelector("[data-prev]").addEventListener("click", () => go(cur - 1));
-        root.querySelector("[data-next]").addEventListener("click", () => go(cur + 1));
+        const step = (d) => go(seq[Math.max(0, Math.min(seq.length - 1, seq.indexOf(cur) + d))]);
+        root.querySelector("[data-prev]").addEventListener("click", () => step(-1));
+        root.querySelector("[data-next]").addEventListener("click", () => step(1));
         marks.forEach((b) => b.addEventListener("click", () => go(+b.dataset.go)));
+
+        // Sort by Cost / Total time: high to low, then low to high, then back to the default (release order).
+        const sorts = Array.from(root.querySelectorAll("[data-sort]"));
+        sorts.forEach((btn) => btn.addEventListener("click", () => {
+            const key = btn.dataset.sort;
+            const dir = btn.dataset.dir === "desc" ? "asc" : btn.dataset.dir === "asc" ? "" : "desc";
+            sorts.forEach((b) => { b.dataset.dir = ""; b.classList.remove("active"); });
+            if (dir) { btn.dataset.dir = dir; btn.classList.add("active"); }
+            const val = (i) => { const v = chips[i].dataset[key]; return v === "" ? null : +v; };
+            seq = slides.map((_, i) => i);
+            if (dir) seq.sort((a, b) => {
+                const x = val(a), y = val(b);
+                if (x === null || y === null) return x === y ? a - b : x === null ? 1 : -1; // unknown goes last
+                return (dir === "desc" ? y - x : x - y) || a - b;
+            });
+            const rank = {};
+            seq.forEach((o, r) => { rank[o] = r; });
+            cells.forEach((c) => { // grid rows: label, then one cell per model
+                const row = Math.floor(cells.indexOf(c) / (slides.length + 1));
+                c.style.order = c.dataset.go === undefined ? row * 1000 : row * 1000 + 1 + rank[+c.dataset.go];
+            });
+            seq.forEach((o, r) => {
+                track.appendChild(slides[o]);
+                dotBox.appendChild(dots[o]);
+                const n = slides[o].querySelector(".slide-count");
+                if (n) n.textContent = (r + 1) + " / " + slides.length;
+            });
+            go(cur);
+        }));
         mark(0);
     });
 
