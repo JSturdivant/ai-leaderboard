@@ -59,7 +59,7 @@ def forward(line, url, key):
         except ValueError:
             detail = e.reason
         hint = " (set MODELFIT_API_KEY to a key from Settings -> API keys)" if e.code == 401 else ""
-        why = f"Modelfit returned {e.code}: {detail}{hint}"
+        why = f"League of Models returned {e.code}: {detail}{hint}"
     except (urllib.error.URLError, OSError, ValueError) as e:
         why = f"could not reach {url}: {getattr(e, 'reason', e)}"
     if not ids:

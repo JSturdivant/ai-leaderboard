@@ -1,6 +1,8 @@
-# Modelfit
+# League of Models (L.O.M.)
 
-**The right LLM for every job, at the right price.** Modelfit joins live prices from every major provider with
+> Public brand: **League of Models**. Code, package, env vars, headers and API identifiers keep the internal name `modelfit`.
+
+**The right LLM for every job, at the right price.** League of Models joins live prices from every major provider with
 forty independent benchmarks from nine evaluators, picks the best model for each model slot ("alias") in your product, and routes
 your agents' requests to it through one OpenAI-compatible endpoint, keeping the answer current as the market moves.
 
@@ -18,7 +20,7 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
 * **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
-* **League of Models:** `/league`, public and free. **Blog** (`/league/blog`): live-generated posts on current
+* **Blog & Showdown:** `/league`, public and free, both linked from the main nav. **Blog** (`/league/blog`): live-generated posts on current
   rankings, model economics, use-case guides and per-model spotlights. **Showdown** (`/league/showdown`): standard
   prompts given to many models, each with a carousel of results (text, or web apps run in a sandboxed iframe).
   Results are files under `app/showdown/` (format in `app/showdown/README.md`; check with `python3 -m modelfit.showdown`).

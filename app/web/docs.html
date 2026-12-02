@@ -9,8 +9,8 @@
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>API reference — Modelfit</title>
-    <meta name="description" content="Modelfit API: resolve aliases to the best LLM over HTTP, with signed webhooks.">
+    <title>API reference — League of Models</title>
+    <meta name="description" content="League of Models API: resolve aliases to the best LLM over HTTP, with signed webhooks.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/brand.css">
@@ -20,8 +20,8 @@
 <body>
 <header class="site-nav" id="siteNav">
     <div class="wrap">
-        <a class="brand" href="/" aria-label="Modelfit home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
-        <nav class="nav-links"><a href="/#features">Product</a><a href="/#how">How it works</a><a href="/pricing">Pricing</a><a href="/league">League of Models</a><a href="/developers">Developers</a><a href="/app">Live matrix</a></nav>
+        <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
+        <nav class="nav-links"><a href="/#features">Product</a><a href="/#how">How it works</a><a href="/pricing">Pricing</a><a href="/league/blog">Blog</a><a href="/league/showdown">Showdown</a><a href="/developers">Developers</a><a href="/app">Live matrix</a></nav>
         <div class="nav-right">
             <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
             <a class="btn btn-ghost hide-sm" href="/login">Sign in</a>
@@ -33,7 +33,7 @@
     <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
     <article>
         <span class="eyebrow">API reference · v1</span>
-        <h1>Modelfit API</h1>
+        <h1>League of Models API</h1>
         <p class="custom-callout">Looking for <b>ranking models for an arbitrary prompt</b>, with weights and filters? See the <a href="/developers">Model Ranking API</a> (free beta key).</p>
         <p>Resolve your aliases to concrete models from your router, gateway or agent framework. Responses are JSON; model ids are OpenRouter-style (<code>vendor/model</code>).</p>
 
@@ -44,7 +44,7 @@
 
         <h2 id="gateway">Gateway: route chat completions</h2>
         <div class="endpoint"><span class="verb">POST</span>/v1/chat/completions</div>
-        <p>OpenAI-compatible. Set <code>model</code> to one of your aliases (any case, optionally prefixed <code>modelfit/</code>) and Modelfit sends the request to that alias's current route. If the routed model errors (429, 5xx, timeouts, model unavailable) the next fallback is tried; models that cannot serve the request (tool calls on a model without tool use, a prompt larger than its context window) are skipped. Client errors (400) are returned as-is. Streaming (<code>"stream": true</code>) passes through.</p>
+        <p>OpenAI-compatible. Set <code>model</code> to one of your aliases (any case, optionally prefixed <code>modelfit/</code>) and League of Models sends the request to that alias's current route. If the routed model errors (429, 5xx, timeouts, model unavailable) the next fallback is tried; models that cannot serve the request (tool calls on a model without tool use, a prompt larger than its context window) are skipped. Client errors (400) are returned as-is. Streaming (<code>"stream": true</code>) passes through.</p>
         <p>Requests are forwarded with the OpenRouter key you connect under <b>Routing</b> in the app (encrypted at rest), so you pay provider prices directly. A concrete model id (<code>vendor/model</code>) passes straight through without fallbacks.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>python</span></div><pre><span class="k">from</span> openai <span class="k">import</span> OpenAI
 
@@ -138,7 +138,7 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
         <p>The market snapshot: every purchasable model with its lowest price and use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise). <code>q</code> filters by id or name; <code>limit</code> is 1–500.</p>
 
         <h2 id="webhooks">Webhooks <span class="pill" style="vertical-align:3px">Pro</span></h2>
-        <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes Modelfit POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>
+        <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes League of Models POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>POST your-url</span></div><pre>{ <span class="k">"event"</span>: <span class="s">"picks.changed"</span>, <span class="k">"workspace"</span>: <span class="s">"ws_…"</span>, <span class="k">"generated_at"</span>: <span class="s">"…"</span>,
   <span class="k">"changed"</span>: { <span class="k">"Daily"</span>: { <span class="k">"from"</span>: <span class="s">"z-ai/glm-5.3-flash"</span>, <span class="k">"to"</span>: <span class="s">"deepseek/deepseek-v4.1-flash-1017"</span> } } }</pre></div>
         <p>Verify it: <code>X-Modelfit-Signature</code> is <code>v1=</code> + hex HMAC-SHA256 of <code>"{X-Modelfit-Timestamp}.{raw body}"</code> with your webhook secret. Reject timestamps older than five minutes.</p>
@@ -165,10 +165,10 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
 <footer class="site-footer">
     <div class="wrap">
         <div>
-            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
+            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
             <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p>
         </div>
-        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league">League of Models</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
+        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
     </div>

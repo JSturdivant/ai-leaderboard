@@ -7,9 +7,13 @@
 .site-nav.scrolled { border-bottom-color: var(--border-subtle); }
 .site-nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
 .nav-links { display: flex; gap: 4px; }
-.nav-links a { color: var(--text-secondary); font-size: 0.9rem; font-weight: 500; padding: 7px 11px; border-radius: 8px; }
+.nav-links a { color: var(--text-secondary); font-size: 0.9rem; font-weight: 500; padding: 7px 11px; border-radius: 8px; white-space: nowrap; }
 .nav-links a:hover { color: var(--text-primary); background: var(--accent-soft); text-decoration: none; }
+.nav-links a.on { color: var(--text-primary); background: var(--accent-soft); }
 .nav-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+/* Narrower screens: drop the two in-page anchors (Product, How it works) first, then the whole bar */
+@media (max-width: 1040px) { .site-nav .wrap { gap: 20px; } .nav-links a:nth-child(-n+2) { display: none; } }
+@media (max-width: 860px) { .nav-links { display: none; } }
 .icon-sun, .icon-moon { display: none; }
 :root[data-theme="dark"] .icon-sun { display: block; }
 :root[data-theme="light"] .icon-moon { display: block; }

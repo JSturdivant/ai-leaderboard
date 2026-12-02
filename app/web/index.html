@@ -9,9 +9,9 @@
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Modelfit — the right LLM for every job, at the right price</title>
-    <meta name="description" content="Modelfit tracks live LLM prices across providers and forty benchmarks, then routes each of your app's model slots to the best model through one OpenAI-compatible endpoint, with automatic failover.">
-    <meta property="og:title" content="Modelfit — the right LLM for every job">
+    <title>League of Models — the right LLM for every job, at the right price</title>
+    <meta name="description" content="League of Models tracks live LLM prices across providers and forty benchmarks, then routes each of your app's model slots to the best model through one OpenAI-compatible endpoint, with automatic failover.">
+    <meta property="og:title" content="League of Models — the right LLM for every job">
     <meta property="og:description" content="Live price × benchmark intelligence for 300+ models, and a router your agents can rely on.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -22,8 +22,8 @@
 <body>
 <header class="site-nav" id="siteNav">
     <div class="wrap">
-        <a class="brand" href="/" aria-label="Modelfit home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
-        <nav class="nav-links"><a href="#features">Product</a><a href="#how">How it works</a><a href="/pricing">Pricing</a><a href="/league">League of Models</a><a href="/developers">Developers</a><a href="/app">Live matrix</a></nav>
+        <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
+        <nav class="nav-links"><a href="#features">Product</a><a href="#how">How it works</a><a href="/pricing">Pricing</a><a href="/league/blog">Blog</a><a href="/league/showdown">Showdown</a><a href="/developers">Developers</a><a href="/app">Live matrix</a></nav>
         <div class="nav-right">
             <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
             <a class="btn btn-ghost hide-sm" href="/login">Sign in</a>
@@ -38,7 +38,7 @@
             <div>
                 <span class="pill"><span class="dot ok"></span>Live market data · refreshed every 30 minutes</span>
                 <h1>The right model for <span class="grad-text">every job</span>. At the right price.</h1>
-                <p class="lead">Modelfit joins live prices from every major provider with forty independent benchmarks, then routes each model slot in your product to the best LLM for it through one OpenAI-compatible endpoint, with automatic failover and no markup.</p>
+                <p class="lead">League of Models joins live prices from every major provider with forty independent benchmarks, then routes each model slot in your product to the best LLM for it through one OpenAI-compatible endpoint, with automatic failover and no markup.</p>
                 <div class="hero-cta">
                     <a class="btn btn-grad btn-lg" href="/signup">Start free <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a>
                     <a class="btn btn-lg" href="/app">Explore the live matrix</a>
@@ -72,7 +72,7 @@
             <div class="section-head">
                 <span class="eyebrow">Product</span>
                 <h2>Stop guessing which model to ship</h2>
-                <p>New models land weekly and prices move daily. Modelfit keeps the whole market scored, so every slot in your product runs on the best model its budget can buy.</p>
+                <p>New models land weekly and prices move daily. League of Models keeps the whole market scored, so every slot in your product runs on the best model its budget can buy.</p>
             </div>
             <div class="features">
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#chart"/></svg></div><h3>Cost × capability matrix</h3><p>Every purchasable model on one chart, with the efficiency frontier drawn for you. Filter by lab, age or use case in a click.</p></div>
@@ -94,7 +94,7 @@
             <div class="steps-row">
                 <div class="card step"><h3>We collect the market</h3><p>Prices from labs, OpenRouter endpoints and Nous Portal; benchmarks from Artificial Analysis, Epoch AI, LMArena, LiveBench, Hugging Face, BenchLM, Vellum and Stanford HELM. Unhealthy and 4-bit endpoints are excluded.</p></div>
                 <div class="card step"><h3>You describe your slots</h3><p>Each alias has a budget, hard requirements (tools, reasoning, context) and weights for what matters. Start from presets in seconds.</p></div>
-                <div class="card step"><h3>Your agents call an alias</h3><p>Point any OpenAI SDK at Modelfit and use the alias as the model name. We route, fail over and log every call; signed webhooks tell you when a route moves.</p></div>
+                <div class="card step"><h3>Your agents call an alias</h3><p>Point any OpenAI SDK at League of Models and use the alias as the model name. We route, fail over and log every call; signed webhooks tell you when a route moves.</p></div>
             </div>
         </div>
     </section>
@@ -104,7 +104,7 @@
             <div>
                 <span class="eyebrow">Model routing</span>
                 <h2>Change one line. Every agent gets the best model.</h2>
-                <p>Swap your base URL for Modelfit's and use your aliases as model names. Each request goes to the slot's current route, and to the next fallback if a provider errors or the model can't serve it.</p>
+                <p>Swap your base URL for ours and use your aliases as model names. Each request goes to the slot's current route, and to the next fallback if a provider errors or the model can't serve it.</p>
                 <ul class="ticks">
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>OpenAI-compatible, streaming included: works with any SDK or agent framework</li>
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Sticky routes with a switch threshold, or pin a model outright</li>
@@ -149,7 +149,7 @@ reply = client.chat.completions.create(
             <div class="faq">
                 <details class="card"><summary>Where does the data come from?</summary><p>Prices come from each lab's own endpoint, every provider endpoint on OpenRouter, Nous Portal and LiteLLM's price table. Benchmarks come from Artificial Analysis, the Epoch AI Benchmarking Hub, LMArena, LiveBench, the Hugging Face Open LLM Leaderboard, BenchLM (verified results only), the Vellum leaderboard and Stanford HELM. All sources are cited and refreshed on their own schedules.</p></details>
                 <details class="card"><summary>How is “fit” calculated?</summary><p>Each benchmark is rescaled to 0–100 against today's purchasable models, averaged into four use-case scores, then weighted per alias. A missing benchmark is never counted as zero, and the app shows the full arithmetic for every number.</p></details>
-                <details class="card"><summary>Is per-token price the whole story?</summary><p>No — reasoning models spend more output tokens, so treat picks as a shortlist and check real task cost. Modelfit flags reasoning support and lets you switch the cost basis to input-only or output-only.</p></details>
+                <details class="card"><summary>Is per-token price the whole story?</summary><p>No — reasoning models spend more output tokens, so treat picks as a shortlist and check real task cost. League of Models flags reasoning support and lets you switch the cost basis to input-only or output-only.</p></details>
                 <details class="card"><summary>Do you proxy my traffic or mark up tokens?</summary><p>The gateway forwards each request to the routed model with your own OpenRouter key, so you pay provider prices directly — we never add a margin. Prefer to keep traffic in your own gateway? Call <code>/v1/routes/{alias}</code> and route it yourself.</p></details>
                 <details class="card"><summary>Can I self-host?</summary><p>Yes. The same codebase runs as a single-user, self-hosted instance with every feature enabled — Python standard library only, no API keys required.</p></details>
             </div>
@@ -168,10 +168,10 @@ reply = client.chat.completions.create(
 <footer class="site-footer">
     <div class="wrap">
         <div>
-            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
+            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
             <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p>
         </div>
-        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league">League of Models</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
+        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
     </div>

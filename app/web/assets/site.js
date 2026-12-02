@@ -85,12 +85,12 @@
     if (form) {
         const qs = new URLSearchParams(location.search);
         const signup = location.pathname.startsWith("/signup");
-        document.title = (signup ? "Create your account" : "Sign in") + " — Modelfit";
+        document.title = (signup ? "Create your account" : "Sign in") + " — League of Models";
         $("#authTitle").textContent = signup ? "Create your workspace" : "Welcome back";
-        $("#authSub").textContent = signup ? "Free forever for up to 4 aliases. No credit card." : "Sign in to your Modelfit workspace.";
+        $("#authSub").textContent = signup ? "Free forever for up to 4 aliases. No credit card." : "Sign in to your League of Models workspace.";
         $("#nameField").hidden = !signup;
         $("#authSubmit").textContent = signup ? "Create free account" : "Sign in";
-        $("#authAlt").innerHTML = signup ? 'Already have an account? <a href="/login">Sign in</a>' : 'New to Modelfit? <a href="/signup">Create a free account</a>';
+        $("#authAlt").innerHTML = signup ? 'Already have an account? <a href="/login">Sign in</a>' : 'New to League of Models? <a href="/signup">Create a free account</a>';
         $("#password").autocomplete = signup ? "new-password" : "current-password";
         $("#termsNote").hidden = !signup;
         form.addEventListener("submit", (e) => {

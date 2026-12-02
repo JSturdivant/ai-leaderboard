@@ -16,9 +16,9 @@ from . import aliasconfig
 VERSION = "1.0.0"
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "modelfit", "title": "Modelfit model aliases", "version": VERSION}
+SERVER_INFO = {"name": "modelfit", "title": "League of Models aliases", "version": VERSION}
 INSTRUCTIONS = (
-    "Modelfit keeps each model alias (a named slot such as 'Coding' or 'Cheap') pointed at the best model for it as "
+    "League of Models keeps each model alias (a named slot such as 'Coding' or 'Cheap') pointed at the best model for it as "
     "prices and benchmarks change. Before choosing a model id for a task, call list_aliases or get_alias_model and use "
     "the returned `model` (an OpenRouter-style vendor/model id); on errors fall back down `fallbacks` in order. Use "
     "get_alias_config to download the whole config (JSON or dotenv) and refresh it after ttl_seconds.")

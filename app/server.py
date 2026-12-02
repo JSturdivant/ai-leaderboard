@@ -933,7 +933,7 @@ def v1_chat(h, ctx):
         return oai_error(h, 404, f"unknown model {requested!r}: use one of your aliases ({', '.join(routes) or 'none yet'})", "model_not_found")
     upstream_key = router.provider_key(wsid)
     if not upstream_key:
-        return oai_error(h, 400, "add your OpenRouter API key under Routing in the Modelfit app to use the gateway", "no_provider_key")
+        return oai_error(h, 400, "add your OpenRouter API key under Routing in the League of Models app to use the gateway", "no_provider_key")
     stream = bool(body.get("stream"))
     s = settings.get()
     attempts, last = 0, (502, "no attempt made")
