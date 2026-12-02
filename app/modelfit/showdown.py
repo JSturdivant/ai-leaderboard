@@ -5,7 +5,8 @@ separate agent. Layout, documented for that agent in app/showdown/README.md:
 
   prompts/<prompt-id>/prompt.json            {"title", "kind": "text"|"html", "order", "summary"?}
   prompts/<prompt-id>/prompt.md              the exact prompt text sent to every model
-  prompts/<prompt-id>/results/<result-id>/meta.json   {"model", "label", "vendor"?, "generated_at"?, ...}
+  prompts/<prompt-id>/results/<result-id>/meta.json   {"model", "label", "vendor"?, "generated_at"?, "usage"?,
+                                                       "latency"?, "cost_usd"?, ...}
   prompts/<prompt-id>/results/<result-id>/output.md | output.txt | index.html
 
 Text results render inline. index.html results are untrusted, model-written web apps: they are served from
@@ -47,6 +48,45 @@ STORAGE_SHIM = ("<script>(function(){function mk(){var m={};return{getItem:funct
                 "['localStorage','sessionStorage'].forEach(function(n){try{window[n].getItem('_')}catch(e){try{Object.defineProperty(window,n,{value:mk(),configurable:true})}catch(_){}}})})();</script>")
 
 
+# ── run stats: tokens, speed, latency, cost ────────────────────────────────────────────
+USAGE_KEYS = ("input_tokens", "output_tokens", "reasoning_tokens")
+LATENCY_KEYS = ("ttft_s", "total_s", "tokens_per_s")
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def stats(meta):
+    """The run's numbers from meta.json, cleaned: {"input_tokens", "output_tokens", "reasoning_tokens", "ttft_s",
+    "total_s", "tokens_per_s", "cost_usd"}, each a number or None. tokens_per_s is derived from output tokens over
+    generation time (total minus time to first token) when the file does not give it."""
+    usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+    lat = meta.get("latency") if isinstance(meta.get("latency"), dict) else {}
+    out = {k: _num(usage.get(k)) for k in USAGE_KEYS}
+    out.update({k: _num(lat.get(k)) for k in LATENCY_KEYS})
+    out["cost_usd"] = _num(meta.get("cost_usd"))
+    if out["tokens_per_s"] is None and out["output_tokens"] and out["total_s"]:
+        gen = out["total_s"] - (out["ttft_s"] or 0)
+        out["tokens_per_s"] = round(out["output_tokens"] / (gen if gen > 0 else out["total_s"]), 1)
+    return out
+
+
+def stats_problems(meta):
+    probs = []
+    for key, keys in (("usage", USAGE_KEYS), ("latency", LATENCY_KEYS)):
+        v = meta.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, dict):
+            probs.append(f'"{key}" must be an object')
+            continue
+        probs += [f'"{key}.{k}" must be a non-negative number' for k in keys if k in v and _num(v[k]) is None]
+    if "cost_usd" in meta and _num(meta["cost_usd"]) is None:
+        probs.append('"cost_usd" must be a non-negative number')
+    return probs
+
+
 # ── loading ─────────────────────────────────────────────────────────────────────────────
 def _json(path):
     try:
@@ -79,6 +119,7 @@ def _result(rdir):
     return {"id": rdir.name, "kind": kind, "file": file, "label": label, "model": str(meta.get("model") or ""),
             "vendor": str(meta.get("vendor") or ""), "generated_at": str(meta.get("generated_at") or ""),
             "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "notes": str(meta.get("notes") or ""),
+            "stats": stats(meta),
             "path": rdir / file}
 
 
@@ -146,8 +187,10 @@ def check(base=None):
             rm = _json(r / "meta.json")
             if rm is None:
                 problems.append(f"{rw}/meta.json: missing or not a JSON object")
-            elif not rm.get("model"):
-                problems.append(f"{rw}/meta.json: \"model\" is required")
+            else:
+                if not rm.get("model"):
+                    problems.append(f"{rw}/meta.json: \"model\" is required")
+                problems += [f"{rw}/meta.json: {p}" for p in stats_problems(rm)]
             files = [f for f in (APP_FILE,) + TEXT_FILES if (r / f).is_file()]
             if not files:
                 problems.append(f"{rw}: needs one of {APP_FILE}, {', '.join(TEXT_FILES)}")
@@ -178,6 +221,40 @@ def _text(s):
     return "".join(f"<p>{esc(p)}</p>" for p in paras) or "<p class=\"muted\">(empty response)</p>"
 
 
+def _count(n):
+    return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.1f}k" if n >= 10_000 else f"{n:,.0f}"
+
+
+def _secs(s):
+    return f"{s * 1000:.0f} ms" if s < 1 else f"{s:.1f} s" if s < 120 else f"{s / 60:.1f} min"
+
+
+def _cost(c):
+    return "$0" if c == 0 else f"${c:.5f}" if c < 0.001 else f"${c:.4f}" if c < 0.1 else f"${c:.3f}" if c < 10 else f"${c:,.2f}"
+
+
+def _stats_bar(st):
+    """The footer under each result: tokens, speed, latency, cost (whatever the run recorded)."""
+    items = []
+    if st["input_tokens"] is not None or st["output_tokens"] is not None:
+        tok = " · ".join(x for x in (f"{_count(st['input_tokens'])} in" if st["input_tokens"] is not None else "",
+                                     f"{_count(st['output_tokens'])} out" if st["output_tokens"] is not None else "") if x)
+        if st["reasoning_tokens"]:
+            tok += f" ({_count(st['reasoning_tokens'])} reasoning)"
+        items.append(("Tokens", tok))
+    if st["tokens_per_s"] is not None:
+        items.append(("Speed", f"{st['tokens_per_s']:,.0f} tok/s"))
+    if st["ttft_s"] is not None:
+        items.append(("First token", _secs(st["ttft_s"])))
+    if st["total_s"] is not None:
+        items.append(("Total time", _secs(st["total_s"])))
+    if st["cost_usd"] is not None:
+        items.append(("Cost", _cost(st["cost_usd"])))
+    if not items:
+        return '<div class="slide-stats empty">Run stats not recorded</div>'
+    return '<dl class="slide-stats">' + "".join(f"<div><dt>{k}</dt><dd>{esc(v)}</dd></div>" for k, v in items) + "</dl>"
+
+
 def _slide(p, r, i, n):
     sub = " · ".join(esc(x) for x in (r["vendor"], r["generated_at"][:10]) if x)
     head = (f'<div class="slide-head"><div><b>{esc(r["label"])}</b>{f"<span>{sub}</span>" if sub else ""}</div>'
@@ -192,7 +269,8 @@ def _slide(p, r, i, n):
                 f'<div class="slide-links"><a href="{esc(run)}" target="_blank" rel="noopener">Open full screen</a>'
                 f'<a href="{SHOWDOWN}/source/{esc(p["id"])}/{esc(r["id"])}" target="_blank" rel="noopener">View source</a></div>')
     notes = f'<p class="slide-notes">{esc(r["notes"])}</p>' if r["notes"] else ""
-    return f'<div class="slide" role="group" aria-roledescription="slide" aria-label="{i} of {n}: {esc(r["label"])}">{head}{body}{notes}</div>'
+    return (f'<div class="slide" role="group" aria-roledescription="slide" aria-label="{i} of {n}: {esc(r["label"])}">'
+            f'{head}{body}{notes}{_stats_bar(r["stats"])}</div>')
 
 
 def _prompt_section(p):

@@ -76,3 +76,8 @@
 .carousel-dots button.on { background: var(--accent); }
 .empty-results { padding: 28px; text-align: center; color: var(--text-muted); }
 @media (max-width: 520px) { .league-name { display: none; } .league-bar .wrap { gap: 0; } }
+.slide-stats { display: flex; flex-wrap: wrap; gap: 8px 26px; margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.slide-stats div { display: flex; flex-direction: column; gap: 2px; }
+.slide-stats dt { font-size: 0.68rem; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted); }
+.slide-stats dd { margin: 0; font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.slide-stats.empty { color: var(--text-muted); font-size: 0.8rem; }
