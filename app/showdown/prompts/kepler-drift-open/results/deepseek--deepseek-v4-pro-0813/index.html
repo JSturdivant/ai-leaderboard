@@ -1,0 +1,2214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KEPLER DRIFT</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+        canvas { display: block; width: 100%; height: 100%; }
+        #ui { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+        #ui .hud { pointer-events: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; font-family: 'Courier New', monospace; color: #fff; }
+        .screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: auto; background: rgba(0,0,0,0.7); }
+        .hidden { display: none !important; }
+        button { pointer-events: auto; padding: 10px 20px; margin: 5px; font-family: 'Courier New', monospace; font-size: 16px; background: #222; color: #fff; border: 1px solid #888; cursor: pointer; }
+        button:hover { background: #444; }
+        input { pointer-events: auto; padding: 8px; margin: 5px; font-family: 'Courier New', monospace; font-size: 16px; background: #111; color: #fff; border: 1px solid #888; }
+        .title { font-size: 48px; letter-spacing: 6px; text-shadow: 0 0 20px #4af, 0 0 40px #4af; }
+        .subtitle { font-size: 18px; margin-bottom: 20px; color: #aaf; }
+        .stat { font-size: 14px; margin: 3px 0; }
+        .tutorial { position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.8); padding: 15px; border: 1px solid #4af; border-radius: 5px; font-size: 14px; line-height: 1.5; pointer-events: none; max-width: 600px; text-align: center; }
+        .alert { position: absolute; top: 20%; left: 50%; transform: translateX(-50%); font-size: 28px; color: #fff; text-shadow: 0 0 15px #f00; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
+        .alert.show { opacity: 1; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <div id="ui">
+        <div id="hud" class="hud"></div>
+        <div id="startScreen" class="screen">
+            <div class="title">KEPLER DRIFT</div>
+            <div class="subtitle">Orbital Combat &amp; Mining</div>
+            <div style="margin:15px 0;">
+                <label style="color:#fff;">Seed: <input type="number" id="seedInput" value="12345"></label>
+                <button id="btnStart">Start Run</button>
+                <button id="btnReroll">Reroll Seed</button>
+            </div>
+            <div class="stat" style="color:#aaa;">WASD/Arrows: thrust &amp; rotate | Space: primary fire | Alt: secondary fire</div>
+            <div class="stat" style="color:#aaa;">P/Esc: pause | M: mute | F3: stats | Mouse: aim &amp; click menus</div>
+            <div class="stat" style="color:#aaa;">Orbit planets to slingshot and mine resources. Gravity bends all trajectories.</div>
+            <div class="stat" style="color:#aaa;">Reduce motion: <input type="checkbox" id="cbReducedMotion"> | Colorblind: <input type="checkbox" id="cbColorblind"></div>
+            <div class="stat" id="highScoresStart" style="color:#ffa;"></div>
+        </div>
+        <div id="pauseScreen" class="screen hidden">
+            <div class="title">PAUSED</div>
+            <button id="btnResume">Resume (P)</button>
+            <button id="btnQuit">Quit to Menu</button>
+        </div>
+        <div id="upgradeScreen" class="screen hidden">
+            <div class="title">UPGRADE SHOP</div>
+            <div class="subtitle">Choose one upgrade</div>
+            <div id="upgradeChoices" style="display:flex; flex-wrap:wrap; justify-content:center;"></div>
+        </div>
+        <div id="gameOverScreen" class="screen hidden">
+            <div class="title" style="color:#f44;">GAME OVER</div>
+            <div class="subtitle" id="goStats"></div>
+            <div class="stat" id="goHighScores"></div>
+            <button id="btnRestartGO">Restart</button>
+            <button id="btnMenuGO">Menu</button>
+        </div>
+        <div id="victoryScreen" class="screen hidden">
+            <div class="title" style="color:#4f4;">VICTORY</div>
+            <div class="subtitle" id="vStats"></div>
+            <div class="stat" id="vHighScores"></div>
+            <button id="btnRestartV">Play Again</button>
+            <button id="btnMenuV">Menu</button>
+        </div>
+        <div id="tutorialOverlay" class="tutorial hidden"></div>
+        <div id="alertOverlay" class="alert"></div>
+    </div>
+    <script>
+    (function() {
+        // ============================================================
+        // KEPLER DRIFT - Complete Game
+        // All code self-contained. No external libraries.
+        // ============================================================
+
+        // ---------- Utility & PRNG ----------
+        function mulberry32(seed) {
+            let a = seed >>> 0;
+            return function() {
+                a |= 0; a = a + 0x6D2B79F5 | 0;
+                let t = Math.imul(a ^ a >>> 15, 1 | a);
+                t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+                return ((t ^ t >>> 14) >>> 0) / 4294967296;
+            };
+        }
+
+        const clamp = (v, mn, mx) => Math.max(mn, Math.min(mx, v));
+        const lerp = (a, b, t) => a + (b - a) * t;
+        const angleLerp = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
+        const angleDiff = (a, b) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return d; };
+        const dist2 = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
+        const dist = (ax, ay, bx, by) => Math.sqrt(dist2(ax, ay, bx, by));
+
+        // Deterministic PRNG instance for simulation. Will be re-seeded per run.
+        let simRng = mulberry32(12345);
+
+        function seedPRNG(seed) { simRng = mulberry32(seed); }
+        function random() { return simRng(); }
+        function randRange(min, max) { return min + random() * (max - min); }
+        function randInt(min, max) { return Math.floor(randRange(min, max + 1)); }
+        function randSign() { return random() < 0.5 ? -1 : 1; }
+        function randAngle() { return randRange(0, Math.PI * 2); }
+
+        // ---------- Constants ----------
+        const GAME_VERSION = 1;
+        const FIXED_DT = 1 / 60;
+        const MAX_FRAME_DT = 0.1;
+        const WORLD_RADIUS = 5000;
+        const GRAVITATIONAL_CONSTANT = 8000; // G in force law F = G * M / r^2
+        const SHIP_THRUST = 280;
+        const SHIP_ROTATION_SPEED = 3.2;
+        const SHIP_MAX_SPEED = 700;
+        const SHIP_FUEL_MAX = 100;
+        const SHIP_FUEL_RECHARGE = 2.5;
+        const SHIP_FUEL_THRUST_COST = 12; // per second
+        const SHIP_HULL_MAX = 100;
+        const PRIMARY_HEAT_MAX = 1.0;
+        const PRIMARY_HEAT_PER_SHOT = 0.035;
+        const PRIMARY_COOLDOWN = 0.12;
+        const SECONDARY_HEAT_MAX = 1.0;
+        const SECONDARY_HEAT_PER_SHOT = 0.22;
+        const SECONDARY_COOLDOWN = 0.5;
+        const SECONDARY_DAMAGE = 45;
+        const PRIMARY_DAMAGE = 12;
+        const PROJECTILE_SPEED_PRIMARY = 650;
+        const PROJECTILE_SPEED_SECONDARY = 450;
+        const ASTEROID_BASE_RADIUS = 22;
+        const PICKUP_MAGNET_RADIUS = 80;
+        const PICKUP_COLLECT_RADIUS = 18;
+        const WAVE_COUNT_FINAL = 10;
+        const BOSS_WAVE = 6;
+        const UPGRADE_POOL_SIZE = 6;
+
+        // Palette (colorblind-safe)
+        const COLORS = {
+            ship: '#4af',
+            shipThrust: '#ffa',
+            primaryProj: '#4ff',
+            secondaryProj: '#f4f',
+            asteroid: '#887',
+            pickup: '#fa0',
+            enemyHunter: '#f44',
+            enemyMineLayer: '#f80',
+            enemySwarm: '#f88',
+            boss: '#f0f',
+            well: '#48f',
+            text: '#fff',
+            warning: '#ff0',
+            danger: '#f00',
+            success: '#0f0',
+            trail: '#4af',
+            particle: '#aaf',
+            uiBg: 'rgba(0,0,0,0.7)',
+            uiBorder: '#4af',
+            uiText: '#fff',
+            uiAccent: '#4af'
+        };
+
+        // ---------- Audio System (Web Audio, synthesized) ----------
+        class AudioSystem {
+            constructor() {
+                this.ctx = null;
+                this.masterGain = null;
+                this.musicGain = null;
+                this.sfxGain = null;
+                this.muted = false;
+                this.volume = 0.7;
+                this.thrusterOsc = null;
+                this.thrusterGain = null;
+                this.musicTimer = null;
+                this.musicIntensity = 0.5;
+                this.musicStep = 0;
+                this.musicNextTime = 0;
+                this.initialized = false;
+            }
+            init() {
+                if (this.initialized) return;
+                try {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                    this.masterGain = this.ctx.createGain();
+                    this.masterGain.gain.value = this.volume;
+                    this.masterGain.connect(this.ctx.destination);
+                    this.musicGain = this.ctx.createGain();
+                    this.musicGain.gain.value = 0.35;
+                    this.musicGain.connect(this.masterGain);
+                    this.sfxGain = this.ctx.createGain();
+                    this.sfxGain.gain.value = 0.8;
+                    this.sfxGain.connect(this.masterGain);
+                    this.initialized = true;
+                    this.startMusic();
+                } catch(e) { /* audio unavailable */ }
+            }
+            ensureInit() { if (!this.initialized) this.init(); }
+            setMuted(m) {
+                this.muted = m;
+                if (this.masterGain) this.masterGain.gain.value = m ? 0 : this.volume;
+            }
+            setVolume(v) {
+                this.volume = clamp(v, 0, 1);
+                if (this.masterGain && !this.muted) this.masterGain.gain.value = this.volume;
+            }
+            toggleMute() { this.setMuted(!this.muted); return this.muted; }
+            playTone(freq, duration, type='sine', vol=0.3, slide=0) {
+                if (!this.initialized || this.muted) return;
+                try {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.value = freq;
+                    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(1, freq + slide), this.ctx.currentTime + duration);
+                    gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+                    osc.connect(gain);
+                    gain.connect(this.sfxGain);
+                    osc.start();
+                    osc.stop(this.ctx.currentTime + duration);
+                } catch(e) {}
+            }
+            playNoise(duration, vol=0.2, filterFreq=1000) {
+                if (!this.initialized || this.muted) return;
+                try {
+                    const bufferSize = Math.floor(this.ctx.sampleRate * duration);
+                    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+                    const source = this.ctx.createBufferSource();
+                    source.buffer = buffer;
+                    const filter = this.ctx.createBiquadFilter();
+                    filter.type = 'lowpass';
+                    filter.frequency.value = filterFreq;
+                    const gain = this.ctx.createGain();
+                    gain.gain.value = vol;
+                    source.connect(filter);
+                    filter.connect(gain);
+                    gain.connect(this.sfxGain);
+                    source.start();
+                } catch(e) {}
+            }
+            startThruster() {
+                if (!this.initialized || this.muted || this.thrusterOsc) return;
+                try {
+                    this.thrusterOsc = this.ctx.createOscillator();
+                    this.thrusterOsc.type = 'sawtooth';
+                    this.thrusterOsc.frequency.value = 80;
+                    this.thrusterGain = this.ctx.createGain();
+                    this.thrusterGain.gain.value = 0.08;
+                    this.thrusterOsc.connect(this.thrusterGain);
+                    this.thrusterGain.connect(this.sfxGain);
+                    this.thrusterOsc.start();
+                } catch(e) {}
+            }
+            stopThruster() {
+                if (this.thrusterOsc) {
+                    try { this.thrusterOsc.stop(); this.thrusterOsc.disconnect(); this.thrusterGain.disconnect(); } catch(e) {}
+                    this.thrusterOsc = null; this.thrusterGain = null;
+                }
+            }
+            startMusic() {
+                if (!this.initialized || this.musicTimer) return;
+                this.musicStep = 0;
+                this.musicNextTime = this.ctx.currentTime + 0.1;
+                this.musicTimer = setInterval(() => this.updateMusic(), 100);
+            }
+            stopMusic() {
+                if (this.musicTimer) { clearInterval(this.musicTimer); this.musicTimer = null; }
+            }
+            updateMusic() {
+                if (!this.initialized || this.muted) return;
+                const now = this.ctx.currentTime;
+                if (now < this.musicNextTime) return;
+                // simple generative sequence: base notes, intensity affects tempo and octave
+                const baseNotes = [220, 277.18, 329.63, 415.30, 493.88, 554.37, 659.25];
+                const intensity = this.musicIntensity;
+                const stepInterval = lerp(0.35, 0.15, intensity);
+                this.musicNextTime = now + stepInterval;
+                const noteIdx = this.musicStep % baseNotes.length;
+                const octaveShift = Math.floor(intensity * 2);
+                const freq = baseNotes[noteIdx] * Math.pow(2, octaveShift);
+                const dur = stepInterval * 0.9;
+                this.playTone(freq, dur, 'triangle', 0.12 * (0.5 + intensity * 0.5), 0);
+                // occasional bass
+                if (this.musicStep % 4 === 0) {
+                    this.playTone(freq / 2, dur * 2, 'sine', 0.15, 0);
+                }
+                this.musicStep++;
+            }
+            setIntensity(i) {
+                this.musicIntensity = clamp(i, 0, 1);
+            }
+            playShoot() { this.playTone(880, 0.08, 'square', 0.15, -300); }
+            playSecondary() { this.playTone(440, 0.15, 'sawtooth', 0.2, -100); this.playNoise(0.1, 0.1, 2000); }
+            playExplosion() { this.playNoise(0.4, 0.25, 800); this.playTone(120, 0.3, 'sine', 0.3, -60); }
+            playPickup() { this.playTone(660, 0.1, 'sine', 0.2, 200); }
+            playHit() { this.playNoise(0.1, 0.2, 1500); this.playTone(200, 0.1, 'square', 0.15, -50); }
+            playAlarm() { for (let i = 0; i < 3; i++) this.playTone(600 + i * 100, 0.15, 'square', 0.15, 0); }
+            playUI() { this.playTone(520, 0.06, 'sine', 0.15, 100); }
+        }
+        const audio = new AudioSystem();
+
+        // ---------- Settings & High Scores ----------
+        const SettingsManager = {
+            settings: {
+                reducedMotion: false,
+                colorblind: false,
+                volume: 0.7,
+                muted: false
+            },
+            highScores: [],
+            load() {
+                try {
+                    const s = localStorage.getItem('kepler_settings');
+                    if (s) this.settings = Object.assign(this.settings, JSON.parse(s));
+                    const h = localStorage.getItem('kepler_highscores');
+                    if (h) this.highScores = JSON.parse(h);
+                } catch(e) { /* fallback to defaults */ }
+                audio.setVolume(this.settings.volume);
+                audio.setMuted(this.settings.muted);
+            },
+            save() {
+                try {
+                    localStorage.setItem('kepler_settings', JSON.stringify(this.settings));
+                    localStorage.setItem('kepler_highscores', JSON.stringify(this.highScores));
+                } catch(e) { /* memory only */ }
+            },
+            addScore(score) {
+                this.highScores.push(score);
+                this.highScores.sort((a,b) => b.score - a.score);
+                if (this.highScores.length > 5) this.highScores.length = 5;
+                this.save();
+            },
+            getHighScoresText() {
+                if (this.highScores.length === 0) return 'No scores yet';
+                return this.highScores.map((s,i) => `${i+1}. ${s.score} (seed ${s.seed})`).join('  |  ');
+            }
+        };
+        SettingsManager.load();
+
+        // ---------- Input ----------
+        const InputManager = {
+            keys: {},
+            mouseDown: false,
+            mouseX: 0,
+            mouseY: 0,
+            enabled: true,
+            init() {
+                window.addEventListener('keydown', (e) => {
+                    if (!this.enabled) return;
+                    const key = e.key.toLowerCase();
+                    this.keys[key] = true;
+                    // Prevent default for game keys
+                    if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(key) || e.key === ' ') {
+                        e.preventDefault();
+                    }
+                    if (key === 'p' || key === 'escape') {
+                        if (game && game.state === 'PLAYING') game.pause();
+                        else if (game && game.state === 'PAUSED') game.resume();
+                    }
+                    if (key === 'm') {
+                        const muted = audio.toggleMute();
+                        SettingsManager.settings.muted = muted;
+                        SettingsManager.save();
+                    }
+                    if (key === 'f3') {
+                        game ? game.showStats = !game.showStats : null;
+                    }
+                });
+                window.addEventListener('keyup', (e) => {
+                    const key = e.key.toLowerCase();
+                    this.keys[key] = false;
+                });
+                window.addEventListener('mousemove', (e) => {
+                    this.mouseX = e.clientX;
+                    this.mouseY = e.clientY;
+                });
+                window.addEventListener('mousedown', (e) => {
+                    this.mouseDown = true;
+                    if (game && game.state === 'PLAYING') game.handleMouseDown(e);
+                });
+                window.addEventListener('mouseup', () => { this.mouseDown = false; });
+            },
+            isDown(action) {
+                const k = this.keys;
+                switch(action) {
+                    case 'left': return k['arrowleft'] || k['a'];
+                    case 'right': return k['arrowright'] || k['d'];
+                    case 'thrust': return k['arrowup'] || k['w'];
+                    case 'fire': return k[' '] || this.mouseDown;
+                    case 'altfire': return k['shift'] || k['alt'];
+                    case 'pause': return k['p'] || k['escape'];
+                    default: return false;
+                }
+            },
+            getAimAngle() {
+                // Use mouse position relative to canvas center
+                if (game && game.canvas) {
+                    const rect = game.canvas.getBoundingClientRect();
+                    const cx = rect.left + rect.width/2;
+                    const cy = rect.top + rect.height/2;
+                    return Math.atan2(this.mouseY - cy, this.mouseX - cx);
+                }
+                return 0;
+            }
+        };
+
+        // ---------- Spatial Hash Grid ----------
+        class SpatialHash {
+            constructor(cellSize) {
+                this.cellSize = cellSize;
+                this.grid = new Map();
+            }
+            clear() { this.grid.clear(); }
+            key(cx, cy) { return cx + ',' + cy; }
+            cellCoords(x, y) { return [Math.floor(x / this.cellSize), Math.floor(y / this.cellSize)]; }
+            insert(entity) {
+                const [cx, cy] = this.cellCoords(entity.x, entity.y);
+                const k = this.key(cx, cy);
+                let arr = this.grid.get(k);
+                if (!arr) { arr = []; this.grid.set(k, arr); }
+                arr.push(entity);
+            }
+            queryCircle(x, y, radius) {
+                const results = [];
+                const minX = Math.floor((x - radius) / this.cellSize);
+                const maxX = Math.floor((x + radius) / this.cellSize);
+                const minY = Math.floor((y - radius) / this.cellSize);
+                const maxY = Math.floor((y + radius) / this.cellSize);
+                for (let cx = minX; cx <= maxX; cx++) {
+                    for (let cy = minY; cy <= maxY; cy++) {
+                        const arr = this.grid.get(this.key(cx, cy));
+                        if (arr) results.push(...arr);
+                    }
+                }
+                return results;
+            }
+        }
+
+        // ---------- Object Pools ----------
+        function createPool(createFn, resetFn) {
+            const pool = [];
+            const active = [];
+            function spawn() {
+                let obj = pool.length > 0 ? pool.pop() : createFn();
+                if (resetFn) resetFn(obj);
+                obj.active = true;
+                active.push(obj);
+                return obj;
+            }
+            function despawn(obj) {
+                obj.active = false;
+                const idx = active.indexOf(obj);
+                if (idx > -1) active.splice(idx, 1);
+                pool.push(obj);
+            }
+            function forEach(callback) {
+                for (let i = active.length - 1; i >= 0; i--) {
+                    callback(active[i]);
+                }
+            }
+            return { spawn, despawn, forEach, active, pool };
+        }
+
+        // ---------- Entity Types ----------
+        let nextEntityId = 1;
+        function getEntityId() { return nextEntityId++; }
+
+        // Base entity factory
+        function createEntity(type) {
+            return {
+                id: getEntityId(),
+                type,
+                x: 0, y: 0,
+                vx: 0, vy: 0,
+                radius: 10,
+                active: false,
+                // extra fields per type
+            };
+        }
+
+        // Initialize pools
+        const particles = createPool(() => ({...createEntity('particle'), life:0, maxLife:1, size:2, color:'#fff', vx:0, vy:0, drag:0.99}), (p) => { p.x=0; p.y=0; p.vx=0; p.vy=0; p.life=0; p.maxLife=1; p.size=2; p.color='#fff'; p.drag=0.99; });
+        const projectiles = createPool(() => ({...createEntity('projectile'), damage:0, from:'player', weapon:'primary', vx:0, vy:0, radius:3, life:0, trail:[]}), (p) => { p.x=0; p.y=0; p.vx=0; p.vy=0; p.damage=0; p.from='player'; p.weapon='primary'; p.radius=3; p.life=0; p.trail=[]; });
+        const asteroids = createPool(() => ({...createEntity('asteroid'), vx:0, vy:0, radius:ASTEROID_BASE_RADIUS, health:30, resource:0, orbitWell:null, rotation:0, rotSpeed:0, fragmented:false}), (a) => { a.x=0; a.y=0; a.vx=0; a.vy=0; a.radius=ASTEROID_BASE_RADIUS; a.health=30; a.resource=0; a.orbitWell=null; a.rotation=0; a.rotSpeed=0; a.fragmented=false; });
+        const pickups = createPool(() => ({...createEntity('pickup'), vx:0, vy:0, radius:6, resource:10, magnet:false, life:0}), (p) => { p.x=0; p.y=0; p.vx=0; p.vy=0; p.resource=10; p.magnet=false; p.life=0; });
+        const enemies = createPool(() => ({...createEntity('enemy'), aiType:'hunter', vx:0, vy:0, radius:14, health:30, maxHealth:30, shootTimer:0, telegraph:0, state:'chase', team:'enemy', damage:10}), (e) => { e.x=0; e.y=0; e.vx=0; e.vy=0; e.radius=14; e.health=30; e.maxHealth=30; e.shootTimer=0; e.telegraph=0; e.state='chase'; e.team='enemy'; e.damage=10; });
+        const mines = createPool(() => ({...createEntity('mine'), vx:0, vy:0, radius:10, fuse:1.5, armed:false, owner:null}), (m) => { m.x=0; m.y=0; m.vx=0; m.vy=0; m.fuse=1.5; m.armed=false; m.owner=null; });
+        const gravityWells = []; // static, not pooled
+        const bosses = []; // single boss
+
+        // ---------- Game State ----------
+        class Game {
+            constructor() {
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.ui = document.getElementById('ui');
+                this.hudEl = document.getElementById('hud');
+                this.state = 'START_SCREEN';
+                this.seed = 12345;
+                this.time = 0;
+                this.score = 0;
+                this.wave = 0;
+                this.hull = SHIP_HULL_MAX;
+                this.resources = 0;
+                this.heat = 0;
+                this.secondaryHeat = 0;
+                this.fuel = SHIP_FUEL_MAX;
+                this.fps = 60;
+                this.ship = {
+                    x: 0, y: 0, vx: 0, vy: 0, angle: 0, radius: 12,
+                    thrusting: false, primaryCooldown: 0, secondaryCooldown: 0,
+                    bestOrbitBonus: 0, lastWellPassSpeed: 0, lastWellPassDist: 0
+                };
+                this.wells = [];
+                this.entities = [];
+                this.spatialHash = new SpatialHash(120);
+                this.camera = { x: 0, y: 0, shake: 0, shakeX: 0, shakeY: 0 };
+                this.hitStopTimer = 0;
+                this.waveTransitionTimer = 0;
+                this.gameOver = false;
+                this.victory = false;
+                this.showStats = false;
+                this.upgrades = {
+                    'heatSink': 0, 'overcharge': 0, 'capacitor': 0, 'magnet': 0,
+                    'hullPlating': 0, 'thrusterEfficiency': 0, 'miningEfficiency': 0
+                };
+                this.upgradeChoices = [];
+                this.tutorialStep = 0;
+                this.tutorialTimer = 0;
+                this.enemiesActive = 0;
+                this.pickupsActive = 0;
+                this.asteroidsActive = 0;
+                this.projectilesActive = 0;
+                this.particlesActive = 0;
+                this.stats = { shotsFired: 0, shotsHit: 0, bestOrbitBonus: 0, time: 0 };
+                this.init();
+            }
+
+            init() {
+                InputManager.init();
+                this.setupCanvas();
+                this.bindUI();
+                this.populateStartScreen();
+                this.startRenderLoop();
+            }
+
+            setupCanvas() {
+                const dpr = window.devicePixelRatio || 1;
+                this.canvas.width = window.innerWidth * dpr;
+                this.canvas.height = window.innerHeight * dpr;
+                this.canvas.style.width = window.innerWidth + 'px';
+                this.canvas.style.height = window.innerHeight + 'px';
+                this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+
+            bindUI() {
+                const showScreen = (id) => {
+                    ['startScreen','pauseScreen','upgradeScreen','gameOverScreen','victoryScreen'].forEach(s => {
+                        document.getElementById(s).classList.add('hidden');
+                    });
+                    if (id) document.getElementById(id).classList.remove('hidden');
+                    this.hudEl.style.display = (this.state === 'PLAYING' || this.state === 'PAUSED' || this.state === 'UPGRADE_SHOP') ? 'block' : 'none';
+                };
+                document.getElementById('btnStart').addEventListener('click', () => {
+                    const seedInput = document.getElementById('seedInput');
+                    const seed = parseInt(seedInput.value) || 12345;
+                    this.start(seed);
+                });
+                document.getElementById('btnReroll').addEventListener('click', () => {
+                    const seed = randInt(1, 99999);
+                    document.getElementById('seedInput').value = seed;
+                });
+                document.getElementById('btnResume').addEventListener('click', () => this.resume());
+                document.getElementById('btnQuit').addEventListener('click', () => this.quitToMenu());
+                document.getElementById('btnRestartGO').addEventListener('click', () => this.start(this.seed));
+                document.getElementById('btnMenuGO').addEventListener('click', () => this.quitToMenu());
+                document.getElementById('btnRestartV').addEventListener('click', () => this.start(this.seed));
+                document.getElementById('btnMenuV').addEventListener('click', () => this.quitToMenu());
+                document.getElementById('cbReducedMotion').addEventListener('change', (e) => {
+                    SettingsManager.settings.reducedMotion = e.target.checked;
+                    SettingsManager.save();
+                });
+                document.getElementById('cbColorblind').addEventListener('change', (e) => {
+                    SettingsManager.settings.colorblind = e.target.checked;
+                    SettingsManager.save();
+                });
+                window.addEventListener('resize', () => this.setupCanvas());
+                window.addEventListener('blur', () => { if (this.state === 'PLAYING') this.pause(); });
+                document.addEventListener('visibilitychange', () => { if (document.hidden && this.state === 'PLAYING') this.pause(); });
+            }
+
+            populateStartScreen() {
+                document.getElementById('highScoresStart').textContent = 'Top Scores: ' + SettingsManager.getHighScoresText();
+                if (SettingsManager.settings.reducedMotion) document.getElementById('cbReducedMotion').checked = true;
+                if (SettingsManager.settings.colorblind) document.getElementById('cbColorblind').checked = true;
+            }
+
+            start(seed) {
+                seed = seed || 12345;
+                this.seed = seed;
+                seedPRNG(seed);
+                this.state = 'PLAYING';
+                this.showStats = false;
+                this.time = 0;
+                this.score = 0;
+                this.wave = 0;
+                this.hull = SHIP_HULL_MAX;
+                this.resources = 0;
+                this.heat = 0;
+                this.secondaryHeat = 0;
+                this.fuel = SHIP_FUEL_MAX;
+                this.ship.x = 0;
+                this.ship.y = 0;
+                this.ship.vx = 0;
+                this.ship.vy = 0;
+                this.ship.angle = -Math.PI/2;
+                this.ship.primaryCooldown = 0;
+                this.ship.secondaryCooldown = 0;
+                this.ship.bestOrbitBonus = 0;
+                this.ship.lastWellPassSpeed = 0;
+                this.ship.lastWellPassDist = 0;
+                this.stats = { shotsFired: 0, shotsHit: 0, bestOrbitBonus: 0, time: 0 };
+                this.upgrades = {
+                    'heatSink': 0, 'overcharge': 0, 'capacitor': 0, 'magnet': 0,
+                    'hullPlating': 0, 'thrusterEfficiency': 0, 'miningEfficiency': 0
+                };
+                this.wells = [];
+                this.entities = [];
+                this.enemiesActive = 0;
+                this.pickupsActive = 0;
+                this.asteroidsActive = 0;
+                this.projectilesActive = 0;
+                this.particlesActive = 0;
+                this.hitStopTimer = 0;
+                this.waveTransitionTimer = 2.0;
+                this.gameOver = false;
+                this.victory = false;
+                this.tutorialStep = 0;
+                this.tutorialTimer = 0;
+                // spawn gravity wells: deterministic
+                this.spawnGravityWells();
+                // initial asteroids
+                this.spawnAsteroids(15);
+                // clear pools
+                particles.forEach(p => particles.despawn(p));
+                projectiles.forEach(p => projectiles.despawn(p));
+                asteroids.forEach(a => asteroids.despawn(a));
+                pickups.forEach(p => pickups.despawn(p));
+                enemies.forEach(e => enemies.despawn(e));
+                mines.forEach(m => mines.despawn(m));
+                bosses.length = 0;
+                this.hudEl.style.display = 'block';
+                document.getElementById('pauseScreen').classList.add('hidden');
+                document.getElementById('gameOverScreen').classList.add('hidden');
+                document.getElementById('victoryScreen').classList.add('hidden');
+                document.getElementById('upgradeScreen').classList.add('hidden');
+                document.getElementById('startScreen').classList.add('hidden');
+                document.getElementById('tutorialOverlay').classList.add('hidden');
+                document.getElementById('alertOverlay').classList.remove('show');
+                audio.ensureInit();
+                audio.setIntensity(0.3);
+                audio.playUI();
+                this.startWave(0);
+            }
+
+            quitToMenu() {
+                this.state = 'START_SCREEN';
+                this.hudEl.style.display = 'none';
+                document.getElementById('startScreen').classList.remove('hidden');
+                document.getElementById('pauseScreen').classList.add('hidden');
+                document.getElementById('gameOverScreen').classList.add('hidden');
+                document.getElementById('victoryScreen').classList.add('hidden');
+                document.getElementById('upgradeScreen').classList.add('hidden');
+                this.populateStartScreen();
+                audio.setIntensity(0);
+                audio.stopMusic();
+            }
+
+            pause() {
+                if (this.state !== 'PLAYING') return;
+                this.state = 'PAUSED';
+                document.getElementById('pauseScreen').classList.remove('hidden');
+                audio.playUI();
+                audio.stopMusic();
+            }
+
+            resume() {
+                if (this.state !== 'PAUSED') return;
+                this.state = 'PLAYING';
+                document.getElementById('pauseScreen').classList.add('hidden');
+                audio.ensureInit();
+                audio.startMusic();
+                audio.playUI();
+            }
+
+            // ---------- World Generation ----------
+            spawnGravityWells() {
+                // Documented force law: F = G * M / r^2 directed toward well, applied to all dynamic entities.
+                // G = GRAVITATIONAL_CONSTANT (8000), M = well mass (varies).
+                const wellPositions = [
+                    { x: -1200, y: -800, mass: 2000, radius: 60 },
+                    { x: 1500, y: -300, mass: 2500, radius: 75 },
+                    { x: 500, y: 1400, mass: 1800, radius: 55 },
+                    { x: -800, y: 1200, mass: 3000, radius: 85 },
+                    { x: 2000, y: 1800, mass: 1500, radius: 50 }
+                ];
+                for (const wp of wellPositions) {
+                    this.wells.push({
+                        x: wp.x, y: wp.y, mass: wp.mass, radius: wp.radius,
+                        color: '#48f', name: 'Gravity Well'
+                    });
+                }
+            }
+
+            spawnAsteroids(count) {
+                for (let i = 0; i < count; i++) {
+                    const a = asteroids.spawn();
+                    const angle = randAngle();
+                    const d = randRange(500, WORLD_RADIUS * 0.8);
+                    a.x = Math.cos(angle) * d;
+                    a.y = Math.sin(angle) * d;
+                    a.vx = randRange(-30, 30);
+                    a.vy = randRange(-30, 30);
+                    a.radius = randRange(ASTEROID_BASE_RADIUS * 0.5, ASTEROID_BASE_RADIUS * 1.5);
+                    a.health = a.radius * 1.5;
+                    a.resource = randRange(5, 20);
+                    a.rotation = randAngle();
+                    a.rotSpeed = randRange(-0.5, 0.5);
+                    a.fragmented = false;
+                    a.orbitWell = null;
+                    // possibly bind to a well's orbit
+                    if (random() < 0.3) {
+                        const well = this.wells[randInt(0, this.wells.length-1)];
+                        const orbitRadius = randRange(well.radius + 100, well.radius + 300);
+                        const orbitAngle = randAngle();
+                        a.x = well.x + Math.cos(orbitAngle) * orbitRadius;
+                        a.y = well.y + Math.sin(orbitAngle) * orbitRadius;
+                        a.vx = Math.sqrt(GRAVITATIONAL_CONSTANT * well.mass / orbitRadius) * Math.sin(orbitAngle);
+                        a.vy = -Math.sqrt(GRAVITATIONAL_CONSTANT * well.mass / orbitRadius) * Math.cos(orbitAngle);
+                        a.orbitWell = well;
+                    }
+                }
+                this.asteroidsActive = asteroids.active.length;
+            }
+
+            // ---------- Wave Management ----------
+            startWave(waveIndex) {
+                this.wave = waveIndex;
+                this.waveTransitionTimer = 3.0;
+                if (waveIndex === BOSS_WAVE) {
+                    this.spawnBoss();
+                    this.showAlert('BOSS INCOMING');
+                    audio.playAlarm();
+                } else if (waveIndex > 0) {
+                    this.spawnEnemiesForWave(waveIndex);
+                }
+                if (waveIndex === 0) {
+                    this.showTutorial();
+                }
+            }
+
+            spawnEnemiesForWave(waveIndex) {
+                const count = 3 + waveIndex * 2;
+                for (let i = 0; i < count; i++) {
+                    const e = enemies.spawn();
+                    const angle = randAngle();
+                    const d = randRange(400, 1000);
+                    e.x = this.ship.x + Math.cos(angle) * d;
+                    e.y = this.ship.y + Math.sin(angle) * d;
+                    e.vx = randRange(-50, 50);
+                    e.vy = randRange(-50, 50);
+                    e.radius = 14;
+                    e.health = 20 + waveIndex * 10;
+                    e.maxHealth = e.health;
+                    e.shootTimer = randRange(1, 3);
+                    e.telegraph = 0;
+                    e.state = 'chase';
+                    // assign AI type based on pattern
+                    const r = random();
+                    if (r < 0.4) e.aiType = 'hunter';
+                    else if (r < 0.7) e.aiType = 'minelayer';
+                    else e.aiType = 'swarm';
+                    if (e.aiType === 'swarm') e.radius = 8;
+                    e.team = 'enemy';
+                    e.damage = 10;
+                }
+                this.enemiesActive = enemies.active.length;
+            }
+
+            spawnBoss() {
+                const boss = createEntity('boss');
+                boss.x = 0;
+                boss.y = -1500;
+                boss.vx = 0;
+                boss.vy = 0;
+                boss.radius = 50;
+                boss.health = 500;
+                boss.maxHealth = 500;
+                boss.phase = 1;
+                boss.attackTimer = 3;
+                boss.telegraph = 0;
+                boss.state = 'phase1';
+                boss.team = 'boss';
+                boss.damage = 20;
+                bosses.push(boss);
+                enemies.active.push(boss);
+                this.enemiesActive = enemies.active.length;
+            }
+
+            showTutorial() {
+                if (SettingsManager.settings.reducedMotion) return;
+                const overlay = document.getElementById('tutorialOverlay');
+                overlay.innerHTML = `
+                    <b>Welcome, pilot.</b> Your ship drifts in Newtonian space.<br>
+                    <b>WASD/Arrows:</b> thrust & rotate. <b>Space:</b> primary fire. <b>Shift/Alt:</b> secondary fire.<br>
+                    <b>Gravity wells bend your trajectory.</b> Use them to slingshot and gain speed.<br>
+                    <b>Orbit planets to mine nearby asteroids</b> for resources. Collect pickups with magnet.<br>
+                    Survive waves, upgrade between waves, defeat the boss. Good luck.
+                `;
+                overlay.classList.remove('hidden');
+                this.tutorialTimer = 6.0;
+                this.tutorialStep = 1;
+            }
+
+            updateTutorial(dt) {
+                if (this.tutorialTimer > 0) {
+                    this.tutorialTimer -= dt;
+                    if (this.tutorialTimer <= 0) {
+                        document.getElementById('tutorialOverlay').classList.add('hidden');
+                        this.tutorialStep = 0;
+                    }
+                }
+            }
+
+            showAlert(text, duration = 2.0) {
+                const el = document.getElementById('alertOverlay');
+                el.textContent = text;
+                el.classList.add('show');
+                clearTimeout(this.alertTimeout);
+                this.alertTimeout = setTimeout(() => el.classList.remove('show'), duration * 1000);
+            }
+
+            // ---------- Fixed Timestep Simulation ----------
+            advance(seconds) {
+                // Used by test hook and render loop. Runs fixed steps.
+                if (this.state !== 'PLAYING' && this.state !== 'UPGRADE_SHOP') return;
+                let steps = Math.floor(seconds / FIXED_DT);
+                for (let i = 0; i < steps; i++) {
+                    this.fixedUpdate(FIXED_DT);
+                }
+            }
+
+            fixedUpdate(dt) {
+                if (this.hitStopTimer > 0) {
+                    this.hitStopTimer -= dt;
+                    return;
+                }
+                this.time += dt;
+                this.stats.time = this.time;
+                this.updateShip(dt);
+                this.updateProjectiles(dt);
+                this.updateAsteroids(dt);
+                this.updatePickups(dt);
+                this.updateEnemies(dt);
+                this.updateMines(dt);
+                this.updateBoss(dt);
+                this.updateParticles(dt);
+                this.updateCamera(dt);
+                this.updateWaves(dt);
+                this.updateCollisions();
+                this.updateTutorial(dt);
+                this.updateAudioIntensity(dt);
+                this.fps = 1 / dt; // for display only, actual fps computed in render loop
+                // counts
+                this.asteroidsActive = asteroids.active.length;
+                this.enemiesActive = enemies.active.length;
+                this.projectilesActive = projectiles.active.length;
+                this.particlesActive = particles.active.length;
+                this.pickupsActive = pickups.active.length;
+            }
+
+            updateShip(dt) {
+                const ship = this.ship;
+                const input = InputManager;
+                const thrusting = input.isDown('thrust');
+                const left = input.isDown('left');
+                const right = input.isDown('right');
+                const firing = input.isDown('fire');
+                const altFire = input.isDown('altfire');
+
+                // Rotation
+                if (left) ship.angle -= SHIP_ROTATION_SPEED * dt;
+                if (right) ship.angle += SHIP_ROTATION_SPEED * dt;
+                // Thrust
+                if (thrusting && this.fuel > 0) {
+                    const thrustCost = SHIP_FUEL_THRUST_COST * (1 - 0.15 * this.upgrades.thrusterEfficiency);
+                    this.fuel = Math.max(0, this.fuel - thrustCost * dt);
+                    ship.vx += Math.cos(ship.angle) * SHIP_THRUST * dt;
+                    ship.vy += Math.sin(ship.angle) * SHIP_THRUST * dt;
+                    ship.thrusting = true;
+                    audio.startThruster();
+                    // spawn thruster particles
+                    for (let i = 0; i < 2; i++) {
+                        const p = particles.spawn();
+                        p.x = ship.x - Math.cos(ship.angle) * ship.radius;
+                        p.y = ship.y - Math.sin(ship.angle) * ship.radius;
+                        p.vx = -Math.cos(ship.angle) * randRange(50, 100) + randRange(-20, 20);
+                        p.vy = -Math.sin(ship.angle) * randRange(50, 100) + randRange(-20, 20);
+                        p.life = 0;
+                        p.maxLife = randRange(0.3, 0.8);
+                        p.size = randRange(1, 3);
+                        p.color = COLORS.shipThrust;
+                        p.drag = 0.98;
+                    }
+                } else {
+                    ship.thrusting = false;
+                    audio.stopThruster();
+                }
+                // Fuel recharge
+                this.fuel = Math.min(SHIP_FUEL_MAX, this.fuel + SHIP_FUEL_RECHARGE * dt);
+
+                // Gravity influence
+                this.applyGravity(ship, dt);
+
+                // Speed limit (soft)
+                const speed = Math.sqrt(ship.vx * ship.vx + ship.vy * ship.vy);
+                if (speed > SHIP_MAX_SPEED) {
+                    const factor = SHIP_MAX_SPEED / speed;
+                    ship.vx *= factor;
+                    ship.vy *= factor;
+                }
+
+                // Update position
+                ship.x += ship.vx * dt;
+                ship.y += ship.vy * dt;
+
+                // Keep within world bounds
+                const distFromCenter = Math.sqrt(ship.x * ship.x + ship.y * ship.y);
+                if (distFromCenter > WORLD_RADIUS) {
+                    const factor = WORLD_RADIUS / distFromCenter;
+                    ship.x *= factor;
+                    ship.y *= factor;
+                    ship.vx *= -0.5;
+                    ship.vy *= -0.5;
+                }
+
+                // Weapons
+                ship.primaryCooldown -= dt;
+                ship.secondaryCooldown -= dt;
+                this.heat = Math.max(0, this.heat - dt * 0.5);
+                this.secondaryHeat = Math.max(0, this.secondaryHeat - dt * 0.3);
+
+                if (firing && ship.primaryCooldown <= 0 && this.heat < PRIMARY_HEAT_MAX) {
+                    this.firePrimary();
+                    ship.primaryCooldown = PRIMARY_COOLDOWN;
+                    this.heat = Math.min(PRIMARY_HEAT_MAX, this.heat + PRIMARY_HEAT_PER_SHOT);
+                }
+                if (altFire && ship.secondaryCooldown <= 0 && this.secondaryHeat < SECONDARY_HEAT_MAX) {
+                    this.fireSecondary();
+                    ship.secondaryCooldown = SECONDARY_COOLDOWN;
+                    this.secondaryHeat = Math.min(SECONDARY_HEAT_MAX, this.secondaryHeat + SECONDARY_HEAT_PER_SHOT);
+                }
+
+                // Orbit bonus detection for slingshot & mining
+                this.updateOrbitBonuses(dt);
+            }
+
+            applyGravity(entity, dt) {
+                for (const well of this.wells) {
+                    const dx = well.x - entity.x;
+                    const dy = well.y - entity.y;
+                    const r2 = dx * dx + dy * dy;
+                    if (r2 < 1) continue;
+                    const r = Math.sqrt(r2);
+                    // Force law: F = G * M / r^2, direction from entity to well
+                    const a = GRAVITATIONAL_CONSTANT * well.mass / r2;
+                    const ax = dx / r * a;
+                    const ay = dy / r * a;
+                    entity.vx += ax * dt;
+                    entity.vy += ay * dt;
+                }
+            }
+
+            updateOrbitBonuses(dt) {
+                // Slingshot: detect when ship enters well's influence and later leaves with higher speed.
+                const ship = this.ship;
+                for (const well of this.wells) {
+                    const d = dist(ship.x, ship.y, well.x, well.y);
+                    if (d < well.radius + 150) {
+                        const speed = Math.sqrt(ship.vx * ship.vx + ship.vy * ship.vy);
+                        if (ship.lastWellPassDist > 0 && d > ship.lastWellPassDist) {
+                            const speedGain = speed - ship.lastWellPassSpeed;
+                            if (speedGain > 50) {
+                                const bonus = Math.floor(speedGain * 2);
+                                this.score += bonus;
+                                this.stats.bestOrbitBonus = Math.max(this.stats.bestOrbitBonus, bonus);
+                                ship.bestOrbitBonus = Math.max(ship.bestOrbitBonus, bonus);
+                                this.spawnScorePopup(bonus, ship.x, ship.y, '#4af');
+                                audio.playPickup();
+                            }
+                        }
+                        ship.lastWellPassSpeed = speed;
+                        ship.lastWellPassDist = d;
+                    } else {
+                        ship.lastWellPassSpeed = 0;
+                        ship.lastWellPassDist = 0;
+                    }
+                }
+                // Orbit-locked mining: if ship is in stable orbit near a well, gain resources slowly.
+                let orbitWell = null;
+                for (const well of this.wells) {
+                    const d = dist(ship.x, ship.y, well.x, well.y);
+                    if (d > well.radius + 60 && d < well.radius + 250) {
+                        const orbitalSpeed = Math.sqrt(GRAVITATIONAL_CONSTANT * well.mass / d);
+                        const speed = Math.sqrt(ship.vx * ship.vx + ship.vy * ship.vy);
+                        if (Math.abs(speed - orbitalSpeed) / orbitalSpeed < 0.25) {
+                            orbitWell = well;
+                            break;
+                        }
+                    }
+                }
+                if (orbitWell) {
+                    // find nearby asteroids within mining radius and convert to resources
+                    const miningRadius = 120 + this.upgrades.miningEfficiency * 40;
+                    asteroids.forEach(a => {
+                        if (!a.active || a.orbitWell !== orbitWell) return;
+                        if (dist(a.x, a.y, ship.x, ship.y) < miningRadius) {
+                            const gain = Math.floor(a.resource * (1 + 0.2 * this.upgrades.miningEfficiency));
+                            this.resources += gain;
+                            a.resource = 0;
+                            // create pickup? already gained
+                            this.spawnScorePopup(gain, a.x, a.y, '#fa0');
+                            // fragment asteroid
+                            this.fragmentAsteroid(a);
+                            audio.playPickup();
+                        }
+                    });
+                }
+            }
+
+            firePrimary() {
+                const ship = this.ship;
+                const proj = projectiles.spawn();
+                proj.x = ship.x + Math.cos(ship.angle) * (ship.radius + 5);
+                proj.y = ship.y + Math.sin(ship.angle) * (ship.radius + 5);
+                proj.vx = Math.cos(ship.angle) * PROJECTILE_SPEED_PRIMARY;
+                proj.vy = Math.sin(ship.angle) * PROJECTILE_SPEED_PRIMARY;
+                proj.damage = PRIMARY_DAMAGE * (1 + 0.1 * this.upgrades.overcharge);
+                proj.from = 'player';
+                proj.weapon = 'primary';
+                proj.radius = 3;
+                proj.life = 2.5;
+                proj.trail = [];
+                this.stats.shotsFired++;
+                audio.playShoot();
+                // muzzle flash particle
+                for (let i = 0; i < 3; i++) {
+                    const p = particles.spawn();
+                    p.x = proj.x; p.y = proj.y;
+                    p.vx = Math.cos(ship.angle + randRange(-0.3, 0.3)) * 200;
+                    p.vy = Math.sin(ship.angle + randRange(-0.3, 0.3)) * 200;
+                    p.life = 0; p.maxLife = 0.2; p.size = 2; p.color = '#4ff'; p.drag = 0.95;
+                }
+            }
+
+            fireSecondary() {
+                const ship = this.ship;
+                const proj = projectiles.spawn();
+                proj.x = ship.x + Math.cos(ship.angle) * (ship.radius + 8);
+                proj.y = ship.y + Math.sin(ship.angle) * (ship.radius + 8);
+                proj.vx = Math.cos(ship.angle) * PROJECTILE_SPEED_SECONDARY;
+                proj.vy = Math.sin(ship.angle) * PROJECTILE_SPEED_SECONDARY;
+                proj.damage = SECONDARY_DAMAGE * (1 + 0.2 * this.upgrades.overcharge);
+                proj.from = 'player';
+                proj.weapon = 'secondary';
+                proj.radius = 5;
+                proj.life = 3.0;
+                proj.trail = [];
+                this.stats.shotsFired++;
+                audio.playSecondary();
+                // larger muzzle flash
+                for (let i = 0; i < 6; i++) {
+                    const p = particles.spawn();
+                    p.x = proj.x; p.y = proj.y;
+                    p.vx = Math.cos(ship.angle + randRange(-0.5, 0.5)) * 250;
+                    p.vy = Math.sin(ship.angle + randRange(-0.5, 0.5)) * 250;
+                    p.life = 0; p.maxLife = 0.3; p.size = 3; p.color = '#f4f'; p.drag = 0.95;
+                }
+                // if secondary heat > 0.8, lockout warning
+                if (this.secondaryHeat > 0.8) {
+                    this.showAlert('SECONDARY OVERHEAT', 1.0);
+                }
+            }
+
+            updateProjectiles(dt) {
+                projectiles.forEach(proj => {
+                    if (!proj.active) return;
+                    this.applyGravity(proj, dt);
+                    proj.x += proj.vx * dt;
+                    proj.y += proj.vy * dt;
+                    proj.life -= dt;
+                    // trail
+                    if (proj.trail.length > 8) proj.trail.shift();
+                    proj.trail.push({ x: proj.x, y: proj.y });
+                    if (proj.life <= 0 || Math.abs(proj.x) > WORLD_RADIUS * 1.5 || Math.abs(proj.y) > WORLD_RADIUS * 1.5) {
+                        projectiles.despawn(proj);
+                    }
+                });
+            }
+
+            updateAsteroids(dt) {
+                asteroids.forEach(ast => {
+                    if (!ast.active) return;
+                    this.applyGravity(ast, dt);
+                    ast.x += ast.vx * dt;
+                    ast.y += ast.vy * dt;
+                    ast.rotation += ast.rotSpeed * dt;
+                    if (Math.abs(ast.x) > WORLD_RADIUS * 1.2 || Math.abs(ast.y) > WORLD_RADIUS * 1.2) {
+                        asteroids.despawn(ast);
+                    }
+                });
+            }
+
+            updatePickups(dt) {
+                pickups.forEach(p => {
+                    if (!p.active) return;
+                    this.applyGravity(p, dt);
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.life -= dt;
+                    // magnet pull
+                    if (p.magnet) {
+                        const dx = this.ship.x - p.x;
+                        const dy = this.ship.y - p.y;
+                        const d = Math.sqrt(dx*dx + dy*dy);
+                        const magnetRange = PICKUP_MAGNET_RADIUS * (1 + 0.3 * this.upgrades.magnet);
+                        if (d < magnetRange) {
+                            const force = 200 * (1 + 0.2 * this.upgrades.magnet) * dt;
+                            p.vx += dx / d * force;
+                            p.vy += dy / d * force;
+                        }
+                    }
+                    if (p.life <= 0) pickups.despawn(p);
+                });
+            }
+
+            updateEnemies(dt) {
+                enemies.forEach(e => {
+                    if (!e.active || e.type === 'boss') return;
+                    this.applyGravity(e, dt);
+                    switch (e.aiType) {
+                        case 'hunter': this.updateHunter(e, dt); break;
+                        case 'minelayer': this.updateMineLayer(e, dt); break;
+                        case 'swarm': this.updateSwarm(e, dt); break;
+                    }
+                    e.x += e.vx * dt;
+                    e.y += e.vy * dt;
+                    // keep near player-ish
+                    const d = dist(e.x, e.y, this.ship.x, this.ship.y);
+                    if (d > WORLD_RADIUS) {
+                        const angle = Math.atan2(this.ship.y - e.y, this.ship.x - e.x);
+                        e.x = this.ship.x + Math.cos(angle) * 800;
+                        e.y = this.ship.y + Math.sin(angle) * 800;
+                    }
+                });
+            }
+
+            updateHunter(e, dt) {
+                const ship = this.ship;
+                // predictive lead targeting with telegraph
+                e.shootTimer -= dt;
+                const distToPlayer = dist(e.x, e.y, ship.x, ship.y);
+                if (distToPlayer < 500) {
+                    // telegraph: show line
+                    e.telegraph = Math.max(0, e.telegraph - dt);
+                    if (e.telegraph <= 0 && e.shootTimer <= 0) {
+                        e.telegraph = 0.8;
+                        e.shootTimer = randRange(1.5, 2.5);
+                    }
+                    if (e.telegraph > 0 && e.telegraph < 0.5) {
+                        // fire
+                        const leadTime = distToPlayer / PROJECTILE_SPEED_PRIMARY;
+                        const aimX = ship.x + ship.vx * leadTime;
+                        const aimY = ship.y + ship.vy * leadTime;
+                        const angle = Math.atan2(aimY - e.y, aimX - e.x);
+                        this.spawnEnemyProjectile(e, angle, 'primary');
+                        audio.playShoot();
+                        e.telegraph = 0;
+                    }
+                }
+                // chase movement
+                const angle = Math.atan2(ship.y - e.y, ship.x - e.x);
+                e.vx += Math.cos(angle) * 80 * dt;
+                e.vy += Math.sin(angle) * 80 * dt;
+                // damp
+                e.vx *= 0.98;
+                e.vy *= 0.98;
+            }
+
+            updateMineLayer(e, dt) {
+                const ship = this.ship;
+                e.shootTimer -= dt;
+                const distToPlayer = dist(e.x, e.y, ship.x, ship.y);
+                if (distToPlayer < 600 && e.shootTimer <= 0) {
+                    // deploy mine with telegraph
+                    e.telegraph = 0.6;
+                    e.shootTimer = randRange(2, 4);
+                }
+                if (e.telegraph > 0) {
+                    e.telegraph -= dt;
+                    if (e.telegraph <= 0) {
+                        // spawn mine at distance
+                        const angle = randAngle();
+                        const mx = e.x + Math.cos(angle) * 50;
+                        const my = e.y + Math.sin(angle) * 50;
+                        const mine = mines.spawn();
+                        mine.x = mx; mine.y = my;
+                        mine.vx = randRange(-30, 30);
+                        mine.vy = randRange(-30, 30);
+                        mine.owner = e;
+                        mine.armed = false;
+                        mine.fuse = 1.5;
+                        audio.playUI();
+                    }
+                }
+                // move away from player
+                const angle = Math.atan2(e.y - ship.y, e.x - ship.x);
+                e.vx += Math.cos(angle) * 60 * dt;
+                e.vy += Math.sin(angle) * 60 * dt;
+                e.vx *= 0.98; e.vy *= 0.98;
+            }
+
+            updateSwarm(e, dt) {
+                // flocking: simple separation and chase
+                const ship = this.ship;
+                const angle = Math.atan2(ship.y - e.y, ship.x - e.x);
+                e.vx += Math.cos(angle) * 120 * dt;
+                e.vy += Math.sin(angle) * 120 * dt;
+                // separation from other swarm members
+                enemies.forEach(other => {
+                    if (other === e || !other.active || other.aiType !== 'swarm') return;
+                    const d = dist(e.x, e.y, other.x, other.y);
+                    if (d < 30) {
+                        const pushX = (e.x - other.x) / d * 80 * dt;
+                        const pushY = (e.y - other.y) / d * 80 * dt;
+                        e.vx += pushX; e.vy += pushY;
+                    }
+                });
+                e.vx *= 0.98; e.vy *= 0.98;
+                // telegraph: glow before ramming
+                e.shootTimer -= dt;
+                if (dist(e.x, e.y, ship.x, ship.y) < 150 && e.shootTimer <= 0) {
+                    e.telegraph = 0.5;
+                    e.shootTimer = randRange(1, 2);
+                }
+                if (e.telegraph > 0) {
+                    e.telegraph -= dt;
+                    if (e.telegraph <= 0) {
+                        // ram: apply sudden dash
+                        const ramSpeed = 400;
+                        const a = Math.atan2(ship.y - e.y, ship.x - e.x);
+                        e.vx = Math.cos(a) * ramSpeed;
+                        e.vy = Math.sin(a) * ramSpeed;
+                        audio.playHit();
+                    }
+                }
+            }
+
+            spawnEnemyProjectile(e, angle, weapon) {
+                const proj = projectiles.spawn();
+                proj.x = e.x + Math.cos(angle) * (e.radius + 5);
+                proj.y = e.y + Math.sin(angle) * (e.radius + 5);
+                const speed = weapon === 'primary' ? 500 : 350;
+                proj.vx = Math.cos(angle) * speed;
+                proj.vy = Math.sin(angle) * speed;
+                proj.damage = e.damage;
+                proj.from = 'enemy';
+                proj.weapon = weapon;
+                proj.radius = 4;
+                proj.life = 3;
+                proj.trail = [];
+            }
+
+            updateMines(dt) {
+                mines.forEach(m => {
+                    if (!m.active) return;
+                    this.applyGravity(m, dt);
+                    m.x += m.vx * dt;
+                    m.y += m.vy * dt;
+                    if (!m.armed) {
+                        m.fuse -= dt;
+                        if (m.fuse <= 0) m.armed = true;
+                    }
+                    // blink telegraph
+                    if (!m.armed && m.fuse < 0.5) {
+                        // visual only, handled in render
+                    }
+                    // explode on proximity to player
+                    if (m.armed && dist(m.x, m.y, this.ship.x, this.ship.y) < 40) {
+                        this.explodeMine(m);
+                    }
+                });
+            }
+
+            explodeMine(m) {
+                // area damage
+                const dmg = 25;
+                if (dist(m.x, m.y, this.ship.x, this.ship.y) < 80) {
+                    this.damagePlayer(dmg);
+                }
+                // damage enemies too
+                enemies.forEach(e => {
+                    if (e.active && e.type !== 'boss' && dist(m.x, m.y, e.x, e.y) < 60) {
+                        this.damageEnemy(e, dmg);
+                    }
+                });
+                // particles
+                for (let i = 0; i < 15; i++) {
+                    const p = particles.spawn();
+                    p.x = m.x; p.y = m.y;
+                    const a = randAngle();
+                    p.vx = Math.cos(a) * randRange(50, 200);
+                    p.vy = Math.sin(a) * randRange(50, 200);
+                    p.life = 0; p.maxLife = 0.5; p.size = 3; p.color = '#f80'; p.drag = 0.95;
+                }
+                audio.playExplosion();
+                mines.despawn(m);
+            }
+
+            updateBoss(dt) {
+                bosses.forEach(boss => {
+                    if (!boss.active) return;
+                    this.applyGravity(boss, dt);
+                    boss.x += boss.vx * dt;
+                    boss.y += boss.vy * dt;
+                    boss.attackTimer -= dt;
+                    boss.telegraph = Math.max(0, boss.telegraph - dt);
+                    const ship = this.ship;
+                    const d = dist(boss.x, boss.y, ship.x, ship.y);
+                    switch (boss.phase) {
+                        case 1:
+                            // move toward player, fire spread
+                            if (d > 300) {
+                                const a = Math.atan2(ship.y - boss.y, ship.x - boss.x);
+                                boss.vx += Math.cos(a) * 40 * dt;
+                                boss.vy += Math.sin(a) * 40 * dt;
+                            }
+                            boss.vx *= 0.98; boss.vy *= 0.98;
+                            if (boss.attackTimer <= 0) {
+                                boss.telegraph = 0.8;
+                                boss.attackTimer = 2.5;
+                            }
+                            if (boss.telegraph > 0 && boss.telegraph < 0.3) {
+                                for (let i = -2; i <= 2; i++) {
+                                    const a = Math.atan2(ship.y - boss.y, ship.x - boss.x) + i * 0.2;
+                                    this.spawnEnemyProjectile(boss, a, 'primary');
+                                }
+                                audio.playShoot();
+                                boss.telegraph = 0;
+                            }
+                            if (boss.health < boss.maxHealth * 0.7) boss.phase = 2;
+                            break;
+                        case 2:
+                            // mines + radial bursts
+                            if (boss.attackTimer <= 0) {
+                                boss.telegraph = 1.0;
+                                boss.attackTimer = 3;
+                            }
+                            if (boss.telegraph > 0 && boss.telegraph < 0.5) {
+                                // spawn mines around
+                                for (let i = 0; i < 5; i++) {
+                                    const a = randAngle();
+                                    const mine = mines.spawn();
+                                    mine.x = boss.x + Math.cos(a) * 100;
+                                    mine.y = boss.y + Math.sin(a) * 100;
+                                    mine.vx = Math.cos(a) * 30;
+                                    mine.vy = Math.sin(a) * 30;
+                                    mine.owner = boss;
+                                    mine.armed = false;
+                                    mine.fuse = 1.2;
+                                }
+                                boss.telegraph = 0;
+                            }
+                            if (boss.health < boss.maxHealth * 0.4) boss.phase = 3;
+                            break;
+                        case 3:
+                            // rapid spiral
+                            if (boss.attackTimer <= 0) {
+                                boss.telegraph = 0.6;
+                                boss.attackTimer = 1.8;
+                            }
+                            if (boss.telegraph > 0 && boss.telegraph < 0.2) {
+                                for (let i = 0; i < 8; i++) {
+                                    const a = (i / 8) * Math.PI * 2 + this.time * 2;
+                                    this.spawnEnemyProjectile(boss, a, 'secondary');
+                                }
+                                audio.playSecondary();
+                                boss.telegraph = 0;
+                            }
+                            break;
+                    }
+                    // boss death
+                    if (boss.health <= 0) {
+                        this.score += 5000;
+                        this.showAlert('BOSS DEFEATED', 2);
+                        audio.playExplosion();
+                        // spawn many pickups
+                        for (let i = 0; i < 20; i++) {
+                            const p = pickups.spawn();
+                            p.x = boss.x + randRange(-100, 100);
+                            p.y = boss.y + randRange(-100, 100);
+                            p.vx = randRange(-50, 50);
+                            p.vy = randRange(-50, 50);
+                            p.resource = 20;
+                            p.magnet = true;
+                            p.life = 10;
+                        }
+                        bosses.length = 0;
+                        this.enemiesActive = enemies.active.length;
+                        // start next wave transition soon
+                        this.waveTransitionTimer = Math.min(this.waveTransitionTimer, 2);
+                    }
+                });
+                // remove boss from enemies.active if gone
+                enemies.forEach(e => {
+                    if (e.type === 'boss' && !bosses.includes(e)) {
+                        enemies.despawn(e);
+                    }
+                });
+            }
+
+            updateParticles(dt) {
+                particles.forEach(p => {
+                    if (!p.active) return;
+                    p.vx *= p.drag;
+                    p.vy *= p.drag;
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.life += dt;
+                    if (p.life >= p.maxLife) particles.despawn(p);
+                });
+            }
+
+            updateCamera(dt) {
+                const ship = this.ship;
+                this.camera.x = lerp(this.camera.x, ship.x, 0.05);
+                this.camera.y = lerp(this.camera.y, ship.y, 0.05);
+                // screen shake decay
+                this.camera.shake *= 0.9;
+                if (this.camera.shake < 0.01) this.camera.shake = 0;
+                this.camera.shakeX = randRange(-this.camera.shake, this.camera.shake);
+                this.camera.shakeY = randRange(-this.camera.shake, this.camera.shake);
+            }
+
+            updateWaves(dt) {
+                if (this.waveTransitionTimer > 0) {
+                    this.waveTransitionTimer -= dt;
+                    return;
+                }
+                // check if all enemies dead and no more spawns
+                const enemiesRemaining = enemies.active.filter(e => e.team === 'enemy' && e.active).length;
+                const minesRemaining = mines.active.filter(m => m.active).length;
+                if (enemiesRemaining === 0 && minesRemaining === 0 && this.wave < WAVE_COUNT_FINAL) {
+                    // advance wave
+                    if (this.wave > 0) {
+                        this.openUpgradeShop();
+                    } else {
+                        this.wave++;
+                        this.startWave(this.wave);
+                    }
+                } else if (this.wave >= WAVE_COUNT_FINAL && enemiesRemaining === 0 && !this.victory) {
+                    this.victory = true;
+                    this.state = 'VICTORY';
+                    this.showVictory();
+                }
+                // Check player death
+                if (this.hull <= 0 && !this.gameOver) {
+                    this.gameOver = true;
+                    this.state = 'GAME_OVER';
+                    this.showGameOver();
+                }
+            }
+
+            openUpgradeShop() {
+                this.state = 'UPGRADE_SHOP';
+                document.getElementById('upgradeScreen').classList.remove('hidden');
+                this.generateUpgradeChoices();
+                audio.playUI();
+            }
+
+            generateUpgradeChoices() {
+                const allUpgrades = [
+                    { id: 'heatSink', name: 'Heat Sink', desc: 'Secondary weapon heat reduced 30%', cost: 50 },
+                    { id: 'overcharge', name: 'Overcharge', desc: 'Weapon damage +20%', cost: 60 },
+                    { id: 'capacitor', name: 'Capacitor', desc: 'Max fuel +25%', cost: 40 },
+                    { id: 'magnet', name: 'Strong Magnet', desc: 'Pickup magnet range +40%', cost: 45 },
+                    { id: 'hullPlating', name: 'Hull Plating', desc: 'Max hull +25', cost: 55 },
+                    { id: 'thrusterEfficiency', name: 'Thruster Efficiency', desc: 'Fuel consumption -20%', cost: 40 },
+                    { id: 'miningEfficiency', name: 'Mining Efficiency', desc: 'Larger mining radius & +20% resources', cost: 50 }
+                ];
+                // Interaction: Heat Sink + Overcharge = extra secondary damage reduction
+                this.upgradeChoices = [];
+                const available = allUpgrades.filter(u => (this.upgrades[u.id] || 0) < 3);
+                for (let i = 0; i < 3; i++) {
+                    if (available.length === 0) break;
+                    const idx = randInt(0, available.length - 1);
+                    const choice = available.splice(idx, 1)[0];
+                    let desc = choice.desc;
+                    if (choice.id === 'heatSink' && this.upgrades.overcharge > 0) desc += ' + syncs with Overcharge (-10% extra heat)';
+                    if (choice.id === 'overcharge' && this.upgrades.heatSink > 0) desc += ' + syncs with Heat Sink (secondary heat -10%)';
+                    if (choice.id === 'magnet' && this.upgrades.miningEfficiency > 0) desc += ' + syncs with Mining (bonus resources)';
+                    if (choice.id === 'miningEfficiency' && this.upgrades.magnet > 0) desc += ' + syncs with Magnet (wider pull)';
+                    this.upgradeChoices.push({ ...choice, desc });
+                }
+                const container = document.getElementById('upgradeChoices');
+                container.innerHTML = '';
+                for (const choice of this.upgradeChoices) {
+                    const btn = document.createElement('button');
+                    btn.innerHTML = `<b>${choice.name}</b><br><span style="font-size:12px;">${choice.desc}</span><br><span style="color:#fa0;">Cost: ${choice.cost} resources</span>`;
+                    btn.addEventListener('click', () => {
+                        if (this.resources >= choice.cost) {
+                            this.resources -= choice.cost;
+                            this.upgrades[choice.id] = (this.upgrades[choice.id] || 0) + 1;
+                            // apply upgrade effects
+                            this.applyUpgrade(choice.id);
+                            this.upgradeChoices = [];
+                            document.getElementById('upgradeScreen').classList.add('hidden');
+                            this.wave++;
+                            this.state = 'PLAYING';
+                            this.startWave(this.wave);
+                            audio.playPickup();
+                        } else {
+                            audio.playAlarm();
+                        }
+                    });
+                    btn.disabled = this.resources < choice.cost;
+                    container.appendChild(btn);
+                }
+            }
+
+            applyUpgrade(id) {
+                switch (id) {
+                    case 'hullPlating': this.hull = Math.min(this.hull + 25, SHIP_HULL_MAX + 75); break;
+                    case 'capacitor': this.fuel = Math.min(this.fuel + 25, SHIP_FUEL_MAX + 50); break;
+                    // others are applied via upgrade multipliers in code
+                }
+                // interaction effects accounted in descriptions and multipliers
+            }
+
+            updateCollisions() {
+                // Build spatial hash
+                this.spatialHash.clear();
+                // Insert all active entities (excluding particles for performance? include projectiles, asteroids, enemies, pickups, ship, mines)
+                projectiles.forEach(p => { if (p.active) this.spatialHash.insert(p); });
+                asteroids.forEach(a => { if (a.active) this.spatialHash.insert(a); });
+                enemies.forEach(e => { if (e.active) this.spatialHash.insert(e); });
+                pickups.forEach(p => { if (p.active) this.spatialHash.insert(p); });
+                mines.forEach(m => { if (m.active) this.spatialHash.insert(m); });
+                this.spatialHash.insert(this.ship);
+
+                // Projectile vs asteroids, enemies, ship
+                projectiles.forEach(proj => {
+                    if (!proj.active) return;
+                    if (proj.from === 'player') {
+                        // vs asteroids
+                        asteroids.forEach(ast => {
+                            if (!ast.active || !proj.active) return;
+                            if (dist(proj.x, proj.y, ast.x, ast.y) < proj.radius + ast.radius) {
+                                this.damageAsteroid(ast, proj.damage);
+                                projectiles.despawn(proj);
+                            }
+                        });
+                        // vs enemies
+                        enemies.forEach(e => {
+                            if (!e.active || !proj.active) return;
+                            if (dist(proj.x, proj.y, e.x, e.y) < proj.radius + e.radius) {
+                                this.damageEnemy(e, proj.damage);
+                                projectiles.despawn(proj);
+                            }
+                        });
+                    } else {
+                        // enemy projectile vs player
+                        if (proj.active && dist(proj.x, proj.y, this.ship.x, this.ship.y) < proj.radius + this.ship.radius) {
+                            this.damagePlayer(proj.damage);
+                            projectiles.despawn(proj);
+                        }
+                    }
+                });
+
+                // Asteroid vs ship
+                asteroids.forEach(ast => {
+                    if (!ast.active) return;
+                    if (dist(ast.x, ast.y, this.ship.x, this.ship.y) < ast.radius + this.ship.radius) {
+                        this.damagePlayer(20);
+                        this.fragmentAsteroid(ast);
+                    }
+                });
+
+                // Pickups vs ship
+                pickups.forEach(p => {
+                    if (!p.active) return;
+                    const d = dist(p.x, p.y, this.ship.x, this.ship.y);
+                    const collectRadius = PICKUP_COLLECT_RADIUS + (p.magnet ? 10 : 0);
+                    if (d < collectRadius) {
+                        this.resources += p.resource;
+                        this.spawnScorePopup(p.resource, p.x, p.y, '#fa0');
+                        audio.playPickup();
+                        pickups.despawn(p);
+                    } else if (d < PICKUP_MAGNET_RADIUS * (1 + 0.3 * this.upgrades.magnet)) {
+                        p.magnet = true;
+                    }
+                });
+
+                // Mine vs ship already handled in updateMines
+            }
+
+            damageAsteroid(ast, damage) {
+                ast.health -= damage;
+                if (ast.health <= 0) {
+                    this.fragmentAsteroid(ast);
+                } else {
+                    // hit particle
+                    for (let i = 0; i < 3; i++) {
+                        const p = particles.spawn();
+                        p.x = ast.x; p.y = ast.y;
+                        p.vx = randRange(-100, 100); p.vy = randRange(-100, 100);
+                        p.life = 0; p.maxLife = 0.3; p.size = 2; p.color = '#887'; p.drag = 0.9;
+                    }
+                }
+            }
+
+            fragmentAsteroid(ast) {
+                // spawn smaller fragments if large enough
+                if (ast.radius > 8 && !ast.fragmented) {
+                    ast.fragmented = true;
+                    const numFragments = randInt(2, 3);
+                    for (let i = 0; i < numFragments; i++) {
+                        const frag = asteroids.spawn();
+                        frag.x = ast.x + randRange(-10, 10);
+                        frag.y = ast.y + randRange(-10, 10);
+                        frag.vx = ast.vx + randRange(-50, 50);
+                        frag.vy = ast.vy + randRange(-50, 50);
+                        frag.radius = ast.radius * 0.5;
+                        frag.health = frag.radius * 1.5;
+                        frag.resource = Math.floor(ast.resource / 2);
+                        frag.rotation = randAngle();
+                        frag.rotSpeed = randRange(-1, 1);
+                        frag.fragmented = false;
+                        frag.orbitWell = ast.orbitWell;
+                    }
+                }
+                // spawn pickup
+                if (ast.resource > 0) {
+                    const p = pickups.spawn();
+                    p.x = ast.x; p.y = ast.y;
+                    p.vx = randRange(-30, 30); p.vy = randRange(-30, 30);
+                    p.resource = ast.resource;
+                    p.magnet = true;
+                    p.life = 15;
+                }
+                // particles
+                for (let i = 0; i < 8; i++) {
+                    const p = particles.spawn();
+                    p.x = ast.x; p.y = ast.y;
+                    const a = randAngle();
+                    p.vx = Math.cos(a) * randRange(50, 150);
+                    p.vy = Math.sin(a) * randRange(50, 150);
+                    p.life = 0; p.maxLife = 0.6; p.size = randRange(2, 4); p.color = '#887'; p.drag = 0.95;
+                }
+                this.score += 10;
+                this.spawnScorePopup(10, ast.x, ast.y, '#fff');
+                audio.playExplosion();
+                asteroids.despawn(ast);
+            }
+
+            damageEnemy(e, damage) {
+                e.health -= damage;
+                if (e.health <= 0) {
+                    this.score += 100;
+                    this.spawnScorePopup(100, e.x, e.y, '#f44');
+                    // spawn pickup
+                    const p = pickups.spawn();
+                    p.x = e.x; p.y = e.y;
+                    p.vx = randRange(-30, 30); p.vy = randRange(-30, 30);
+                    p.resource = 15;
+                    p.magnet = true;
+                    p.life = 10;
+                    // particles
+                    for (let i = 0; i < 12; i++) {
+                        const p = particles.spawn();
+                        p.x = e.x; p.y = e.y;
+                        const a = randAngle();
+                        p.vx = Math.cos(a) * randRange(50, 200);
+                        p.vy = Math.sin(a) * randRange(50, 200);
+                        p.life = 0; p.maxLife = 0.5; p.size = 3; p.color = '#f44'; p.drag = 0.95;
+                    }
+                    if (e.type === 'boss') {
+                        // handled in boss update
+                    } else {
+                        enemies.despawn(e);
+                    }
+                    audio.playExplosion();
+                    this.hitStopTimer = 0.05;
+                    this.camera.shake = Math.min(this.camera.shake + 5, 15);
+                } else {
+                    // hit particles
+                    for (let i = 0; i < 3; i++) {
+                        const p = particles.spawn();
+                        p.x = e.x; p.y = e.y;
+                        p.vx = randRange(-50, 50); p.vy = randRange(-50, 50);
+                        p.life = 0; p.maxLife = 0.2; p.size = 2; p.color = '#f88'; p.drag = 0.9;
+                    }
+                    this.stats.shotsHit++;
+                }
+            }
+
+            damagePlayer(damage) {
+                if (this.state !== 'PLAYING') return;
+                this.hull -= damage;
+                this.camera.shake = Math.min(this.camera.shake + 8, 20);
+                this.hitStopTimer = 0.03;
+                audio.playHit();
+                // red flash particle
+                for (let i = 0; i < 8; i++) {
+                    const p = particles.spawn();
+                    p.x = this.ship.x; p.y = this.ship.y;
+                    p.vx = randRange(-150, 150); p.vy = randRange(-150, 150);
+                    p.life = 0; p.maxLife = 0.3; p.size = 3; p.color = '#f00'; p.drag = 0.95;
+                }
+                if (this.hull <= 0) {
+                    this.hull = 0;
+                }
+            }
+
+            spawnScorePopup(amount, x, y, color) {
+                // use particle-like popup
+                const p = particles.spawn();
+                p.x = x; p.y = y;
+                p.vx = 0; p.vy = -60;
+                p.life = 0; p.maxLife = 1.0;
+                p.size = 14;
+                p.color = color;
+                p.drag = 1;
+                p.text = '+' + amount;
+            }
+
+            updateAudioIntensity(dt) {
+                // intensity based on enemy count and wave
+                const intensity = clamp(this.enemiesActive / 10 + this.wave / WAVE_COUNT_FINAL * 0.5, 0, 1);
+                audio.setIntensity(intensity);
+            }
+
+            // ---------- Rendering ----------
+            startRenderLoop() {
+                let lastTime = performance.now();
+                const loop = (now) => {
+                    const frameDt = Math.min(MAX_FRAME_DT, (now - lastTime) / 1000);
+                    lastTime = now;
+                    if (this.state === 'PLAYING') {
+                        // accumulator for fixed step
+                        this.accumulator = (this.accumulator || 0) + frameDt;
+                        while (this.accumulator >= FIXED_DT) {
+                            this.fixedUpdate(FIXED_DT);
+                            this.accumulator -= FIXED_DT;
+                        }
+                    } else {
+                        this.accumulator = 0;
+                    }
+                    this.render();
+                    requestAnimationFrame(loop);
+                };
+                requestAnimationFrame(loop);
+            }
+
+            render() {
+                const ctx = this.ctx;
+                const w = this.canvas.width / (window.devicePixelRatio || 1);
+                const h = this.canvas.height / (window.devicePixelRatio || 1);
+                ctx.clearRect(0, 0, w, h);
+                // Background
+                ctx.fillStyle = '#050510';
+                ctx.fillRect(0, 0, w, h);
+                // Apply camera
+                ctx.save();
+                const camX = this.camera.x + this.camera.shakeX;
+                const camY = this.camera.y + this.camera.shakeY;
+                ctx.translate(w/2, h/2);
+                ctx.scale(0.8, 0.8);
+                ctx.translate(-camX, -camY);
+
+                // Draw gravity wells
+                this.drawWells(ctx);
+
+                // Draw trajectory predictor
+                this.drawTrajectory(ctx);
+
+                // Draw asteroids
+                asteroids.forEach(a => { if (a.active) this.drawAsteroid(ctx, a); });
+
+                // Draw pickups
+                pickups.forEach(p => { if (p.active) this.drawPickup(ctx, p); });
+
+                // Draw mines
+                mines.forEach(m => { if (m.active) this.drawMine(ctx, m); });
+
+                // Draw enemies
+                enemies.forEach(e => { if (e.active) this.drawEnemy(ctx, e); });
+
+                // Draw projectiles
+                projectiles.forEach(proj => { if (proj.active) this.drawProjectile(ctx, proj); });
+
+                // Draw particles
+                particles.forEach(p => { if (p.active) this.drawParticle(ctx, p); });
+
+                // Draw ship
+                this.drawShip(ctx);
+
+                ctx.restore();
+
+                // HUD
+                this.drawHUD();
+
+                // FPS counter
+                if (this.showStats) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '12px monospace';
+                    ctx.fillText(`FPS: ${Math.round(this.fps)} | Entities: ${this.entitiesActiveCount()} | Wave: ${this.wave}`, 10, 20);
+                }
+            }
+
+            entitiesActiveCount() {
+                return asteroids.active.length + enemies.active.length + projectiles.active.length + particles.active.length + pickups.active.length + mines.active.length + this.wells.length;
+            }
+
+            drawWells(ctx) {
+                for (const well of this.wells) {
+                    ctx.beginPath();
+                    ctx.arc(well.x, well.y, well.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(48,100,255,0.3)';
+                    ctx.fill();
+                    ctx.strokeStyle = '#48f';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // label
+                    ctx.fillStyle = '#aac';
+                    ctx.font = '12px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('WELL', well.x, well.y - well.radius - 10);
+                }
+            }
+
+            drawTrajectory(ctx) {
+                // Predict ship path under current velocity and gravity for next 2 seconds
+                if (this.state !== 'PLAYING') return;
+                const ship = this.ship;
+                let px = ship.x, py = ship.y, pvx = ship.vx, pvy = ship.vy;
+                const steps = 60;
+                const dt = FIXED_DT;
+                ctx.strokeStyle = 'rgba(100,200,255,0.5)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.moveTo(px, py);
+                for (let i = 0; i < steps; i++) {
+                    // apply gravity
+                    for (const well of this.wells) {
+                        const dx = well.x - px;
+                        const dy = well.y - py;
+                        const r2 = dx*dx + dy*dy;
+                        if (r2 < 1) continue;
+                        const r = Math.sqrt(r2);
+                        const a = GRAVITATIONAL_CONSTANT * well.mass / r2;
+                        pvx += dx / r * a * dt;
+                        pvy += dy / r * a * dt;
+                    }
+                    px += pvx * dt;
+                    py += pvy * dt;
+                    if (Math.abs(px) > WORLD_RADIUS * 1.5 || Math.abs(py) > WORLD_RADIUS * 1.5) break;
+                    ctx.lineTo(px, py);
+                }
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            drawAsteroid(ctx, ast) {
+                ctx.save();
+                ctx.translate(ast.x, ast.y);
+                ctx.rotate(ast.rotation);
+                ctx.beginPath();
+                const sides = 6 + Math.floor(ast.radius % 3);
+                for (let i = 0; i <= sides; i++) {
+                    const angle = (i / sides) * Math.PI * 2;
+                    const rad = ast.radius * (0.8 + 0.2 * Math.sin(angle * 2 + ast.rotation));
+                    const x = Math.cos(angle) * rad;
+                    const y = Math.sin(angle) * rad;
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.closePath();
+                ctx.fillStyle = '#665';
+                ctx.fill();
+                ctx.strokeStyle = '#998';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            drawPickup(ctx, p) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                ctx.fillStyle = p.magnet ? '#fa0' : '#da0';
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                // pulsing
+                if (p.magnet) {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.radius + 5, 0, Math.PI * 2);
+                    ctx.strokeStyle = 'rgba(255,200,0,0.5)';
+                    ctx.stroke();
+                }
+            }
+
+            drawMine(ctx, m) {
+                if (!m.armed) {
+                    // blinking
+                    if (Math.floor(this.time * 10) % 2 === 0) {
+                        ctx.beginPath();
+                        ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+                        ctx.fillStyle = '#f80';
+                        ctx.fill();
+                    }
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f44';
+                    ctx.fill();
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                }
+            }
+
+            drawEnemy(ctx, e) {
+                ctx.save();
+                ctx.translate(e.x, e.y);
+                // telegraph shots
+                if (e.telegraph > 0) {
+                    ctx.beginPath();
+                    ctx.arc(0, 0, e.radius + 10, 0, Math.PI * 2);
+                    ctx.strokeStyle = e.aiType === 'hunter' ? '#f44' : (e.aiType === 'minelayer' ? '#f80' : '#f88');
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+                ctx.rotate(Math.atan2(this.ship.y - e.y, this.ship.x - e.x));
+                if (e.aiType === 'hunter') {
+                    // triangle
+                    ctx.beginPath();
+                    ctx.moveTo(e.radius, 0);
+                    ctx.lineTo(-e.radius, e.radius * 0.6);
+                    ctx.lineTo(-e.radius, -e.radius * 0.6);
+                    ctx.closePath();
+                    ctx.fillStyle = '#f44';
+                    ctx.fill();
+                } else if (e.aiType === 'minelayer') {
+                    ctx.beginPath();
+                    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f80';
+                    ctx.fill();
+                    ctx.fillStyle = '#000';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = '#f88';
+                    ctx.fill();
+                    ctx.strokeStyle = '#f44';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                }
+                ctx.restore();
+                // health bar
+                const hpFrac = e.health / e.maxHealth;
+                ctx.fillStyle = '#f00';
+                ctx.fillRect(e.x - 15, e.y - e.radius - 8, 30, 4);
+                ctx.fillStyle = '#0f0';
+                ctx.fillRect(e.x - 15, e.y - e.radius - 8, 30 * hpFrac, 4);
+            }
+
+            drawProjectile(ctx, proj) {
+                // trail
+                for (let i = 0; i < proj.trail.length - 1; i++) {
+                    const t = proj.trail[i];
+                    const alpha = i / proj.trail.length;
+                    ctx.fillStyle = proj.weapon === 'primary' ? `rgba(100,255,255,${alpha})` : `rgba(255,100,255,${alpha})`;
+                    ctx.beginPath();
+                    ctx.arc(t.x, t.y, proj.radius * 0.6, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.beginPath();
+                ctx.arc(proj.x, proj.y, proj.radius, 0, Math.PI * 2);
+                ctx.fillStyle = proj.weapon === 'primary' ? '#4ff' : '#f4f';
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+
+            drawParticle(ctx, p) {
+                const alpha = 1 - p.life / p.maxLife;
+                if (p.text) {
+                    ctx.fillStyle = p.color;
+                    ctx.font = `${p.size}px monospace`;
+                    ctx.textAlign = 'center';
+                    ctx.fillText(p.text, p.x, p.y);
+                } else {
+                    ctx.globalAlpha = alpha;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.globalAlpha = 1;
+                }
+            }
+
+            drawShip(ctx) {
+                const ship = this.ship;
+                ctx.save();
+                ctx.translate(ship.x, ship.y);
+                ctx.rotate(ship.angle);
+                // thruster flame
+                if (ship.thrusting) {
+                    ctx.beginPath();
+                    ctx.moveTo(-ship.radius * 0.8, -ship.radius * 0.4);
+                    ctx.lineTo(-ship.radius * 1.8, 0);
+                    ctx.lineTo(-ship.radius * 0.8, ship.radius * 0.4);
+                    ctx.closePath();
+                    ctx.fillStyle = '#fa0';
+                    ctx.fill();
+                }
+                // body
+                ctx.beginPath();
+                ctx.moveTo(ship.radius, 0);
+                ctx.lineTo(-ship.radius * 0.7, ship.radius * 0.7);
+                ctx.lineTo(-ship.radius * 0.4, 0);
+                ctx.lineTo(-ship.radius * 0.7, -ship.radius * 0.7);
+                ctx.closePath();
+                ctx.fillStyle = COLORS.ship;
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.restore();
+                // shield effect if low hull
+                if (this.hull < 30) {
+                    ctx.beginPath();
+                    ctx.arc(ship.x, ship.y, ship.radius + 5, 0, Math.PI * 2);
+                    ctx.strokeStyle = 'rgba(255,0,0,0.5)';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+            }
+
+            drawHUD() {
+                const ctx = this.ctx;
+                const w = this.canvas.width / (window.devicePixelRatio || 1);
+                const h = this.canvas.height / (window.devicePixelRatio || 1);
+                ctx.fillStyle = '#fff';
+                ctx.font = '14px monospace';
+                ctx.textAlign = 'left';
+                ctx.fillText(`Score: ${this.score}`, 15, 25);
+                ctx.fillText(`Wave: ${this.wave}/${WAVE_COUNT_FINAL}`, 15, 45);
+                ctx.fillText(`Hull: ${Math.ceil(this.hull)}`, 15, 65);
+                ctx.fillText(`Resources: ${this.resources}`, 15, 85);
+                ctx.fillText(`Fuel: ${Math.ceil(this.fuel)}`, 15, 105);
+                // Heat bars
+                ctx.fillStyle = '#f00';
+                ctx.fillRect(15, 115, 100, 10);
+                ctx.fillStyle = '#0f0';
+                ctx.fillRect(15, 115, 100 * (1 - this.heat), 10);
+                ctx.fillStyle = '#fff';
+                ctx.fillText('Primary Heat', 15, 112);
+                ctx.fillStyle = '#f0f';
+                ctx.fillRect(15, 135, 100, 10);
+                ctx.fillStyle = '#0f0';
+                ctx.fillRect(15, 135, 100 * (1 - this.secondaryHeat), 10);
+                ctx.fillStyle = '#fff';
+                ctx.fillText('Secondary Heat', 15, 132);
+                // Crosshair (mouse aim)
+                if (this.state === 'PLAYING') {
+                    const aimAngle = InputManager.getAimAngle();
+                    const cx = w/2, cy = h/2;
+                    const radius = 30;
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(cx + Math.cos(aimAngle) * (radius - 10), cy + Math.sin(aimAngle) * (radius - 10));
+                    ctx.lineTo(cx + Math.cos(aimAngle) * (radius + 10), cy + Math.sin(aimAngle) * (radius + 10));
+                    ctx.stroke();
+                }
+                // Seed display
+                ctx.fillText(`Seed: ${this.seed}`, w - 150, 25);
+                if (this.state === 'PAUSED') {
+                    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+                    ctx.fillRect(0, h/2 - 50, w, 100);
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '30px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('PAUSED', w/2, h/2 + 10);
+                }
+            }
+
+            showGameOver() {
+                document.getElementById('gameOverScreen').classList.remove('hidden');
+                const statsEl = document.getElementById('goStats');
+                const acc = this.stats.shotsFired > 0 ? Math.round(this.stats.shotsHit / this.stats.shotsFired * 100) : 0;
+                statsEl.innerHTML = `Score: ${this.score}<br>Accuracy: ${acc}%<br>Time: ${Math.floor(this.time)}s<br>Resources: ${this.resources}<br>Best Orbit Bonus: ${this.stats.bestOrbitBonus}`;
+                document.getElementById('goHighScores').textContent = 'Top Scores: ' + SettingsManager.getHighScoresText();
+                SettingsManager.addScore({ score: this.score, seed: this.seed });
+                audio.playExplosion();
+                audio.stopMusic();
+            }
+
+            showVictory() {
+                document.getElementById('victoryScreen').classList.remove('hidden');
+                const statsEl = document.getElementById('vStats');
+                const acc = this.stats.shotsFired > 0 ? Math.round(this.stats.shotsHit / this.stats.shotsFired * 100) : 0;
+                statsEl.innerHTML = `Score: ${this.score}<br>Accuracy: ${acc}%<br>Time: ${Math.floor(this.time)}s<br>Resources: ${this.resources}<br>Best Orbit Bonus: ${this.stats.bestOrbitBonus}`;
+                document.getElementById('vHighScores').textContent = 'Top Scores: ' + SettingsManager.getHighScoresText();
+                SettingsManager.addScore({ score: this.score, seed: this.seed });
+                audio.playExplosion();
+                audio.stopMusic();
+            }
+
+            // ---------- Test Hook Interface ----------
+            getState() {
+                return {
+                    mode: this.state,
+                    seed: this.seed,
+                    time: this.time,
+                    score: this.score,
+                    wave: this.wave,
+                    hull: this.hull,
+                    resources: this.resources,
+                    heat: this.heat,
+                    fuel: this.fuel / SHIP_FUEL_MAX,
+                    fps: this.fps,
+                    ship: {
+                        x: this.ship.x,
+                        y: this.ship.y,
+                        z: 0,
+                        vx: this.ship.vx,
+                        vy: this.ship.vy,
+                        vz: 0,
+                        angle: this.ship.angle
+                    },
+                    counts: {
+                        asteroids: asteroids.active.length,
+                        enemies: enemies.active.length,
+                        projectiles: projectiles.active.length,
+                        particles: particles.active.length,
+                        pickups: pickups.active.length,
+                        wells: this.wells.length
+                    }
+                };
+            }
+
+            handleMouseDown(e) {
+                // Mouse click to fire? Already mapped to fire primary via InputManager.
+                // Could be used for aiming, but we use mouse for aim only.
+            }
+        }
+
+        // ---------- KEPLER Test Hook ----------
+        window.KEPLER = {
+            version: GAME_VERSION,
+            start(seed) {
+                game.start(seed);
+            },
+            advance(seconds) {
+                game.advance(seconds);
+            },
+            input(name, down) {
+                // Map external input to our InputManager keys
+                const keyMap = {
+                    'left': 'a', 'right': 'd', 'thrust': 'w', 'fire': ' ', 'altfire': 'shift', 'pause': 'p'
+                };
+                const key = keyMap[name];
+                if (key) {
+                    if (down) InputManager.keys[key] = true;
+                    else InputManager.keys[key] = false;
+                }
+            },
+            getState() {
+                return game.getState();
+            }
+        };
+
+        // ---------- Boot ----------
+        const game = new Game();
+        InputManager.enabled = true;
+        // Ensure click on start button initializes audio (user gesture)
+        document.addEventListener('click', () => audio.ensureInit(), { once: true });
+        // Handle mouse aim updates via InputManager already
+    })();
+    </script>
+</body>
+</html>

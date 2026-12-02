@@ -1,0 +1,1524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KEPLER DRIFT</title>
+<style>
+:root {
+  --hud-color: #0ff;
+  --hud-bg: rgba(0,0,0,0.5);
+  --accent: #f0f;
+  --warn: #f80;
+  --danger: #f00;
+  --bg: #000;
+  --text: #fff;
+  --red-text: #f44;
+  --green-text: #4f4;
+  --blue-text: #4ff;
+  --yellow-text: #ff0;
+  --purple-text: #f0f;
+  --orange-text: #f80;
+  --dim: rgba(255,255,255,0.7);
+  --bright: #fff;
+  --shadow: 0 0 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --shadow: 0 0 2px;
+  }
+}
+html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:monospace;user-select:none;-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;}
+canvas{display:block;width:100%;height:100%;image-rendering:pixelated;}
+#ui{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;display:flex;flex-direction:column;}
+#hud{position:absolute;top:10px;left:10px;pointer-events:none;background:var(--hud-bg);padding:8px;border-radius:4px;font-size:12px;line-height:1.2;text-shadow:var(--shadow) var(--hud-color);}
+#hud .meter{width:100px;height:8px;background:#333;border:1px solid var(--hud-color);margin:2px 0;}
+#hud .bar{height:100%;background:var(--accent);transition:width 0.1s;}
+#hud .bar.warn{background:var(--warn);}
+#hud .bar.danger{background:var(--danger);}
+#hud .label{display:flex;justify-content:space-between;}
+#hud .value{margin-left:auto;}
+#hud .message{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:auto;background:rgba(0,0,0,0.8);padding:20px;border-radius:8px;border:2px solid var(--accent);text-align:center;max-width:400px;}
+#hud .menu{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:auto;background:rgba(0,0,0,0.8);padding:20px;border-radius:8px;border:2px solid var(--accent);text-align:center;max-width:500px;}
+#hud .menu h2{margin:0 0 10px;color:var(--accent);}
+#hud .menu button{display:block;width:100%;padding:8px;margin:5px 0;background:var(--hud-bg);border:1px solid var(--accent);color:var(--text);cursor:pointer;}
+#hud .menu button:hover{background:var(--accent);color:#000;}
+#hud .menu input{width:100%;padding:8px;margin:5px 0;background:var(--hud-bg);border:1px solid var(--accent);color:var(--text);}
+#hud .menu label{display:block;margin:5px 0;text-align:left;}
+#hud .menu .desc{font-size:11px;color:var(--dim);}
+#hud .tutorial{position:absolute;bottom:20px;left:20px;background:rgba(0,0,0,0.7);padding:10px;border-radius:4px;max-width:300px;font-size:12px;text-shadow:var(--shadow) var(--text);}
+#hud .tutorial.hidden{display:none;}
+#hud .stats{position:absolute;top:10px;right:10px;background:var(--hud-bg);padding:8px;border-radius:4px;font-size:12px;line-height:1.2;text-shadow:var(--shadow) var(--hud-color);}
+#hud .stats .label{display:flex;justify-content:space-between;}
+#hud .stats .value{margin-left:auto;}
+#hud .fps{position:absolute;bottom:10px;right:10px;background:var(--hud-bg);padding:4px 8px;border-radius:4px;font-size:11px;text-shadow:var(--shadow) var(--hud-color);}
+#hud .fps.hidden{display:none;}
+#hud .alert{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;background:rgba(0,0,0,0.5);padding:10px;border-radius:4px;color:var(--warn);text-shadow:var(--shadow) var(--warn);font-size:16px;animation:alert 1s ease-out;}
+#hud .alert.hidden{display:none;}
+@keyframes alert{0%{transform:translate(-50%,-50%) scale(0.5);opacity:0;}100%{transform:translate(-50%,-50%) scale(1);opacity:1;}}
+#hud .colorblind-toggle{position:absolute;bottom:10px;left:10px;background:var(--hud-bg);padding:4px 8px;border-radius:4px;font-size:11px;text-shadow:var(--shadow) var(--hud-color);cursor:pointer;}
+#hud .volume-toggle{position:absolute;bottom:10px;right:10px;background:var(--hud-bg);padding:4px 8px;border-radius:4px;font-size:11px;text-shadow:var(--shadow) var(--hud-color);cursor:pointer;}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="ui">
+  <div id="hud">
+    <div class="meter-group">
+      <div class="label"><span>FUEL</span><span class="value">100%</span></div>
+      <div class="meter"><div class="bar" id="fuel"></div></div>
+    </div>
+    <div class="meter-group">
+      <div class="label"><span>HEAT</span><span class="value">0%</span></div>
+      <div class="meter"><div class="bar" id="heat"></div></div>
+    </div>
+    <div class="meter-group">
+      <div class="label"><span>SCORE</span><span class="value" id="score">0</span></div>
+    </div>
+    <div class="meter-group">
+      <div class="label"><span>WAVE</span><span class="value" id="wave">1</span></div>
+    </div>
+    <div class="meter-group">
+      <div class="label"><span>RESOURCES</span><span class="value" id="resources">0</span></div>
+    </div>
+    <div class="message hidden" id="message"></div>
+  </div>
+  <div class="tutorial hidden" id="tutorial">
+    <p>Use <strong>WASD</strong> or <strong>Arrow Keys</strong> to move. <strong>Space</strong> to fire primary weapon. <strong>P</strong> to pause. Fly around planets to slingshot!</p>
+    <p>Collect <strong>blue orbs</strong> for resources. Avoid or destroy asteroids and enemies. Upgrades available between waves.</p>
+  </div>
+  <div class="stats hidden" id="stats">
+    <div class="label"><span>SEED</span><span class="value" id="seed-stat">0</span></div>
+    <div class="label"><span>TIME</span><span class="value" id="time-stat">0s</span></div>
+    <div class="label"><span>ACCURACY</span><span class="value" id="accuracy-stat">0%</span></div>
+    <div class="label"><span>BEST ORBIT</span><span class="value" id="orbit-stat">0</span></div>
+    <div class="label"><span>HULL</span><span class="value" id="hull-stat">100%</span></div>
+  </div>
+  <div class="menu hidden" id="start-menu">
+    <h2>KEPLER DRIFT</h2>
+    <p>Orbital flight meets tactical combat. Survive waves, upgrade your ship, and slingshot to victory.</p>
+    <div>
+      <label>Seed (optional): <input type="number" id="seed-input" value="0"></label>
+    </div>
+    <button id="start-btn">START</button>
+    <button id="how-btn">HOW TO PLAY</button>
+    <button id="scores-btn">HIGH SCORES</button>
+    <div class="desc">Enter a seed to replay a run. Leave blank for random.</div>
+  </div>
+  <div class="menu hidden" id="how-menu">
+    <h2>HOW TO PLAY</h2>
+    <p>Fly your ship using thrusters. Planets pull you with gravity. Use this to slingshot and conserve fuel.</p>
+    <p>Primary weapon: rapid fire, no cooldown. Secondary: heat-based, overheats.</p>
+    <p>Collect blue orbs for resources to spend in the upgrade shop between waves.</p>
+    <p>Boss appears at wave 5. Survive three phases to win!</p>
+    <button id="back-btn">BACK</button>
+  </div>
+  <div class="menu hidden" id="scores-menu">
+    <h2>HIGH SCORES</h2>
+    <div id="scores-list"></div>
+    <button id="back-scores-btn">BACK</button>
+  </div>
+  <div class="menu hidden" id="upgrade-menu">
+    <h2>UPGRADE SHOP</h2>
+    <div id="upgrades-list"></div>
+    <button id="resume-btn">RESUME</button>
+  </div>
+  <div class="menu hidden" id="game-over-menu">
+    <h2>GAME OVER</h2>
+    <div id="game-over-stats"></div>
+    <button id="restart-btn">RESTART</button>
+    <button id="menu-btn">MAIN MENU</button>
+  </div>
+  <div class="menu hidden" id="victory-menu">
+    <h2>VICTORY</h2>
+    <div id="victory-stats"></div>
+    <button id="restart-victory-btn">RESTART</button>
+    <button id="menu-victory-btn">MAIN MENU</button>
+  </div>
+  <div class="alert hidden" id="alert"></div>
+  <div class="colorblind-toggle" id="colorblind-toggle">CB</div>
+  <div class="volume-toggle" id="volume-toggle">MUTE</div>
+  <div class="fps hidden" id="fps">60 FPS | 0 ENT</div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ========================================================================
+  // CONFIGURATION
+  // ========================================================================
+  const CFG = {
+    G: 1000,                     // Gravitational constant
+    MAX_SPEED: 500,              // Max ship speed
+    FRICTION: 0.995,             // Velocity damping
+    THRUST_POWER: 200,           // Base thrust power
+    ROTATION_SPEED: 3,           // Degrees per frame
+    FUEL_MAX: 1000,              // Fuel capacity
+    FUEL_REGEN: 0.5,             // Fuel regen per second
+    HEAT_MAX: 100,               // Heat capacity
+    HEAT_DECAY: 0.5,             // Heat decay per second
+    HEAT_COST: 10,               // Heat per shot
+    COOLDOWN_PRIMARY: 0.1,       // Seconds between primary shots
+    COOLDOWN_ALT: 0.5,           // Seconds between alt shots
+    ASTEROID_MIN_SCALE: 0.5,     // Min asteroid scale
+    ASTEROID_MAX_SCALE: 2.0,     // Max asteroid scale
+    ASTEROID_COUNT: 150,         // Initial asteroid count
+    ASTEROID_SPAWN_RATE: 0.2,    // Asteroids per second per wave
+    ENEMY_SPAWN_RATE: 0.15,      // Enemies per second per wave
+    RESOURCE_SPAWN_RATE: 0.1,    // Resources per second per wave
+    WAVE_DURATION: 30,           // Seconds per wave
+    UPGRADE_COST_MULT: 1.5,      // Cost multiplier per wave
+    BOSS_WAVE: 5,                // Wave to spawn boss
+    BOSS_HP: 1000,               // Boss hit points
+    BOSS_PHASES: 3,              // Boss phases
+    SCREEN_SHAKE_INTENSITY: 5,   // Screen shake magnitude
+    PARTICLE_POOL_SIZE: 500,     // Particle pool size
+    SPATIAL_GRID_SIZE: 64,       // Spatial grid cell size
+    DPR: window.devicePixelRatio || 1,
+  };
+
+  // ========================================================================
+  // UTILITIES
+  // ========================================================================
+  const Util = {
+    seededRandom(seed) {
+      let value = seed || Math.floor(Math.random() * 0xFFFFFFFF);
+      return () => {
+        value = (value * 1664525 + 1013904223) & 0xFFFFFFFF;
+        return value / 0x100000000;
+      };
+    },
+    clamp(v, min, max) { return Math.max(min, Math.min(max, v)); },
+    lerp(a, b, t) { return a + (b - a) * t; },
+    distanceSq(a, b) { const dx = a.x - b.x, dy = a.y - b.y; return dx*dx + dy*dy; },
+    distance(a, b) { return Math.sqrt(Util.distanceSq(a, b)); },
+    angleTo(a, b) { return Math.atan2(b.y - a.y, b.x - a.x); },
+    normalizeAngle(a) { while (a > Math.PI) a -= Math.PI*2; while (a < -Math.PI) a += Math.PI*2; return a; },
+    rotateVector(v, angle) {
+      const c = Math.cos(angle), s = Math.sin(angle);
+      return { x: v.x * c - v.y * s, y: v.x * s + v.y * c };
+    },
+    randomInCircle(r) {
+      const a = Math.random() * Math.PI * 2;
+      const d = Math.sqrt(Math.random()) * r;
+      return { x: Math.cos(a) * d, y: Math.sin(a) * d };
+    },
+    randomInRect(x1, y1, x2, y2) {
+      return { x: x1 + Math.random() * (x2 - x1), y: y1 + Math.random() * (y2 - y1) };
+    },
+    colorLerp(a, b, t) {
+      return `rgb(${Math.round(Util.lerp(a.r, b.r, t))},${Math.round(Util.lerp(a.g, b.g, t))},${Math.round(Util.lerp(a.b, b.b, t))})`;
+    },
+    hexToRgb(hex) {
+      const r = parseInt(hex.slice(1,3), 16);
+      const g = parseInt(hex.slice(3,5), 16);
+      const b = parseInt(hex.slice(5,7), 16);
+      return { r, g, b };
+    },
+  };
+
+  // ========================================================================
+  // AUDIO SYSTEM
+  // ========================================================================
+  class AudioSystem {
+    constructor() {
+      this.ctx = null;
+      this.masterGain = 1;
+      this.muted = false;
+      this.oscillators = [];
+      this.synths = [];
+      this.init();
+    }
+    init() {
+      try {
+        this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      } catch (e) {
+        console.warn('Web Audio API not supported');
+      }
+    }
+    toggleMute() {
+      this.muted = !this.muted;
+      if (this.ctx) {
+        this.masterGainNode.gain.value = this.muted ? 0 : 1;
+      }
+    }
+    createMaster() {
+      if (!this.ctx) return;
+      this.masterGainNode = this.ctx.createGain();
+      this.masterGainNode.gain.value = this.muted ? 0 : 1;
+      this.masterGainNode.connect(this.ctx.destination);
+    }
+    playTone(freq, duration, type = 'sine', gain = 0.1) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gainNode = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gainNode.gain.setValueAtTime(gain, now);
+      gainNode.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gainNode);
+      gainNode.connect(this.masterGainNode);
+      osc.start(now);
+      osc.stop(now + duration);
+      this.oscillators.push(osc);
+    }
+    playNoise(duration, gain = 0.1) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const noise = this.ctx.createBufferSource();
+      const buffer = this.ctx.createBuffer(1, this.ctx.sampleRate * duration, this.ctx.sampleRate);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < channel.length; i++) {
+        channel[i] = Math.random() * 2 - 1;
+      }
+      noise.buffer = buffer;
+      const gainNode = this.ctx.createGain();
+      gainNode.gain.setValueAtTime(gain, now);
+      gainNode.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      noise.connect(gainNode);
+      gainNode.connect(this.masterGainNode);
+      noise.start(now);
+      noise.stop(now + duration);
+    }
+    playSynth(type, params, duration) {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const synth = {
+        type,
+        params,
+        start: now,
+        end: now + duration,
+      };
+      this.synths.push(synth);
+      this.updateSynths();
+    }
+    updateSynths() {
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      this.synths = this.synths.filter(s => {
+        if (now >= s.end) return false;
+        if (s.type === 'lead') {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(s.params.freq, now);
+          gain.gain.setValueAtTime(s.params.gain, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, s.end);
+          osc.connect(gain);
+          gain.connect(this.masterGainNode);
+          osc.start(now);
+          osc.stop(s.end);
+        } else if (s.type === 'bass') {
+          const osc1 = this.ctx.createOscillator();
+          const osc2 = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc1.type = 'sine';
+          osc2.type = 'sine';
+          osc1.frequency.setValueAtTime(s.params.freq, now);
+          osc2.frequency.setValueAtTime(s.params.freq * 0.5, now);
+          gain.gain.setValueAtTime(s.params.gain, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, s.end);
+          osc1.connect(gain);
+          osc2.connect(gain);
+          gain.connect(this.masterGainNode);
+          osc1.start(now);
+          osc2.start(now);
+          osc1.stop(s.end);
+          osc2.stop(s.end);
+        }
+        return true;
+      });
+    }
+    setMasterVolume(v) {
+      this.masterGain = v;
+      if (this.masterGainNode) this.masterGainNode.gain.value = this.muted ? 0 : v;
+    }
+  }
+
+  // ========================================================================
+  // PARTICLE SYSTEM
+  // ========================================================================
+  class Particle {
+    constructor() {
+      this.x = 0;
+      this.y = 0;
+      this.vx = 0;
+      this.vy = 0;
+      this.life = 0;
+      this.maxLife = 0;
+      this.size = 0;
+      this.color = '#fff';
+      this.type = 'spark';
+    }
+    reset(x, y, vx, vy, life, size, color, type = 'spark') {
+      this.x = x;
+      this.y = y;
+      this.vx = vx;
+      this.vy = vy;
+      this.life = life;
+      this.maxLife = life;
+      this.size = size;
+      this.color = color;
+      this.type = type;
+    }
+    update(dt) {
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.life -= dt;
+      this.vx *= 0.95;
+      this.vy *= 0.95;
+    }
+  }
+
+  class ParticleSystem {
+    constructor() {
+      this.particles = Array.from({ length: CFG.PARTICLE_POOL_SIZE }, () => new Particle());
+      this.active = [];
+      this.spatial = new SpatialHash(CFG.SPATIAL_GRID_SIZE);
+    }
+    spawn(x, y, vx, vy, life, size, color, type = 'spark') {
+      const p = this.particles.find(p => p.life <= 0) || this.particles[0];
+      p.reset(x, y, vx, vy, life, size, color, type);
+      this.active.push(p);
+      this.spatial.insert(p);
+    }
+    update(dt) {
+      this.active = this.active.filter(p => {
+        p.update(dt);
+        return p.life > 0;
+      });
+      this.spatial.clear();
+      for (const p of this.active) this.spatial.insert(p);
+    }
+    draw(ctx) {
+      for (const p of this.active) {
+        const age = 1 - p.life / p.maxLife;
+        const alpha = age < 0.5 ? 1 : 1 - (age - 0.5) * 2;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        if (p.type === 'spark') {
+          ctx.arc(p.x, p.y, p.size * (1 - age), 0, Math.PI * 2);
+        } else if (p.type === 'debris') {
+          ctx.rect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+        }
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // ========================================================================
+  // SPATIAL HASH
+  // ========================================================================
+  class SpatialHash {
+    constructor(cellSize) {
+      this.cellSize = cellSize;
+      this.grid = new Map();
+    }
+    hash(x, y) {
+      const ix = Math.floor(x / this.cellSize);
+      const iy = Math.floor(y / this.cellSize);
+      return `${ix},${iy}`;
+    }
+    insert(obj) {
+      const key = this.hash(obj.x, obj.y);
+      if (!this.grid.has(key)) this.grid.set(key, []);
+      this.grid.get(key).push(obj);
+    }
+    query(x, y, radius) {
+      const results = [];
+      const minX = x - radius, maxX = x + radius;
+      const minY = y - radius, maxY = y + radius;
+      for (let ix = Math.floor(minX / this.cellSize); ix <= Math.floor(maxX / this.cellSize); ix++) {
+        for (let iy = Math.floor(minY / this.cellSize); iy <= Math.floor(maxY / this.cellSize); iy++) {
+          const key = `${ix},${iy}`;
+          if (this.grid.has(key)) {
+            for (const obj of this.grid.get(key)) {
+              if (Util.distanceSq({x,y}, obj) <= radius*radius) {
+                results.push(obj);
+              }
+            }
+          }
+        }
+      }
+      return results;
+    }
+    clear() {
+      this.grid.clear();
+    }
+  }
+
+  // ========================================================================
+  // GAME STATE
+  // ========================================================================
+  class GameState {
+    constructor(seed) {
+      this.seed = seed || Math.floor(Math.random() * 0xFFFFFFFF);
+      this.rng = Util.seededRandom(this.seed);
+      this.time = 0;
+      this.score = 0;
+      this.wave = 1;
+      this.hull = 100;
+      this.resources = 0;
+      this.fuel = CFG.FUEL_MAX;
+      this.heat = 0;
+      this.mode = 'START_SCREEN';
+      this.ship = {
+        x: 0, y: 0, vx: 0, vy: 0, angle: 0, thrusting: false,
+        cooldownPrimary: 0, cooldownAlt: 0,
+      };
+      this.inputs = { left: false, right: false, thrust: false, fire: false, altfire: false };
+      this.entities = [];
+      this.particles = new ParticleSystem();
+      this.audio = new AudioSystem();
+      this.audio.createMaster();
+      this.screenShake = 0;
+      this.trajectory = [];
+      this.tutorialShown = false;
+      this.colorblind = false;
+      this.muted = false;
+      this.fps = 60;
+      this.entityCounts = { asteroids: 0, enemies: 0, projectiles: 0, particles: 0, pickups: 0, wells: 0 };
+      this.stats = { accuracy: 0, bestOrbit: 0, time: 0 };
+      this.init();
+    }
+    init() {
+      this.spawnWells();
+      this.spawnAsteroids(CFG.ASTEROID_COUNT);
+    }
+    spawnWells() {
+      const count = 3 + Math.floor(this.wave / 2);
+      for (let i = 0; i < count; i++) {
+        const angle = this.rng() * Math.PI * 2;
+        const dist = 300 + this.rng() * 500;
+        const x = Math.cos(angle) * dist;
+        const y = Math.sin(angle) * dist;
+        const mass = 100 + this.rng() * 400;
+        const type = this.rng() < 0.3 ? 'star' : this.rng() < 0.5 ? 'blackhole' : 'planet';
+        this.entities.push(new Well(x, y, mass, type, this.rng));
+      }
+      this.entityCounts.wells = this.entities.filter(e => e instanceof Well).length;
+    }
+    spawnAsteroids(count) {
+      for (let i = 0; i < count; i++) {
+        const angle = this.rng() * Math.PI * 2;
+        const dist = 600 + this.rng() * 800;
+        const x = Math.cos(angle) * dist;
+        const y = Math.sin(angle) * dist;
+        const vx = (this.rng() - 0.5) * 20;
+        const vy = (this.rng() - 0.5) * 20;
+        const scale = Util.lerp(CFG.ASTEROID_MIN_SCALE, CFG.ASTEROID_MAX_SCALE, this.rng());
+        this.entities.push(new Asteroid(x, y, vx, vy, scale, this.rng));
+      }
+      this.entityCounts.asteroids = this.entities.filter(e => e instanceof Asteroid).length;
+    }
+    spawnEnemies() {
+      const count = Math.floor(1 + this.wave * 0.5);
+      for (let i = 0; i < count; i++) {
+        const angle = this.rng() * Math.PI * 2;
+        const dist = 400 + this.rng() * 600;
+        const x = Math.cos(angle) * dist;
+        const y = Math.sin(angle) * dist;
+        const type = this.rng() < 0.4 ? 'hunter' : this.rng() < 0.7 ? 'swarm' : 'mine';
+        this.entities.push(new Enemy(x, y, type, this.rng));
+      }
+      this.entityCounts.enemies = this.entities.filter(e => e instanceof Enemy).length;
+    }
+    spawnResources() {
+      const count = Math.floor(2 + this.wave * 0.3);
+      for (let i = 0; i < count; i++) {
+        const angle = this.rng() * Math.PI * 2;
+        const dist = 200 + this.rng() * 400;
+        const x = Math.cos(angle) * dist;
+        const y = Math.sin(angle) * dist;
+        this.entities.push(new Resource(x, y, this.rng));
+      }
+      this.entityCounts.pickups = this.entities.filter(e => e instanceof Resource).length;
+    }
+    spawnBoss() {
+      const angle = this.rng() * Math.PI * 2;
+      const dist = 800;
+      const x = Math.cos(angle) * dist;
+      const y = Math.sin(angle) * dist;
+      this.entities.push(new Boss(x, y, this.rng));
+    }
+    update(dt) {
+      if (this.mode !== 'PLAYING') return;
+      this.time += dt;
+      this.updateShip(dt);
+      this.updateEntities(dt);
+      this.updateParticles(dt);
+      this.updateTrajectory();
+      this.updateWave(dt);
+      this.updateFuelHeat(dt);
+      this.checkCollisions();
+      this.updateScreenShake();
+    }
+    updateShip(dt) {
+      const ship = this.ship;
+      if (this.inputs.left) ship.angle -= CFG.ROTATION_SPEED * dt;
+      if (this.inputs.right) ship.angle += CFG.ROTATION_SPEED * dt;
+      ship.angle = Util.normalizeAngle(ship.angle);
+      if (this.inputs.thrust) {
+        const thrustDir = Util.rotateVector({ x: 0, y: -1 }, ship.angle);
+        ship.vx += thrustDir.x * CFG.THRUST_POWER * dt;
+        ship.vy += thrustDir.y * CFG.THRUST_POWER * dt;
+        ship.thrusting = true;
+        this.particles.spawn(ship.x - thrustDir.x * 10, ship.y - thrustDir.y * 10, -thrustDir.x * 20, -thrustDir.y * 20, 0.3, 3, '#f80', 'spark');
+      } else {
+        ship.thrusting = false;
+      }
+      if (this.inputs.fire && ship.cooldownPrimary <= 0) {
+        this.firePrimary();
+        ship.cooldownPrimary = CFG.COOLDOWN_PRIMARY;
+      }
+      if (this.inputs.altfire && ship.cooldownAlt <= 0 && this.heat >= CFG.HEAT_COST) {
+        this.fireAlt();
+        ship.cooldownAlt = CFG.COOLDOWN_ALT;
+        this.heat -= CFG.HEAT_COST;
+      }
+      ship.cooldownPrimary = Math.max(0, ship.cooldownPrimary - dt);
+      ship.cooldownAlt = Math.max(0, ship.cooldownAlt - dt);
+      ship.vx *= CFG.FRICTION ** dt;
+      ship.vy *= CFG.FRICTION ** dt;
+      const speed = Math.sqrt(ship.vx*ship.vx + ship.vy*ship.vy);
+      if (speed > CFG.MAX_SPEED) {
+        const ratio = CFG.MAX_SPEED / speed;
+        ship.vx *= ratio;
+        ship.vy *= ratio;
+      }
+      ship.x += ship.vx * dt;
+      ship.y += ship.vy * dt;
+      this.applyGravity(ship, dt);
+    }
+    applyGravity(obj, dt) {
+      const wells = this.entities.filter(e => e instanceof Well);
+      for (const well of wells) {
+        const dx = well.x - obj.x;
+        const dy = well.y - obj.y;
+        const distSq = dx*dx + dy*dy;
+        if (distSq < 1) continue;
+        const dist = Math.sqrt(distSq);
+        const force = (CFG.G * well.mass) / distSq;
+        obj.vx += (dx / dist) * force * dt;
+        obj.vy += (dy / dist) * force * dt;
+      }
+    }
+    updateEntities(dt) {
+      for (let i = 0; i < this.entities.length; i++) {
+        const e = this.entities[i];
+        e.update(dt, this);
+        if (e.dead) {
+          this.entities.splice(i--, 1);
+          if (e instanceof Asteroid) this.spawnAsteroidFragments(e);
+          if (e instanceof Enemy) this.score += 50;
+          if (e instanceof Resource) this.resources++;
+          if (e instanceof Boss) this.victory();
+        }
+      }
+      this.entityCounts.asteroids = this.entities.filter(e => e instanceof Asteroid).length;
+      this.entityCounts.enemies = this.entities.filter(e => e instanceof Enemy).length;
+      this.entityCounts.projectiles = this.entities.filter(e => e instanceof Projectile).length;
+      this.entityCounts.particles = this.particles.active.length;
+      this.entityCounts.pickups = this.entities.filter(e => e instanceof Resource).length;
+      this.entityCounts.wells = this.entities.filter(e => e instanceof Well).length;
+    }
+    updateParticles(dt) {
+      this.particles.update(dt);
+    }
+    updateTrajectory() {
+      const ship = this.ship;
+      const steps = 100;
+      const dt = 0.1;
+      let x = ship.x, y = ship.y, vx = ship.vx, vy = ship.vy;
+      this.trajectory = [];
+      for (let i = 0; i < steps; i++) {
+        x += vx * dt;
+        y += vy * dt;
+        this.applyGravity({ x, y, vx, vy }, dt);
+        this.trajectory.push({ x, y });
+      }
+    }
+    updateWave(dt) {
+      if (this.time >= this.wave * CFG.WAVE_DURATION) {
+        this.wave++;
+        this.spawnEnemies();
+        this.spawnResources();
+        this.mode = 'UPGRADE_SHOP';
+      }
+      if (this.wave === CFG.BOSS_WAVE && this.entities.every(e => !(e instanceof Boss))) {
+        this.spawnBoss();
+      }
+    }
+    updateFuelHeat(dt) {
+      if (this.ship.thrusting) this.fuel -= 0.5 * dt;
+      this.fuel = Util.clamp(this.fuel + CFG.FUEL_REGEN * dt, 0, CFG.FUEL_MAX);
+      this.heat = Util.clamp(this.heat + CFG.HEAT_DECAY * dt, 0, CFG.HEAT_MAX);
+    }
+    updateScreenShake() {
+      this.screenShake = Math.max(0, this.screenShake - 0.1);
+    }
+    checkCollisions() {
+      const ship = this.ship;
+      for (const e of this.entities) {
+        if (e instanceof Asteroid || e instanceof Enemy || e instanceof Projectile || e instanceof Boss) {
+          if (Util.distanceSq(ship, e) < (e.radius + 10) ** 2) {
+            this.hull -= 10;
+            this.screenShake = 1;
+            this.particles.spawn(e.x, e.y, (ship.x - e.x) * 0.1, (ship.y - e.y) * 0.1, 0.5, 5, '#f00', 'debris');
+            if (this.hull <= 0) this.gameOver();
+          }
+        }
+        if (e instanceof Resource) {
+          if (Util.distanceSq(ship, e) < (e.radius + 15) ** 2) {
+            this.resources++;
+            e.dead = true;
+            this.particles.spawn(e.x, e.y, 0, 0, 0.5, 5, '#4ff');
+            this.audio.playTone(440, 0.1, 'sine', 0.2);
+          }
+        }
+      }
+    }
+    firePrimary() {
+      const ship = this.ship;
+      const dir = Util.rotateVector({ x: 0, y: -1 }, ship.angle);
+      const p = new Projectile(ship.x + dir.x * 20, ship.y + dir.y * 20, dir.x * 300, dir.y * 300, 3, '#0ff', 'primary');
+      this.entities.push(p);
+      this.audio.playTone(880, 0.1, 'square', 0.3);
+    }
+    fireAlt() {
+      const ship = this.ship;
+      const dir = Util.rotateVector({ x: 0, y: -1 }, ship.angle);
+      const p = new Projectile(ship.x + dir.x * 20, ship.y + dir.y * 20, dir.x * 200, dir.y * 200, 5, '#f0f', 'alt');
+      this.entities.push(p);
+      this.audio.playTone(660, 0.2, 'sawtooth', 0.4);
+    }
+    spawnAsteroidFragments(asteroid) {
+      const count = Math.floor(5 + asteroid.scale * 3);
+      for (let i = 0; i < count; i++) {
+        const angle = this.rng() * Math.PI * 2;
+        const speed = 50 + this.rng() * 100;
+        const vx = Math.cos(angle) * speed;
+        const vy = Math.sin(angle) * speed;
+        const fragment = new Asteroid(asteroid.x, asteroid.y, vx, vy, asteroid.scale * 0.5, this.rng);
+        this.entities.push(fragment);
+      }
+    }
+    gameOver() {
+      this.mode = 'GAME_OVER';
+      this.stats.time = Math.floor(this.time);
+      this.stats.accuracy = this.stats.shotsFired ? Math.floor(this.stats.hits / this.stats.shotsFired * 100) : 0;
+      this.stats.bestOrbit = Math.floor(this.bestOrbit);
+      this.saveScore();
+    }
+    victory() {
+      this.mode = 'VICTORY';
+      this.stats.time = Math.floor(this.time);
+      this.stats.accuracy = this.stats.shotsFired ? Math.floor(this.stats.hits / this.stats.shotsFired * 100) : 0;
+      this.stats.bestOrbit = Math.floor(this.bestOrbit);
+      this.saveScore();
+    }
+    saveScore() {
+      try {
+        const scores = JSON.parse(localStorage.getItem('kepler_scores')) || [];
+        scores.push({ score: this.score, time: this.stats.time, wave: this.wave, seed: this.seed });
+        scores.sort((a, b) => b.score - a.score);
+        localStorage.setItem('kepler_scores', JSON.stringify(scores.slice(0, 5)));
+      } catch (e) {}
+    }
+    getState() {
+      return {
+        mode: this.mode,
+        seed: this.seed,
+        time: Math.floor(this.time),
+        score: this.score,
+        wave: this.wave,
+        hull: Math.floor(this.hull),
+        resources: this.resources,
+        heat: this.heat / CFG.HEAT_MAX,
+        fuel: this.fuel / CFG.FUEL_MAX,
+        fps: this.fps,
+        ship: { x: this.ship.x, y: this.ship.y, z: 0, vx: this.ship.vx, vy: this.ship.vy, vz: 0, angle: this.ship.angle },
+        counts: this.entityCounts,
+      };
+    }
+  }
+
+  // ========================================================================
+  // ENTITY BASE
+  // ========================================================================
+  class Entity {
+    constructor(x, y, radius) {
+      this.x = x;
+      this.y = y;
+      this.vx = 0;
+      this.vy = 0;
+      this.radius = radius;
+      this.dead = false;
+    }
+    update(dt, game) {}
+    draw(ctx) {}
+  }
+
+  // ========================================================================
+  // WELL (Gravity Source)
+  // ========================================================================
+  class Well extends Entity {
+    constructor(x, y, mass, type, rng) {
+      const radius = type === 'star' ? 30 : type === 'blackhole' ? 25 : 40;
+      super(x, y, radius);
+      this.mass = mass;
+      this.type = type;
+      this.color = type === 'star' ? '#ff0' : type === 'blackhole' ? '#800' : '#08f';
+      this.glow = 0;
+    }
+    update(dt, game) {
+      this.glow = (this.glow + dt) % 1;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      if (this.type === 'star') {
+        ctx.fillStyle = `rgba(255,255,0,${0.5 + Math.sin(this.glow * Math.PI * 2) * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius * 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (this.type === 'blackhole') {
+        ctx.strokeStyle = '#f00';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius * 1.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // ========================================================================
+  // ASTEROID
+  // ========================================================================
+  class Asteroid extends Entity {
+    constructor(x, y, vx, vy, scale, rng) {
+      const radius = 10 + rng() * 20 * scale;
+      super(x, y, radius);
+      this.vx = vx;
+      this.vy = vy;
+      this.scale = scale;
+      this.color = `hsl(${rng() * 60 + 30}, 70%, 50%)`;
+      this.angularVel = (rng() - 0.5) * 2;
+      this.angle = rng() * Math.PI * 2;
+    }
+    update(dt, game) {
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.angle += this.angularVel * dt;
+      game.applyGravity(this, dt);
+      if (this.x < -1000 || this.x > 1000 || this.y < -1000 || this.y > 1000) this.dead = true;
+    }
+    draw(ctx) {
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.angle);
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        const dist = this.radius * (0.7 + 0.3 * Math.sin(angle * 2 + this.angle));
+        const x = Math.cos(angle) * dist;
+        const y = Math.sin(angle) * dist;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // ========================================================================
+  // RESOURCE (Collectible)
+  // ========================================================================
+  class Resource extends Entity {
+    constructor(x, y, rng) {
+      super(x, y, 8);
+      this.vx = (rng() - 0.5) * 30;
+      this.vy = (rng() - 0.5) * 30;
+      this.color = '#4ff';
+      this.age = 0;
+    }
+    update(dt, game) {
+      this.age += dt;
+      this.vx *= 0.98;
+      this.vy *= 0.98;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      game.applyGravity(this, dt);
+      if (this.age > 10) this.dead = true;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ========================================================================
+  // PROJECTILE
+  // ========================================================================
+  class Projectile extends Entity {
+    constructor(x, y, vx, vy, radius, color, type) {
+      super(x, y, radius);
+      this.vx = vx;
+      this.vy = vy;
+      this.color = color;
+      this.type = type;
+      this.life = 2;
+      this.owner = 'player';
+    }
+    update(dt, game) {
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      game.applyGravity(this, dt);
+      this.life -= dt;
+      if (this.life <= 0) this.dead = true;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ========================================================================
+  // ENEMY BASE
+  // ========================================================================
+  class Enemy extends Entity {
+    constructor(x, y, type, rng) {
+      let radius = 15;
+      if (type === 'hunter') radius = 12;
+      if (type === 'swarm') radius = 8;
+      if (type === 'mine') radius = 10;
+      super(x, y, radius);
+      this.type = type;
+      this.color = type === 'hunter' ? '#f80' : type === 'swarm' ? '#f0f' : '#8f0';
+      this.hp = 30;
+      this.cooldown = 0;
+      this.target = null;
+      this.rng = rng;
+    }
+    update(dt, game) {
+      this.cooldown = Math.max(0, this.cooldown - dt);
+      this.updateAI(dt, game);
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      game.applyGravity(this, dt);
+      if (this.x < -1200 || this.x > 1200 || this.y < -1200 || this.y > 1200) this.dead = true;
+    }
+    updateAI(dt, game) {
+      if (this.type === 'hunter') this.updateHunter(dt, game);
+      else if (this.type === 'swarm') this.updateSwarm(dt, game);
+      else if (this.type === 'mine') this.updateMine(dt, game);
+    }
+    updateHunter(dt, game) {
+      if (!this.target || this.rng() < 0.01) {
+        const ships = game.entities.filter(e => e instanceof Projectile && e.owner === 'player');
+        this.target = ships.length ? ships[0] : game.ship;
+      }
+      const dir = { x: this.target.x - this.x, y: this.target.y - this.y };
+      const dist = Math.sqrt(dir.x*dir.x + dir.y*dir.y);
+      if (dist > 0) {
+        dir.x /= dist;
+        dir.y /= dist;
+      }
+      this.vx = dir.x * 100;
+      this.vy = dir.y * 100;
+      if (this.cooldown <= 0 && dist < 300) {
+        this.fireAt(this.target, game);
+        this.cooldown = 1;
+      }
+    }
+    updateSwarm(dt, game) {
+      if (!this.target || this.rng() < 0.02) {
+        this.target = game.ship;
+      }
+      const dir = { x: this.target.x - this.x, y: this.target.y - this.y };
+      const dist = Math.sqrt(dir.x*dir.x + dir.y*dir.y);
+      if (dist > 0) {
+        dir.x /= dist;
+        dir.y /= dist;
+      }
+      this.vx = dir.x * 80;
+      this.vy = dir.y * 80;
+      if (this.cooldown <= 0 && dist < 200) {
+        this.fireAt(this.target, game);
+        this.cooldown = 0.5;
+      }
+    }
+    updateMine(dt, game) {
+      if (this.cooldown <= 0) {
+        const dir = { x: game.ship.x - this.x, y: game.ship.y - this.y };
+        const dist = Math.sqrt(dir.x*dir.x + dir.y*dir.y);
+        if (dist < 200) {
+          this.fireAt(game.ship, game);
+          this.cooldown = 2;
+        }
+      }
+    }
+    fireAt(target, game) {
+      const dir = { x: target.x - this.x, y: target.y - this.y };
+      const dist = Math.sqrt(dir.x*dir.x + dir.y*dir.y);
+      if (dist > 0) {
+        dir.x /= dist;
+        dir.y /= dist;
+      }
+      const p = new Projectile(this.x, this.y, dir.x * 200, dir.y * 200, 4, this.color, 'enemy');
+      p.owner = 'enemy';
+      game.entities.push(p);
+      game.audio.playTone(440, 0.1, 'sine', 0.2);
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      if (this.type === 'hunter') {
+        ctx.moveTo(this.x + this.radius, this.y);
+        ctx.lineTo(this.x - this.radius, this.y - this.radius/2);
+        ctx.lineTo(this.x - this.radius, this.y + this.radius/2);
+        ctx.closePath();
+      } else if (this.type === 'swarm') {
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      } else if (this.type === 'mine') {
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+  }
+
+  // ========================================================================
+  // BOSS
+  // ========================================================================
+  class Boss extends Entity {
+    constructor(x, y, rng) {
+      super(x, y, 50);
+      this.hp = CFG.BOSS_HP;
+      this.phase = 0;
+      this.color = '#f00';
+      this.cooldown = 0;
+      this.pattern = 0;
+      this.rng = rng;
+    }
+    update(dt, game) {
+      this.cooldown = Math.max(0, this.cooldown - dt);
+      this.updateAI(dt, game);
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      game.applyGravity(this, dt);
+      if (this.hp <= CFG.BOSS_HP * 0.66 && this.phase === 0) {
+        this.phase = 1;
+        this.color = '#f80';
+      }
+      if (this.hp <= CFG.BOSS_HP * 0.33 && this.phase === 1) {
+        this.phase = 2;
+        this.color = '#ff0';
+      }
+    }
+    updateAI(dt, game) {
+      if (this.cooldown <= 0) {
+        if (this.phase === 0) {
+          this.fireSpread(game);
+          this.cooldown = 2;
+        } else if (this.phase === 1) {
+          this.fireCircle(game);
+          this.cooldown = 1.5;
+        } else {
+          this.fireLaser(game);
+          this.cooldown = 0.8;
+        }
+      }
+    }
+    fireSpread(game) {
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        const vx = Math.cos(angle) * 150;
+        const vy = Math.sin(angle) * 150;
+        const p = new Projectile(this.x, this.y, vx, vy, 6, '#f00', 'boss');
+        p.owner = 'enemy';
+        game.entities.push(p);
+      }
+      game.audio.playTone(220, 0.2, 'sawtooth', 0.5);
+    }
+    fireCircle(game) {
+      for (let i = 0; i < 12; i++) {
+        const angle = (i / 12) * Math.PI * 2 + this.pattern;
+        const vx = Math.cos(angle) * 200;
+        const vy = Math.sin(angle) * 200;
+        const p = new Projectile(this.x, this.y, vx, vy, 5, '#f80', 'boss');
+        p.owner = 'enemy';
+        game.entities.push(p);
+      }
+      this.pattern += Math.PI / 6;
+      game.audio.playTone(330, 0.2, 'square', 0.5);
+    }
+    fireLaser(game) {
+      const dir = { x: game.ship.x - this.x, y: game.ship.y - this.y };
+      const dist = Math.sqrt(dir.x*dir.x + dir.y*dir.y);
+      if (dist > 0) {
+        dir.x /= dist;
+        dir.y /= dist;
+      }
+      const p = new Projectile(this.x, this.y, dir.x * 300, dir.y * 300, 8, '#ff0', 'boss');
+      p.owner = 'enemy';
+      p.life = 0.5;
+      game.entities.push(p);
+      game.audio.playTone(880, 0.3, 'sine', 0.6);
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius * 1.2, 0, Math.PI * 2);
+      ctx.stroke();
+      const hpRatio = this.hp / CFG.BOSS_HP;
+      ctx.fillStyle = `rgba(0,255,0,${hpRatio})`;
+      ctx.fillRect(this.x - 30, this.y - 60, 60 * hpRatio, 5);
+    }
+  }
+
+  // ========================================================================
+  // GAME RENDERER
+  // ========================================================================
+  class GameRenderer {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.resize();
+      this.trail = [];
+      this.trailMax = 100;
+    }
+    resize() {
+      const dpr = CFG.DPR;
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      this.canvas.width = width * dpr;
+      this.canvas.height = height * dpr;
+      this.canvas.style.width = width + 'px';
+      this.canvas.style.height = height + 'px';
+      this.ctx.scale(dpr, dpr);
+    }
+    clear() {
+      this.ctx.fillStyle = '#000';
+      this.ctx.fillRect(0, 0, this.canvas.width / CFG.DPR, this.canvas.height / CFG.DPR);
+    }
+    draw(game) {
+      const ctx = this.ctx;
+      const ship = game.ship;
+      const scale = 0.5;
+      const offsetX = ship.x - this.canvas.width / CFG.DPR / 2 / scale;
+      const offsetY = ship.y - this.canvas.height / CFG.DPR / 2 / scale;
+      ctx.save();
+      ctx.translate(this.canvas.width / CFG.DPR / 2, this.canvas.height / CFG.DPR / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(-ship.x, -ship.y);
+      if (game.screenShake > 0) {
+        ctx.translate((Math.random() - 0.5) * game.screenShake * 2, (Math.random() - 0.5) * game.screenShake * 2);
+      }
+      this.drawBackground(ctx, game);
+      this.drawEntities(ctx, game);
+      this.drawTrajectory(ctx, game);
+      this.drawShip(ctx, game);
+      ctx.restore();
+      this.drawUI(ctx, game);
+    }
+    drawBackground(ctx, game) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(-2000, -2000, 4000, 4000);
+      const wells = game.entities.filter(e => e instanceof Well);
+      for (const well of wells) {
+        const dist = Util.distance(ship, well);
+        const alpha = Util.clamp(1 - dist / 1000, 0, 1);
+        ctx.fillStyle = `rgba(255,255,255,${alpha * 0.1})`;
+        ctx.beginPath();
+        ctx.arc(well.x, well.y, 500, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    drawEntities(ctx, game) {
+      const entities = [...game.entities].sort((a, b) => {
+        const az = a instanceof Well ? -1 : a instanceof Boss ? 0 : 1;
+        const bz = b instanceof Well ? -1 : b instanceof Boss ? 0 : 1;
+        return az - bz;
+      });
+      for (const e of entities) {
+        e.draw(ctx);
+      }
+      game.particles.draw(ctx);
+    }
+    drawTrajectory(ctx, game) {
+      ctx.strokeStyle = 'rgba(0,255,255,0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i < game.trajectory.length; i++) {
+        const p = game.trajectory[i];
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+    drawShip(ctx, game) {
+      ctx.save();
+      ctx.translate(game.ship.x, game.ship.y);
+      ctx.rotate(game.ship.angle);
+      ctx.fillStyle = '#0ff';
+      ctx.beginPath();
+      ctx.moveTo(15, 0);
+      ctx.lineTo(-10, -10);
+      ctx.lineTo(-5, 0);
+      ctx.lineTo(-10, 10);
+      ctx.closePath();
+      ctx.fill();
+      if (game.ship.thrusting) {
+        ctx.fillStyle = '#f80';
+        ctx.beginPath();
+        ctx.moveTo(-15, 0);
+        ctx.lineTo(-25, -5);
+        ctx.lineTo(-25, 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    drawUI(ctx, game) {
+      // HUD already drawn by HTML
+    }
+  }
+
+  // ========================================================================
+  // GAME LOOP
+  // ========================================================================
+  class GameLoop {
+    constructor(game, renderer) {
+      this.game = game;
+      this.renderer = renderer;
+      this.lastTime = 0;
+      this.accumulator = 0;
+      this.fixedStep = 1 / 60;
+      this.frameTimes = [];
+      this.frameCount = 0;
+      this.running = false;
+    }
+    start() {
+      this.running = true;
+      this.lastTime = performance.now();
+      requestAnimationFrame(this.tick.bind(this));
+    }
+    stop() {
+      this.running = false;
+    }
+    tick(now) {
+      if (!this.running) return;
+      const delta = (now - this.lastTime) / 1000;
+      this.lastTime = now;
+      this.frameTimes.push(delta);
+      this.frameCount++;
+      if (this.frameTimes.length > 10) this.frameTimes.shift();
+      const avgFps = this.frameTimes.reduce((a,b) => a+b, 0) / this.frameTimes.length;
+      this.game.fps = Math.round(1 / avgFps);
+      this.accumulator += delta;
+      while (this.accumulator >= this.fixedStep) {
+        this.game.update(this.fixedStep);
+        this.accumulator -= this.fixedStep;
+      }
+      this.renderer.draw(this.game);
+      requestAnimationFrame(this.tick.bind(this));
+    }
+  }
+
+  // ========================================================================
+  // MAIN
+  // ========================================================================
+  const canvas = document.getElementById('canvas');
+  const ui = document.getElementById('ui');
+  const hud = document.getElementById('hud');
+  const message = document.getElementById('message');
+  const tutorial = document.getElementById('tutorial');
+  const stats = document.getElementById('stats');
+  const startMenu = document.getElementById('start-menu');
+  const howMenu = document.getElementById('how-menu');
+  const scoresMenu = document.getElementById('scores-menu');
+  const upgradeMenu = document.getElementById('upgrade-menu');
+  const gameOverMenu = document.getElementById('game-over-menu');
+  const victoryMenu = document.getElementById('victory-menu');
+  const alert = document.getElementById('alert');
+  const colorblindToggle = document.getElementById('colorblind-toggle');
+  const volumeToggle = document.getElementById('volume-toggle');
+  const fpsDisplay = document.getElementById('fps');
+  const seedInput = document.getElementById('seed-input');
+  const startBtn = document.getElementById('start-btn');
+  const howBtn = document.getElementById('how-btn');
+  const scoresBtn = document.getElementById('scores-btn');
+  const backBtn = document.getElementById('back-btn');
+  const backScoresBtn = document.getElementById('back-scores-btn');
+  const resumeBtn = document.getElementById('resume-btn');
+  const restartBtn = document.getElementById('restart-btn');
+  const menuBtn = document.getElementById('menu-btn');
+  const restartVictoryBtn = document.getElementById('restart-victory-btn');
+  const menuVictoryBtn = document.getElementById('menu-victory-btn');
+  const scoresList = document.getElementById('scores-list');
+  const upgradesList = document.getElementById('upgrades-list');
+  const gameOverStats = document.getElementById('game-over-stats');
+  const victoryStats = document.getElementById('victory-stats');
+  const fuelBar = document.getElementById('fuel');
+  const heatBar = document.getElementById('heat');
+  const scoreDisplay = document.getElementById('score');
+  const waveDisplay = document.getElementById('wave');
+  const resourcesDisplay = document.getElementById('resources');
+
+  let game = null;
+  let renderer = null;
+  let loop = null;
+
+  function showMenu(menu) {
+    [startMenu, howMenu, scoresMenu, upgradeMenu, gameOverMenu, victoryMenu].forEach(m => m.classList.add('hidden'));
+    menu.classList.remove('hidden');
+  }
+
+  function hideMenus() {
+    [startMenu, howMenu, scoresMenu, upgradeMenu, gameOverMenu, victoryMenu].forEach(m => m.classList.add('hidden'));
+  }
+
+  function updateHUD() {
+    if (!game) return;
+    fuelBar.style.width = `${game.fuel / CFG.FUEL_MAX * 100}%`;
+    heatBar.style.width = `${game.heat / CFG.HEAT_MAX * 100}%`;
+    scoreDisplay.textContent = game.score;
+    waveDisplay.textContent = game.wave;
+    resourcesDisplay.textContent = game.resources;
+    if (game.mode === 'GAME_OVER' || game.mode === 'VICTORY') {
+      updateStatsDisplay();
+    }
+  }
+
+  function updateStatsDisplay() {
+    const statsDiv = game.mode === 'GAME_OVER' ? gameOverStats : victoryStats;
+    statsDiv.innerHTML = `
+      <div class="label"><span>SEED</span><span class="value">${game.seed}</span></div>
+      <div class="label"><span>TIME</span><span class="value">${game.stats.time}s</span></div>
+      <div class="label"><span>ACCURACY</span><span class="value">${game.stats.accuracy}%</span></div>
+      <div class="label"><span>BEST ORBIT</span><span class="value">${game.stats.bestOrbit}</span></div>
+      <div class="label"><span>HULL</span><span class="value">${Math.floor(game.hull)}%</span></div>
+      <div class="label"><span>SCORE</span><span class="value">${game.score}</span></div>
+    `;
+  }
+
+  function showScores() {
+    try {
+      const scores = JSON.parse(localStorage.getItem('kepler_scores')) || [];
+      scoresList.innerHTML = scores.map((s, i) =>
+        `<div><span>${i+1}.</span><span>${s.score}</span><span>${s.time}s</span><span>Seed: ${s.seed}</span></div>`
+      ).join('');
+    } catch (e) {
+      scoresList.innerHTML = '<div>No scores yet</div>';
+    }
+  }
+
+  function showUpgrades() {
+    upgradesList.innerHTML = `
+      <div class="upgrade">
+        <h3>Thruster Efficiency</h3>
+        <p>Reduce fuel consumption by 20%</p>
+        <p>Cost: ${Math.floor(50 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="thrust">Buy</button>
+      </div>
+      <div class="upgrade">
+        <h3>Heat Sink</h3>
+        <p>Increase heat capacity by 30%</p>
+        <p>Cost: ${Math.floor(40 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="heat">Buy</button>
+      </div>
+      <div class="upgrade">
+        <h3>Rapid Fire</h3>
+        <p>Increase primary fire rate by 50%</p>
+        <p>Cost: ${Math.floor(30 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="primary">Buy</button>
+      </div>
+      <div class="upgrade">
+        <h3>Gravity Lens</h3>
+        <p>Increase gravity well pull by 25%</p>
+        <p>Cost: ${Math.floor(60 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="gravity">Buy</button>
+      </div>
+      <div class="upgrade">
+        <h3>Shield Generator</h3>
+        <p>Reduce collision damage by 50%</p>
+        <p>Cost: ${Math.floor(80 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="shield">Buy</button>
+      </div>
+      <div class="upgrade">
+        <h3>Resource Magnet</h3>
+        <p>Increase pickup range by 50%</p>
+        <p>Cost: ${Math.floor(45 * CFG.UPGRADE_COST_MULT ** game.wave)} resources</p>
+        <button class="buy" data-id="magnet">Buy</button>
+      </div>
+    `;
+    document.querySelectorAll('.buy').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        const cost = Math.floor([50,40,30,60,80,45][['thrust','heat','primary','gravity','shield','magnet'].indexOf(id)] * CFG.UPGRADE_COST_MULT ** game.wave);
+        if (game.resources >= cost) {
+          game.resources -= cost;
+          if (id === 'thrust') CFG.FUEL_REGEN *= 1.2;
+          if (id === 'heat') CFG.HEAT_MAX *= 1.3;
+          if (id === 'primary') CFG.COOLDOWN_PRIMARY *= 0.67;
+          if (id === 'gravity') CFG.G *= 1.25;
+          if (id === 'shield') game.hull *= 1.5;
+          if (id === 'magnet') {
+            // Implement pickup magnet
+            game.entities.forEach(e => { if (e instanceof Resource) e.radius *= 1.5; });
+          }
+          updateHUD();
+          showUpgrades();
+        }
+      });
+    });
+  }
+
+  function showAlert(text) {
+    alert.textContent = text;
+    alert.classList.remove('hidden');
+    setTimeout(() => alert.classList.add('hidden'), 2000);
+  }
+
+  function startGame(seed) {
+    game = new GameState(seed);
+    renderer = new GameRenderer(canvas);
+    loop = new GameLoop(game, renderer);
+    loop.start();
+    hideMenus();
+    game.mode = 'PLAYING';
+    updateHUD();
+    if (!game.tutorialShown) {
+      tutorial.classList.remove('hidden');
+      game.tutorialShown = true;
+    }
+    window.addEventListener('blur', () => { if (game.mode === 'PLAYING') game.mode = 'PAUSED'; });
+    window.addEventListener('focus', () => { if (game.mode === 'PAUSED') game.mode = 'PLAYING'; });
+    window.addEventListener('resize', () => { renderer.resize(); });
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+  }
+
+  function handleKeyDown(e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') game.inputs.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') game.inputs.right = true;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') game.inputs.thrust = true;
+    if (e.key === ' ') game.inputs.fire = true;
+    if (e.key === 'p' || e.key === 'P') {
+      if (game.mode === 'PLAYING') game.mode = 'PAUSED';
+      else if (game.mode === 'PAUSED') game.mode = 'PLAYING';
+    }
+    if (e.key === 'm' || e.key === 'M') {
+      game.audio.toggleMute();
+      volumeToggle.textContent = game.audio.muted ? 'UNMUTE' : 'MUTE';
+    }
+    if (e.key === 'f' || e.key === 'F') {
+      if (e.key === 'F' && e.key === '3') fpsDisplay.classList.toggle('hidden');
+    }
+    if (e.key === 'Escape') {
+      if (game.mode === 'PLAYING') game.mode = 'PAUSED';
+      else if (game.mode === 'PAUSED') game.mode = 'PLAYING';
+    }
+  }
+
+  function handleKeyUp(e) {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') game.inputs.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') game.inputs.right = false;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') game.inputs.thrust = false;
+    if (e.key === ' ') game.inputs.fire = false;
+  }
+
+  // Expose KEPLER interface
+  window.KEPLER = {
+    version: 1,
+    start(seed) {
+      startGame(seed);
+    },
+    advance(seconds) {
+      if (!game || game.mode !== 'PLAYING') return;
+      const step = 1/60;
+      for (let i = 0; i < Math.ceil(seconds / step); i++) {
+        game.update(step);
+      }
+    },
+    input(name, down) {
+      if (!game) return;
+      if (name === 'left') game.inputs.left = down;
+      if (name === 'right') game.inputs.right = down;
+      if (name === 'thrust') game.inputs.thrust = down;
+      if (name === 'fire') game.inputs.fire = down;
+      if (name === 'altfire') game.inputs.altfire = down;
+      if (name === 'pause') {
+        if (down && game.mode === 'PLAYING') game.mode = 'PAUSED';
+        else if (down && game.mode === 'PAUSED') game.mode = 'PLAYING';
+      }
+    },
+    getState() {
+      return game ? game.getState() : { mode: 'START_SCREEN' };
+    },
+  };
+
+  // UI Event Handlers
+  startBtn.addEventListener('click', () => {
+    const seed = seedInput.value ? parseInt(seedInput.value) : 0;
+    startGame(seed || undefined);
+  });
+  howBtn.addEventListener('click', () => showMenu(howMenu));
+  scoresBtn.addEventListener('click', () => {
+    showScores();
+    showMenu(scoresMenu);
+  });
+  backBtn.addEventListener('click', () => showMenu(startMenu));
+  backScoresBtn.addEventListener('click', () => showMenu(startMenu));
+  resumeBtn.addEventListener('click', () => {
+    game.mode = 'PLAYING';
+    hideMenus();
+  });
+  restartBtn.addEventListener('click', () => {
+    const seed = game.seed;
+    startGame(seed);
+  });
+  menuBtn.addEventListener('click', () => showMenu(startMenu));
+  restartVictoryBtn.addEventListener('click', () => {
+    const seed = game.seed;
+    startGame(seed);
+  });
+  menuVictoryBtn.addEventListener('click', () => showMenu(startMenu));
+  colorblindToggle.addEventListener('click', () => {
+    game.colorblind = !game.colorblind;
+    document.documentElement.style.setProperty('--hud-color', game.colorblind ? '#ff0' : '#0ff');
+    document.documentElement.style.setProperty('--accent', game.colorblind ? '#0ff' : '#f0f');
+    colorblindToggle.textContent = game.colorblind ? 'NORMAL' : 'CB';
+  });
+  volumeToggle.addEventListener('click', () => {
+    game.audio.toggleMute();
+    volumeToggle.textContent = game.audio.muted ? 'UNMUTE' : 'MUTE';
+  });
+
+  // Initialize
+  showMenu(startMenu);
+  window.addEventListener('resize', () => { if (renderer) renderer.resize(); });
+})();
+</script>
+</body>
+</html>

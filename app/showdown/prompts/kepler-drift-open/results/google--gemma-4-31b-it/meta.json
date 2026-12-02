@@ -1,0 +1,24 @@
+{
+  "model": "google/gemma-4-31b-it",
+  "label": "Gemma 4 31B",
+  "vendor": "Google",
+  "generated_at": "2026-12-02T18:32:12Z",
+  "provider": "NextBit",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 64000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 1590,
+    "output_tokens": 10971,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "ttft_s": 2.79,
+    "total_s": 52.47,
+    "tokens_per_s": 209.1
+  },
+  "cost_usd": 0.00392889,
+  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER present: start() and getState() work, but advance() throws TypeError (reads 'x' of undefined), so the scripted-simulation hook is broken."
+}

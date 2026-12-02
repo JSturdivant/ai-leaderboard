@@ -1,0 +1,24 @@
+{
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "label": "DeepSeek V4 Pro",
+  "vendor": "DeepSeek",
+  "generated_at": "2026-12-02T18:25:24Z",
+  "provider": "DigitalOcean",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 64000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 1639,
+    "output_tokens": 27630,
+    "reasoning_tokens": 3112
+  },
+  "latency": {
+    "ttft_s": 30.356,
+    "total_s": 164.83,
+    "tokens_per_s": 167.6
+  },
+  "cost_usd": 0.11157828,
+  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns."
+}

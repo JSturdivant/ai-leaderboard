@@ -1,0 +1,27 @@
+{
+  "model": "anthropic/claude-opus-5.5",
+  "label": "Claude Opus 5.5",
+  "vendor": "Anthropic",
+  "generated_at": "2026-12-02T19:11:35Z",
+  "provider": "Anthropic",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 128000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 2417,
+    "output_tokens": 102842,
+    "reasoning_tokens": 46519
+  },
+  "latency": {
+    "total_s": 875.36,
+    "tokens_per_s": 117.5,
+    "ttft_s": 479.334
+  },
+  "cost_usd": 2.066508,
+  "notes": "Cost computed from Anthropic list price (account routes this model through its own Anthropic key; OpenRouter reported $0). Run at reasoning effort low: at default effort the model spent 60-70% of its budget thinking and the file ended mid-script (reasoning cannot be disabled on this endpoint). Extracted index.html from the Markdown code fence. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns."
+}
