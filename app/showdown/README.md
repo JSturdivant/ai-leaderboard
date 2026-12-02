@@ -37,7 +37,7 @@ showdown/
 | `kind` | yes | `"text"` (writing) or `"html"` (a web app); what results are expected to be |
 | `order` | no | position on the page (ascending) |
 | `summary` | no | one line under the heading |
-| `max_cost_usd` | no | the most one model may spend on one result for this prompt (both game prompts use **5**). Shown on the page as "Cost cap"; see **Cost cap** below |
+| `max_cost_usd` | no | the most one model may spend on one result for this prompt (the game prompt uses **5**). Shown on the page as "Cost cap"; see **Cost cap** below |
 | `reference` | no | answer key shown collapsed under the prompt as "Reference answer" (for prompts with a known answer, e.g. math). Keep it **out of `prompt.md`**: that file is exactly what the models receive |
 
 ## `meta.json`
@@ -72,6 +72,10 @@ Record these for every run; any that are missing are simply not shown.
 | `latency.tokens_per_s` | optional; if omitted the site computes `output_tokens / (total_s - ttft_s)` |
 | `cost_usd` | what the request actually cost in USD (e.g. OpenRouter's `usage.cost`), not an estimate from list price |
 
+The model picker above each prompt's results also compares runs at a glance: a **Cost** row (1 to 5 `$`, on a log
+scale from the cheapest to the dearest run on that prompt) and a **Total time** row (a stopwatch whose ring fills to that
+run's `latency.total_s` as a share of the slowest run on that prompt). Both come from `cost_usd` and `latency.total_s`.
+
 All values are non-negative numbers. Take tokens and cost from the provider's response, not a local tokenizer.
 Measure latency on the client around a single streamed request (no retries; a retried run is a new run).
 
@@ -103,7 +107,7 @@ carousel (ascending, then by label).
 
 ## Cost cap
 
-A prompt with `max_cost_usd` (both game prompts: **$5.00 per model**) must never cost more than that for a result.
+A prompt with `max_cost_usd` (the game prompt: **$5.00 per model**) must never cost more than that for a result.
 
 * Before each run set the output limit (`max_tokens` / reasoning budget) so that input price x input tokens + output
   price x `max_tokens` is at most the cap. Use the provider's current price for that model.

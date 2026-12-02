@@ -81,6 +81,13 @@ class LoadTests(unittest.TestCase):
         bad = showdown.stats({"usage": {"input_tokens": True, "output_tokens": -3}, "cost_usd": "1"})
         self.assertEqual({k for k, v in bad.items() if v is not None}, set())
 
+    def test_cost_levels_and_time_fractions(self):
+        self.assertEqual(showdown.cost_levels([0.0001, 0.001, 0.01, None, 0]), [1, 3, 5, None, 1])  # log scale; 0 is cheapest
+        self.assertEqual(showdown.cost_levels([0.5, 0.5]), [1, 1])
+        self.assertEqual(showdown.cost_levels([None]), [None])
+        self.assertEqual(showdown.time_fractions([2, 8, None]), [0.25, 1.0, None])
+        self.assertEqual(showdown.time_fractions([0, None]), [1.0, None])
+
     def test_find_rejects_traversal(self):
         self.assertIsNone(showdown.find("..", "acme--a", self.root))
         self.assertIsNone(showdown.find("game", "../../haiku", self.root))
@@ -146,6 +153,13 @@ class ShowdownServerTests(ServerCase):
                     "<dt>First token</dt><dd>500 ms</dd>", "<dt>Total time</dt><dd>10.5 s</dd>", "<dt>Cost</dt><dd>$0.0123</dd>"):
             self.assertIn(bit, html)
         self.assertIn("Run stats not recorded", html)  # Model B recorded none
+        # model picker: Cost and Total time rows, one indicator per model (Model B recorded neither)
+        self.assertIn('<span class="sd-row-label">Cost</span>', html)
+        self.assertIn('<span class="sd-row-label">Total time</span>', html)
+        self.assertIn("<b>$</b><s>$$$$</s>", html)
+        self.assertIn("Total time 10.5 s: 100% of the slowest model", html)
+        self.assertIn("Cost for Model B: not recorded", html)
+        self.assertIn("Total time for Model B: not recorded", html)
 
     def test_katex_assets_served_locally(self):
         for path, ctype in (("/vendor/katex/katex.min.js", "javascript"), ("/vendor/katex/katex.min.css", "css"),
