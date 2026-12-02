@@ -1,0 +1,24 @@
+{
+  "model": "mistralai/mistral-small-2603",
+  "label": "Mistral Small",
+  "vendor": "Mistral",
+  "generated_at": "2026-12-02T18:31:13Z",
+  "provider": "Mistral",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 32,
+    "output_tokens": 337,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "ttft_s": 0.679,
+    "total_s": 3.04,
+    "tokens_per_s": 110.9
+  },
+  "cost_usd": 0.000207,
+  "notes": "Reply is 203 words, 3 over the 200-word limit; saved verbatim, not trimmed."
+}
