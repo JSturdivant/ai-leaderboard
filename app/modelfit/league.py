@@ -9,6 +9,8 @@ Routes (all public, both self-hosted and cloud):
 
 from html import escape as esc
 
+from modelfit.tracking import GOOGLE_TAG
+
 SITE = "Modelfit"
 TITLE = "League of Models"
 BASE = "/league"
@@ -31,7 +33,7 @@ def shell(title, desc, body, path, tab="overview", math=False):
     katex_js = '<script src="/vendor/katex/katex.min.js"></script><script src="/assets/math.js"></script>' if math else ""
     full = TITLE if title == TITLE else f"{title} — {TITLE}"
     return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head>{GOOGLE_TAG}<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(full)} · {SITE}</title><meta name="description" content="{esc(desc)}">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="canonical" href="{esc(path)}">
 <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
