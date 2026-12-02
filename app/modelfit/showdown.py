@@ -226,7 +226,8 @@ def source_text(res):
 
 # ── pages ───────────────────────────────────────────────────────────────────────────────
 def _text(s):
-    """Plain or Markdown text, shown as typed: paragraphs and line breaks kept, nothing interpreted."""
+    """Plain or Markdown text, shown as typed: paragraphs and line breaks kept, nothing interpreted (the page's
+    math.js typesets any $...$ math in it)."""
     paras = [p.strip("\n") for p in re.split(r"\n\s*\n", s.replace("\r\n", "\n")) if p.strip()]
     return "".join(f"<p>{esc(p)}</p>" for p in paras) or "<p class=\"muted\">(empty response)</p>"
 
@@ -270,7 +271,7 @@ def _slide(p, r, i, n):
     head = (f'<div class="slide-head"><div><b>{esc(r["label"])}</b>{f"<span>{sub}</span>" if sub else ""}</div>'
             f'<span class="slide-count">{i} / {n}</span></div>')
     if r["kind"] == "text":
-        body = f'<div class="slide-text">{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
+        body = f'<div class="slide-text" data-math>{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
     else:
         run = f"{SHOWDOWN}/run/{p['id']}/{r['id']}/"
         body = (f'<div class="slide-app" data-src="{esc(run)}" data-sandbox="{IFRAME_SANDBOX}" data-title="{esc(r["label"])}">'
@@ -287,7 +288,7 @@ def _prompt_section(p):
     n = len(p["results"])
     long = len(p["prompt"]) > 400
     prompt = (f'<details class="prompt-box"{"" if long else " open"}><summary>{"Show the full prompt" if long else "Prompt"}</summary>'
-              f'<pre>{esc(p["prompt"])}</pre></details>')
+              f'<pre data-math>{esc(p["prompt"])}</pre></details>')
     if n:
         on = ' class="on"'
         dots = "".join(f'<button type="button" data-go="{i}" aria-label="Show {esc(r["label"])}"{"" if i else on}></button>'
@@ -302,7 +303,7 @@ def _prompt_section(p):
         carousel = '<div class="card empty-results">No results yet. Model responses are being collected.</div>'
     summary = f'<p class="muted">{esc(p["summary"])}</p>' if p["summary"] else ""
     if p["reference"]:  # the answer key, for judging; kept out of prompt.md so it never reaches the models
-        prompt += (f'<details class="prompt-box reference"><summary>Reference answer</summary><pre>{esc(p["reference"])}</pre></details>')
+        prompt += (f'<details class="prompt-box reference"><summary>Reference answer</summary><pre data-math>{esc(p["reference"])}</pre></details>')
     return (f'<section class="showdown-prompt" id="{esc(p["id"])}"><div class="sp-head"><span class="pill">{KIND_LABEL[p["kind"]]}</span>'
             f'<span class="muted">{n} result{"s" if n != 1 else ""}</span></div><h2><a href="#{esc(p["id"])}">{esc(p["title"])}</a></h2>'
             f"{summary}{prompt}{carousel}</section>")
@@ -313,7 +314,7 @@ def index_page():
     head = ('<section class="blog-head"><span class="eyebrow">Showdown</span><h1>Same prompt. Every model.</h1>'
             '<p class="lead">Each model gets the identical prompt with no retries or edits. Swipe through the results and judge for yourself.</p></section>')
     body = "".join(_prompt_section(p) for p in prompts) or '<div class="card empty-results">No prompts yet.</div>'
-    return shell("Showdown", "Standard prompts given to many LLMs, with every model's answer side by side.", head + body, SHOWDOWN, "showdown")
+    return shell("Showdown", "Standard prompts given to many LLMs, with every model's answer side by side.", head + body, SHOWDOWN, "showdown", math=True)
 
 
 if __name__ == "__main__":

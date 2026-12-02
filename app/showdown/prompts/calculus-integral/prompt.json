@@ -3,5 +3,5 @@
   "kind": "text",
   "order": 4,
   "summary": "One definite integral with one exact answer: accuracy, and how cleanly the work is shown.",
-  "reference": "Exact answer: 1/4\n\nVerification:\n- Substitution: let u = sin(x), so du = cos(x) dx.\n- Change of limits: when x = 0, u = sin(0) = 0. When x = \\pi/2, u = sin(\\pi/2) = 1.\n- Evaluation: \\int_0^1 u^3 du = [u^4 / 4] from 0 to 1 = 1^4/4 - 0^4/4 = 1/4"
+  "reference": "Exact answer: $\\frac{1}{4}$\n\nVerification:\n- Substitution: let $u = \\sin(x)$, so $du = \\cos(x)\\,dx$.\n- Change of limits: when $x = 0$, $u = \\sin(0) = 0$. When $x = \\frac{\\pi}{2}$, $u = \\sin\\left(\\frac{\\pi}{2}\\right) = 1$.\n- Evaluation: $$\\int_0^1 u^3\\,du = \\left[\\frac{u^4}{4}\\right]_0^1 = \\frac{1^4}{4} - \\frac{0^4}{4} = \\frac{1}{4}$$"
 }

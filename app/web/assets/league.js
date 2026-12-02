@@ -14,7 +14,8 @@
         };
         const go = (i) => {
             i = Math.max(0, Math.min(slides.length - 1, i));
-            track.scrollTo({ left: slides[i].offsetLeft - track.offsetLeft, behavior: "smooth" });
+            const left = slides[i].getBoundingClientRect().left - track.getBoundingClientRect().left + track.scrollLeft;
+            track.scrollTo({ left, behavior: "smooth" });
             mark(i);
         };
         root.querySelector("[data-prev]").addEventListener("click", () => go(cur - 1));

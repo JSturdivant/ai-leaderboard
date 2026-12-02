@@ -89,6 +89,9 @@ carousel (ascending, then by label).
   fonts, images and `fetch` are blocked), no cookies, no top-level navigation, and `localStorage` lasts only for the
   page view. Max 5 MB. The site stops arrow keys, Space, PageUp/PageDown, Home and End from scrolling the page while the
   game has focus (the game still receives them), so apps need no `preventDefault` of their own for those. Viewers click Run to start them; they can also open them full screen or view the source.
+* **Math:** on the site, `$...$` and `\(...\)` (inline) and `$$...$$` and `\[...\]` (display) are typeset as LaTeX in
+  prompts, reference answers and text results. Save the model's reply unchanged; anything that is not valid LaTeX, and
+  `$` used as currency (`$5 and $6`), is left as typed. Math in web-app results is up to the app.
 * A model that refuses or fails still gets a result: save its reply as `output.md` and explain in `notes`.
 
 ## Checking your work
