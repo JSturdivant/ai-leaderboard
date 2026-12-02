@@ -155,8 +155,8 @@ class ShowdownServerTests(ServerCase):
             self.assertIn(bit, html)
         self.assertIn("Run stats not recorded", html)  # Model B recorded none
         # model picker: Cost and Total time rows, one indicator per model (Model B recorded neither)
-        self.assertIn('<span class="sd-row-label">Cost</span>', html)
-        self.assertIn('<span class="sd-row-label">Total time</span>', html)
+        self.assertIn('data-sort="cost"', html)
+        self.assertIn('data-sort="time"', html)
         haiku = html[html.index('id="haiku"'):html.index('id="game"')]
         self.assertEqual(haiku.count('class="bill"'), 1)  # Model A, the only priced run: a stack of one bill
         self.assertIn("Cost $0.0123: a stack of 1 of 5", haiku)

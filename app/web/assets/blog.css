@@ -46,6 +46,11 @@
 .carousel-models { display: grid; grid-template-columns: auto repeat(var(--cols, 5), minmax(78px, 1fr)); align-items: center; gap: 6px 6px; margin-bottom: 12px; overflow-x: auto; padding-bottom: 2px; }
 .carousel-models .chip { width: 100%; line-height: 1.25; padding: 6px 8px; }
 .sd-row-label { font-size: 0.66rem; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted); padding-right: 6px; white-space: nowrap; }
+.sd-sort { border: 0; background: none; font-family: inherit; cursor: pointer; text-align: left; }
+.sd-sort:hover, .sd-sort.active { color: var(--accent); }
+.sd-sort i { font-style: normal; margin-left: 3px; }
+.sd-sort[data-dir="desc"] i::after { content: "\2193"; }
+.sd-sort[data-dir="asc"] i::after { content: "\2191"; }
 .sd-ind { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: 100%; min-height: 30px; padding: 4px 2px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
 .sd-ind:hover { border-color: var(--border-subtle); }
 .sd-ind.on { background: var(--accent-soft); }
