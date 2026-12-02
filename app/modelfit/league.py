@@ -23,17 +23,19 @@ MARK = ('<span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4
 TABS = (("overview", BASE, "Overview"), ("blog", BLOG, "Blog"), ("showdown", SHOWDOWN, "Showdown"))
 
 
-def shell(title, desc, body, path, tab="overview"):
+def shell(title, desc, body, path, tab="overview", math=False):
     """A full League page: site nav, the League tab bar, body, footer."""
     on = ' class="on" aria-current="page"'
     tabs = "".join(f'<a href="{href}"{on if key == tab else ""}>{label}</a>' for key, href, label in TABS)
+    katex_css = '<link rel="stylesheet" href="/vendor/katex/katex.min.css">' if math else ""
+    katex_js = '<script src="/vendor/katex/katex.min.js"></script><script src="/assets/math.js"></script>' if math else ""
     full = TITLE if title == TITLE else f"{title} — {TITLE}"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(full)} · {SITE}</title><meta name="description" content="{esc(desc)}">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="canonical" href="{esc(path)}">
 <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/brand.css"><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/blog.css">
+<link rel="stylesheet" href="/assets/brand.css"><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/blog.css">{katex_css}
 <script src="/assets/theme.js"></script></head><body>
 <header class="site-nav" id="siteNav"><div class="wrap"><a class="brand" href="/" aria-label="{SITE} home">{MARK}</a>
 <nav class="nav-links">{NAV}</nav><div class="nav-right">
@@ -45,7 +47,7 @@ def shell(title, desc, body, path, tab="overview"):
 <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p></div>
 <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
 <div><h4>{TITLE}</h4><ul><li><a href="{BLOG}">Blog</a></li><li><a href="{SHOWDOWN}">Showdown</a></li><li><a href="{BLOG}/model-rankings">Rankings</a></li><li><a href="{BLOG}/model-economics">Economics</a></li></ul></div>
-</div></footer><script src="/assets/site.js"></script><script src="/assets/league.js"></script></body></html>"""
+</div></footer><script src="/assets/site.js"></script><script src="/assets/league.js"></script>{katex_js}</body></html>"""
 
 
 def card(href, pill, title, desc):
