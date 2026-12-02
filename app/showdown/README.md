@@ -37,6 +37,7 @@ showdown/
 | `kind` | yes | `"text"` (writing) or `"html"` (a web app); what results are expected to be |
 | `order` | no | position on the page (ascending) |
 | `summary` | no | one line under the heading |
+| `reference` | no | answer key shown collapsed under the prompt as "Reference answer" (for prompts with a known answer, e.g. math). Keep it **out of `prompt.md`**: that file is exactly what the models receive |
 
 ## `meta.json`
 

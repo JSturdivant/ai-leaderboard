@@ -14,7 +14,8 @@ def make_folder(root):
     p = root / "prompts"
     for pid, kind, order in (("haiku", "text", 1), ("game", "html", 2), ("empty", "text", 3)):
         (p / pid / "results").mkdir(parents=True)
-        (p / pid / "prompt.json").write_text(json.dumps({"title": pid.title() + " <prompt>", "kind": kind, "order": order}))
+        (p / pid / "prompt.json").write_text(json.dumps({"title": pid.title() + " <prompt>", "kind": kind, "order": order,
+                                                         **({"reference": "It is <42>."} if pid == "empty" else {})}))
         (p / pid / "prompt.md").write_text(f"Do the {pid} thing.")
     for rid, label, order in (("acme--b", "Model B", 2), ("acme--a", "Model A <x>", 1)):
         r = p / "haiku" / "results" / rid
@@ -127,6 +128,7 @@ class ShowdownServerTests(ServerCase):
         self.assertIn("line one\nline two", html)
         self.assertIn('data-src="/league/showdown/run/game/acme--a/"', html)
         self.assertIn("No results yet", html)
+        self.assertIn("Reference answer</summary><pre>It is &lt;42&gt;.</pre>", html)
         self.assertLess(html.index("Model A &lt;x&gt;"), html.index("Model B"))
         for bit in ("<dt>Tokens</dt><dd>12 in · 1,200 out (300 reasoning)</dd>", "<dt>Speed</dt><dd>120 tok/s</dd>",
                     "<dt>First token</dt><dd>500 ms</dd>", "<dt>Total time</dt><dd>10.5 s</dd>", "<dt>Cost</dt><dd>$0.0123</dd>"):
