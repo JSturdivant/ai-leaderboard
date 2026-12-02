@@ -48,6 +48,16 @@ STORAGE_SHIM = ("<script>(function(){function mk(){var m={};return{getItem:funct
                 "['localStorage','sessionStorage'].forEach(function(n){try{window[n].getItem('_')}catch(e){try{Object.defineProperty(window,n,{value:mk(),configurable:true})}catch(_){}}})})();</script>")
 
 
+# Games need the arrow keys, Space and friends, but the browser also uses them to scroll, and a frame that cannot
+# scroll hands the scroll to the page around it. This capture-phase listener cancels only that default (it never stops
+# the event, so the game's own handlers still run). Typing in fields and browser shortcuts are left alone.
+KEY_GUARD = ("<script>(function(){var K={ArrowUp:1,ArrowDown:1,ArrowLeft:1,ArrowRight:1,' ':1,Spacebar:1,PageUp:1,PageDown:1,Home:1,End:1};"
+             "function typing(t){return t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))}"
+             "addEventListener('keydown',function(e){if(K[e.key]&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!typing(e.target))e.preventDefault()},true);"
+             "var s=document.createElement('style');s.textContent='html,body{overscroll-behavior:none}';"
+             "(document.head||document.documentElement).appendChild(s)})();</script>")
+
+
 # ── run stats: tokens, speed, latency, cost ────────────────────────────────────────────
 USAGE_KEYS = ("input_tokens", "output_tokens", "reasoning_tokens")
 LATENCY_KEYS = ("ttft_s", "total_s", "tokens_per_s")
@@ -203,11 +213,11 @@ def check(base=None):
 
 # ── serving apps ────────────────────────────────────────────────────────────────────────
 def app_html(res):
-    """The app's bytes with the storage shim injected at the top of <head> (keeping the doctype first)."""
+    """The app's bytes with the storage shim and key guard injected at the top of <head> (doctype stays first)."""
     html = _read(res["path"], MAX_APP) or ""
     m = re.search(r"<head\b[^>]*>", html, re.I) or re.search(r"<html\b[^>]*>", html, re.I) or re.search(r"<!doctype[^>]*>", html, re.I)
     i = m.end() if m else 0
-    return (html[:i] + STORAGE_SHIM + html[i:]).encode("utf-8")
+    return (html[:i] + STORAGE_SHIM + KEY_GUARD + html[i:]).encode("utf-8")
 
 
 def source_text(res):

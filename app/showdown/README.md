@@ -86,7 +86,8 @@ carousel (ascending, then by label).
   Markdown is not rendered.
 * **Web apps** (`index.html`) must be one self-contained file. They run in a sandbox: no network (external scripts,
   fonts, images and `fetch` are blocked), no cookies, no top-level navigation, and `localStorage` lasts only for the
-  page view. Max 5 MB. Viewers click Run to start them; they can also open them full screen or view the source.
+  page view. Max 5 MB. The site stops arrow keys, Space, PageUp/PageDown, Home and End from scrolling the page while the
+  game has focus (the game still receives them), so apps need no `preventDefault` of their own for those. Viewers click Run to start them; they can also open them full screen or view the source.
 * A model that refuses or fails still gets a result: save its reply as `output.md` and explain in `notes`.
 
 ## Checking your work

@@ -82,6 +82,8 @@ class LoadTests(unittest.TestCase):
         html = showdown.app_html(showdown.find("game", "acme--a", self.root)).decode()
         self.assertTrue(html.startswith("<!DOCTYPE html><html><head><script>"))
         self.assertIn("localStorage", html)
+        self.assertIn("ArrowDown", html)  # key guard: stops arrows/Space scrolling the page around the game
+        self.assertIn("preventDefault", html)
 
     def test_repo_folder_is_valid(self):
         self.assertEqual(showdown.check(), [])
