@@ -125,12 +125,12 @@ class ShowdownServerTests(ServerCase):
         self.assertIn('id="haiku"', html)
         self.assertIn("Model A &lt;x&gt;", html)
         self.assertNotIn("<script>alert(1)", html)
-        self.assertIn("line one\nline two", html)
+        self.assertIn("line one<br>line two", html)  # a newline inside a paragraph is a line break
         self.assertIn('data-src="/league/showdown/run/game/acme--a/"', html)
         self.assertIn("No results yet", html)
         self.assertIn('/vendor/katex/katex.min.js', html)  # math typesetting loads on this page
         self.assertIn('/assets/math.js', html)
-        self.assertIn("Reference answer</summary><pre data-math>It is &lt;42&gt;.</pre>", html)
+        self.assertIn('Reference answer</summary><div class="md"><p>It is &lt;42&gt;.</p></div>', html)
         self.assertLess(html.index("Model A &lt;x&gt;"), html.index("Model B"))
         for bit in ("<dt>Tokens</dt><dd>12 in · 1,200 out (300 reasoning)</dd>", "<dt>Speed</dt><dd>120 tok/s</dd>",
                     "<dt>First token</dt><dd>500 ms</dd>", "<dt>Total time</dt><dd>10.5 s</dd>", "<dt>Cost</dt><dd>$0.0123</dd>"):
