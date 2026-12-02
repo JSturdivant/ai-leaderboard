@@ -130,7 +130,7 @@ class ShowdownServerTests(ServerCase):
         st, body, _ = self.c.call("GET", "/league")
         self.assertEqual(st, 200)
         html = body.decode()
-        self.assertIn("League of Models", html)
+        self.assertIn("League of Models", html)  # site brand in the nav and title
         self.assertIn('href="/league/showdown"', html)
         self.assertIn('href="/league/blog"', html)
 

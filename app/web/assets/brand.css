@@ -1,4 +1,4 @@
-/* Modelfit design system: tokens, base, and shared components (site + app). */
+/* League of Models design system (backend: Modelfit): tokens, base, and shared components (site + app). */
 @font-face {
     font-family: "Inter";
     src: url("fonts/inter-var-latin.woff2") format("woff2");
@@ -92,6 +92,11 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 .brand:hover { text-decoration: none; }
 .brand-mark { width: 28px; height: 28px; flex: none; border-radius: 8px; background: var(--brand-grad); display: grid; place-items: center; box-shadow: 0 4px 14px var(--glow), inset 0 0 0 1px rgba(255,255,255,.18); }
 .brand-mark svg { width: 18px; height: 18px; }
+.brand-word { white-space: nowrap; }
+.brand-word .bw-short { display: none; }
+@media (max-width: 1100px) { .brand-word .bw-full { display: none; } .brand-word .bw-short { display: inline; } }
+.site-footer .brand-word .bw-full, .auth-side .brand-word .bw-full { display: inline; }
+.site-footer .brand-word .bw-short, .auth-side .brand-word .bw-short { display: none; }
 .brand-word b { font-weight: 700; background: var(--brand-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* ── buttons ── */

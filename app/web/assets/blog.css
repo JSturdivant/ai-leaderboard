@@ -25,15 +25,7 @@
 .blog-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .blog-cta { margin-top: 40px; }
 
-/* League of Models: section bar and overview */
-.league-bar { border-bottom: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-primary) 92%, var(--accent-soft)); }
-.league-bar .wrap { display: flex; align-items: center; gap: 22px; height: 50px; overflow-x: auto; }
-.league-name { font-weight: 750; letter-spacing: -0.02em; color: var(--text-primary); white-space: nowrap; }
-.league-name:hover { text-decoration: none; }
-.league-tabs { display: flex; gap: 4px; }
-.league-tabs a { color: var(--text-secondary); font-size: 0.9rem; font-weight: 550; padding: 6px 11px; border-radius: 8px; white-space: nowrap; }
-.league-tabs a:hover { background: var(--accent-soft); color: var(--text-primary); text-decoration: none; }
-.league-tabs a.on { background: var(--accent-soft); color: var(--text-primary); }
+/* Blog & Showdown overview (/league) */
 .league-split { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .league-door { display: flex; flex-direction: column; gap: 10px; padding: 28px; color: inherit; transition: transform .15s, border-color .15s; }
 .league-door:hover { transform: translateY(-2px); border-color: var(--accent); text-decoration: none; }
@@ -98,7 +90,6 @@
 .carousel-dots button { width: 9px; height: 9px; border-radius: 50%; border: 0; padding: 0; background: var(--border-subtle); cursor: pointer; }
 .carousel-dots button.on { background: var(--accent); }
 .empty-results { padding: 28px; text-align: center; color: var(--text-muted); }
-@media (max-width: 520px) { .league-name { display: none; } .league-bar .wrap { gap: 0; } }
 .slide-stats { display: flex; flex-wrap: wrap; gap: 8px 26px; margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
 .slide-stats div { display: flex; flex-direction: column; gap: 2px; }
 .slide-stats dt { font-size: 0.68rem; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted); }

@@ -1,4 +1,4 @@
-// Modelfit app.
+// Modelfit app (UI brand: League of Models).
 // Market data comes from /api/snapshot (the global build); the workspace (aliases, weights, caps, current models)
 // from /api/workspace. Scores are computed server-side; cost basis, efficiency frontier, alias fits and picks are
 // recomputed here with the same arithmetic so every control feels instant. Saves go to the workspace API.
@@ -1325,7 +1325,7 @@
             $("menuPlan").textContent = ws.entitlements.label + " plan";
             document.querySelectorAll("[data-cloud-only]").forEach((el) => { el.hidden = !cloud(); });
         } else $("upgradeBtn").hidden = true;
-        document.title = guest ? "Live LLM matrix — Modelfit" : `${ws ? ws.name + " — " : ""}Modelfit`;
+        document.title = guest ? "Live LLM matrix — League of Models" : `${ws ? ws.name + " — " : ""}League of Models`;
     }
     async function refreshMe() {
         try { ME = await getJSON("/api/me"); renderChrome(); } catch (e) { /* keep the last copy */ }
@@ -1597,8 +1597,8 @@
     const relTime = (ts) => { if (!ts) return "—"; const s = Date.now() / 1000 - ts; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
     function gatewaySnippet(alias) {
         const base = location.origin + "/v1", key = cloud() ? "mf_live_…" : "local";
-        if (codeTab === "python") return `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}", api_key="${key}")\nreply = client.chat.completions.create(\n    model="${alias}",   # a Modelfit alias, not a model id\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.model, reply.choices[0].message.content)`;
-        if (codeTab === "typescript") return `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}", apiKey: "${key}" });\nconst reply = await client.chat.completions.create({\n  model: "${alias}",   // a Modelfit alias, not a model id\n  messages: [{ role: "user", content: "Hello" }],\n});\nconsole.log(reply.model, reply.choices[0].message.content);`;
+        if (codeTab === "python") return `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}", api_key="${key}")\nreply = client.chat.completions.create(\n    model="${alias}",   # an L.O.M. alias, not a model id\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.model, reply.choices[0].message.content)`;
+        if (codeTab === "typescript") return `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}", apiKey: "${key}" });\nconst reply = await client.chat.completions.create({\n  model: "${alias}",   // an L.O.M. alias, not a model id\n  messages: [{ role: "user", content: "Hello" }],\n});\nconsole.log(reply.model, reply.choices[0].message.content);`;
         if (codeTab === "resolve") return `# Already have a gateway? Just ask which model to use (cache for ttl_seconds):\ncurl ${base}/routes/${alias}${cloud() ? ` \\\n  -H "Authorization: Bearer ${key}"` : ""}\n# -> {"model": "…", "fallbacks": [...], "reason": "top pick", "ttl_seconds": 300}`;
         return `curl ${base}/chat/completions${cloud() ? ` \\\n  -H "Authorization: Bearer ${key}"` : ""} \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${alias}", "messages": [{"role": "user", "content": "Hello"}]}'`;
     }
@@ -1607,7 +1607,7 @@
         if (!box || P.view !== "routing") return;
         if (isGuest()) {
             box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("route")}One endpoint for every agent</h2>
-                <p>Create a free workspace and your aliases become model names your agents can call: Modelfit routes each request to the best model for that slot and fails over automatically when a provider has a bad day.</p>
+                <p>Create a free workspace and your aliases become model names your agents can call: League of Models routes each request to the best model for that slot and fails over automatically when a provider has a bad day.</p>
                 <ul class="ticks-sm"><li>${icon("check")}OpenAI-compatible <code>/v1/chat/completions</code>, streaming included</li><li>${icon("check")}Stable routes: switches only when a model is clearly better</li><li>${icon("check")}Fallbacks that respect tool calls and context length</li><li>${icon("check")}Bring your own OpenRouter key: you pay providers directly, no markup</li></ul>
                 <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="/docs#gateway" target="_blank" rel="noopener">Read the docs</a></div></div>`;
             return;

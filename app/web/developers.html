@@ -9,7 +9,7 @@
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Model Ranking API — Modelfit Developers</title>
+    <title>Model Ranking API — League of Models Developers</title>
     <meta name="description" content="Rank every LLM for your request: send a prompt or task, weights and filters; get scored, explained results. Free public beta key.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -21,8 +21,8 @@
 <body>
 <header class="site-nav" id="siteNav">
     <div class="wrap">
-        <a class="brand" href="/" aria-label="Modelfit home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
-        <nav class="nav-links"><a href="/#features">Product</a><a href="/#how">How it works</a><a href="/pricing">Pricing</a><a href="/league">League of Models</a><a href="/developers">Developers</a><a href="/docs">API reference</a><a href="/app">Live matrix</a></nav>
+        <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
+        <nav class="nav-links"><a href="/#features">Product</a><a href="/#how">How it works</a><a href="/pricing">Pricing</a><a href="/league/blog">Blog</a><a href="/league/showdown">Showdown</a><a href="/developers">Developers</a><a href="/docs">API reference</a><a href="/app">Live matrix</a></nav>
         <div class="nav-right">
             <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
             <a class="btn btn-ghost hide-sm" href="/login">Sign in</a>
@@ -132,7 +132,7 @@
       <h2 id="weights">Weights &amp; scoring</h2>
       <p>Each candidate is scored 0–100 on every factor; the final <code>score</code> is the weighted mean, and <code>contributions</code> shows each factor's share of it.</p>
       <table id="factorTable"><tr><th>Factor</th><th>How it is measured</th></tr></table>
-      <p><b>Automatic weights.</b> Without <code>weights</code>, Modelfit uses the triage: <code>performance 0.55, savings 0.30, latency 0.10, reliability 0.05</code> for medium complexity; <code>0.70 / 0.17 / 0.06 / 0.07</code> for high; <code>0.45 / 0.35 / 0.15 / 0.05</code> for low, with extra reliability for agentic and tool-using work. Auto mode also applies a <b>quality floor</b>: models below 60% (low complexity), 75% (medium) or 85% (high) of the best candidate's performance are left out, so nothing near-useless wins on price alone. Set <code>filters.min_performance</code> to control this yourself.</p>
+      <p><b>Automatic weights.</b> Without <code>weights</code>, League of Models uses the triage: <code>performance 0.55, savings 0.30, latency 0.10, reliability 0.05</code> for medium complexity; <code>0.70 / 0.17 / 0.06 / 0.07</code> for high; <code>0.45 / 0.35 / 0.15 / 0.05</code> for low, with extra reliability for agentic and tool-using work. Auto mode also applies a <b>quality floor</b>: models below 60% (low complexity), 75% (medium) or 85% (high) of the best candidate's performance are left out, so nothing near-useless wins on price alone. Set <code>filters.min_performance</code> to control this yourself.</p>
       <p><b>Performance</b> uses the same 0–100 category scores as the leaderboard, built from forty benchmarks (Artificial Analysis, Epoch AI, LMArena, LiveBench, Hugging Face, BenchLM, Vellum, Stanford HELM). A model needs scores covering at least half of your mix to be ranked on performance; <code>performance.coverage</code> says how much it had.</p>
       <p><b>Latency</b> is measured data where a source publishes it (OpenRouter endpoints, else Artificial Analysis's own speed measurements when an AA key is configured); otherwise an estimate from model size signals (parameter count, tier names like <i>mini</i> or <i>pro</i>), output price and reasoning support. <code>latency.basis</code> says which. Treat estimated latency as a coarse ranking signal, not a benchmark.</p>
 
@@ -149,7 +149,7 @@
 
       <h2 id="caching">Conversations &amp; caching</h2>
       <p>Mid-conversation, the cheapest model is often the one you are already on. Providers cache the prompt prefix of recent requests and bill it at a fraction of the input price (typically 10%), but only on the model and provider that served it. Moving a long conversation to another model means paying full price for the whole history once, plus a cache-write premium where the provider charges one (for example 1.25×), before caching pays off there.</p>
-      <p>Send the conversation in <code>messages</code> and the model it runs on in <code>current_model</code>, and Modelfit prices every candidate over the next <code>cache.expected_turns</code> turns:</p>
+      <p>Send the conversation in <code>messages</code> and the model it runs on in <code>current_model</code>, and League of Models prices every candidate over the next <code>cache.expected_turns</code> turns:</p>
       <ul>
         <li><b>Current model, warm cache</b>: the earlier messages are billed at its cached-read price. The cache counts as warm while <code>seconds_since_last_request</code> is under the provider's TTL (5 minutes for most; configurable).</li>
         <li><b>Every other model</b>: the first turn pays the full input price plus any write premium; later turns read from the new cache.</li>
@@ -204,7 +204,7 @@
       <h2 id="endpoints">Other endpoints</h2>
       <div class="endpoint"><span class="verb post">POST</span>/v1/triage</div><p>Same body as <code>/v1/rank</code>; returns only the classification.</p>
       <div class="endpoint"><span class="verb">GET</span>/v1/rank/options</div><p>Factors, dimensions, task types, and the countries and vendors present in today's data with model counts: handy for building forms.</p>
-      <p>Want Modelfit to also <i>serve</i> the request? See <a href="/docs#gateway">the routing gateway</a>: an OpenAI-compatible endpoint where <code>model</code> is one of your aliases.</p>
+      <p>Want League of Models to also <i>serve</i> the request? See <a href="/docs#gateway">the routing gateway</a>: an OpenAI-compatible endpoint where <code>model</code> is one of your aliases.</p>
 
       <h2 id="errors">Errors &amp; limits</h2>
       <table>
@@ -222,10 +222,10 @@
 <footer class="site-footer">
     <div class="wrap">
         <div>
-            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span><span class="brand-word">model<b>fit</b></span></a>
+            <a class="brand" href="/"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span></a>
             <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p>
         </div>
-        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league">League of Models</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
+        <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
     </div>
