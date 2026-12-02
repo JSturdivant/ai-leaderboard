@@ -34,6 +34,21 @@
         f.setAttribute("allow", "autoplay; fullscreen");
         box.replaceChildren(f);
         box.classList.add("running");
-        f.addEventListener("load", () => f.focus());
+        // Say who has the keyboard: the game (arrow keys and Space are kept from scrolling the page) or the page.
+        const hint = document.createElement("p");
+        hint.className = "slide-hint";
+        box.after(hint);
+        const sync = () => {
+            const live = document.activeElement === f;
+            box.classList.toggle("live", live);
+            hint.textContent = live ? "Keyboard is on the game: arrow keys and Space won\u2019t scroll the page. Click outside it to get the page back."
+                : "Click the game to give it the keyboard.";
+        };
+        window.addEventListener("blur", () => setTimeout(sync, 0)); // focus moved into the frame (or away)
+        window.addEventListener("focus", sync);
+        document.addEventListener("focusin", sync);
+        document.addEventListener("click", (ev) => { if (!box.contains(ev.target)) setTimeout(sync, 0); });
+        f.addEventListener("load", () => { f.focus(); sync(); });
+        sync();
     });
 })();
