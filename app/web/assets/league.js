@@ -1,4 +1,4 @@
-// League of Models: Showdown carousels and click-to-run sandboxed apps.
+// League of Models: Showdown carousels (moved only by the on-screen buttons) and click-to-run sandboxed apps.
 (function () {
     "use strict";
     document.querySelectorAll("[data-carousel]").forEach((root) => {
@@ -20,16 +20,6 @@
         root.querySelector("[data-prev]").addEventListener("click", () => go(cur - 1));
         root.querySelector("[data-next]").addEventListener("click", () => go(cur + 1));
         marks.forEach((b) => b.addEventListener("click", () => go(+b.dataset.go)));
-        track.addEventListener("keydown", (e) => {
-            if (e.target !== track) return; // leave arrow keys alone inside a running app
-            if (e.key === "ArrowRight") { e.preventDefault(); go(cur + 1); }
-            if (e.key === "ArrowLeft") { e.preventDefault(); go(cur - 1); }
-        });
-        let t = null; // follow swipes and trackpad scrolls
-        track.addEventListener("scroll", () => {
-            clearTimeout(t);
-            t = setTimeout(() => mark(Math.round(track.scrollLeft / Math.max(1, track.clientWidth))), 80);
-        }, { passive: true });
         mark(0);
     });
 
