@@ -1,0 +1,23 @@
+{
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "label": "DeepSeek V4 Pro",
+  "vendor": "DeepSeek",
+  "generated_at": "2026-12-02T17:41:05Z",
+  "provider": "Baidu",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 8000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 104,
+    "output_tokens": 201,
+    "reasoning_tokens": 83
+  },
+  "latency": {
+    "ttft_s": 3.27,
+    "total_s": 5.1,
+    "tokens_per_s": 39.4
+  },
+  "cost_usd": 0.00019411392
+}

@@ -1,0 +1,23 @@
+{
+  "model": "google/gemma-4-31b-it",
+  "label": "Gemma 4 31B",
+  "vendor": "Google",
+  "generated_at": "2026-12-02T17:41:18Z",
+  "provider": "DeepInfra",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 8000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 36,
+    "output_tokens": 357,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "ttft_s": 0.468,
+    "total_s": 5.7,
+    "tokens_per_s": 62.7
+  },
+  "cost_usd": 0.00018693
+}
