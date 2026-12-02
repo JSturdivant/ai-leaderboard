@@ -285,7 +285,7 @@ def _prompt_section(p):
         models = "".join(f'<button type="button" class="chip" data-go="{i}">{esc(r["label"])}</button>' for i, r in enumerate(p["results"]))
         carousel = (f'<div class="carousel" data-carousel aria-roledescription="carousel" aria-label="Results for {esc(p["title"])}">'
                     f'<div class="carousel-models">{models}</div>'
-                    f'<div class="carousel-track" tabindex="0">{"".join(_slide(p, r, i, n) for i, r in enumerate(p["results"], 1))}</div>'
+                    f'<div class="carousel-track">{"".join(_slide(p, r, i, n) for i, r in enumerate(p["results"], 1))}</div>'
                     f'<div class="carousel-nav"><button type="button" class="btn btn-ghost" data-prev aria-label="Previous result">←</button>'
                     f'<div class="carousel-dots">{dots}</div><button type="button" class="btn btn-ghost" data-next aria-label="Next result">→</button></div></div>')
     else:

@@ -54,8 +54,8 @@
 .carousel-models { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chip { border: 1px solid var(--border-subtle); background: transparent; color: var(--text-secondary); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 0.82rem; cursor: pointer; }
 .chip.on { border-color: var(--accent); color: var(--text-primary); background: var(--accent-soft); }
-.carousel-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: 16px; outline-offset: 3px; }
-.carousel-track::-webkit-scrollbar { display: none; }
+/* overflow hidden: slides move only via the buttons (scrollTo still works), never by keys, swipes or trackpad */
+.carousel-track { display: flex; overflow: hidden; border-radius: 16px; }
 .slide { flex: 0 0 100%; scroll-snap-align: start; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--bg-card, var(--bg-secondary)); padding: 18px; min-width: 0; }
 .slide-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
 .slide-head b { font-size: 1.05rem; letter-spacing: -0.02em; }
