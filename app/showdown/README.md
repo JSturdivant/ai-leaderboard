@@ -90,6 +90,10 @@ carousel (ascending, then by label).
   fonts, images and `fetch` are blocked), no cookies, no top-level navigation, and `localStorage` lasts only for the
   page view. Max 5 MB. The site stops arrow keys, Space, PageUp/PageDown, Home and End from scrolling the page while the
   game has focus (the game still receives them), so apps need no `preventDefault` of their own for those. Viewers click Run to start them; they can also open them full screen or view the source.
+* **Text formatting:** text results, prompts and reference answers are shown as formatted text, not raw: paragraphs
+  (a single newline is a line break, so poems keep their lines), `#` headings, `**bold**`, `*italic*`, `` `code` ``,
+  fenced code blocks, lists and `>` quotes. Links, images, tables and raw HTML are not interpreted. Save the reply
+  unchanged.
 * **No touch input:** games are keyboard (and mouse) only. The site blocks touch events and touch-type pointer events
   inside every app and disables touch panning/zooming, so on-screen touch controls would not work. Do not ask for them.
 * **Math:** on the site, `$...$` and `\(...\)` (inline) and `$$...$$` and `\[...\]` (display) are typeset as LaTeX in
