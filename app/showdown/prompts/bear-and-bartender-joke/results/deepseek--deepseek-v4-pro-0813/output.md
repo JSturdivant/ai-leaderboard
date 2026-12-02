@@ -1,5 +1,3 @@
-A bear walks into a bar and says, “I’ll have a root beer.”
+A bear walks into a bar and orders a beer. The bartender pours it and says, “That’ll be five dollars.”
 
-The bartender says, “Sure, but why the big pause?”
-
-The bear sighs. “They’re *paws*.”
+The bear pats his chest and legs, then looks up and says, “I’m sorry—I left my wallet in my other fur.”

@@ -1,5 +1,9 @@
-A bear walks into a bar and says to the bartender, "I'll have a lemonade... ... ... and a pretzel."
+A bear walks into a bar in late November and orders a honey whiskey, a honey beer, and a plate of honey-glazed salmon.
 
-The bartender asks, "Why the big pause?"
+The bartender says, "Wow, big order. Want me to start a tab?"
 
-The bear holds up his paws and says, "I was born with them."
+The bear says, "Sure. I'll settle up in April."
+
+The bartender says, "Buddy, we close at two."
+
+The bear yawns and says, "Then you'd better pour fast. I'm on a very strict *bear-tender* schedule."
