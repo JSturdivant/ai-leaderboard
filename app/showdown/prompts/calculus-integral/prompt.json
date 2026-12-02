@@ -1,0 +1,7 @@
+{
+  "title": "AP Calculus: a single-answer integral",
+  "kind": "text",
+  "order": 4,
+  "summary": "One definite integral with one exact answer: accuracy, and how cleanly the work is shown.",
+  "reference": "Exact answer: 1/4\n\nVerification:\n- Substitution: let u = sin(x), so du = cos(x) dx.\n- Change of limits: when x = 0, u = sin(0) = 0. When x = \\pi/2, u = sin(\\pi/2) = 1.\n- Evaluation: \\int_0^1 u^3 du = [u^4 / 4] from 0 to 1 = 1^4/4 - 0^4/4 = 1/4"
+}

@@ -157,7 +157,7 @@ def load(base=None):
                 results.append(res)
         results.sort(key=lambda r: (r["order"], r["label"].lower()))
         kind = meta.get("kind") if meta.get("kind") in KINDS else "text"
-        out.append({"id": d.name, "title": str(meta.get("title") or d.name), "kind": kind, "summary": str(meta.get("summary") or ""),
+        out.append({"id": d.name, "title": str(meta.get("title") or d.name), "kind": kind, "summary": str(meta.get("summary") or ""), "reference": str(meta.get("reference") or "").strip(),
                     "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "prompt": text.strip(),
                     "results": results})
     out.sort(key=lambda p: (p["order"], p["title"].lower()))
@@ -301,6 +301,8 @@ def _prompt_section(p):
     else:
         carousel = '<div class="card empty-results">No results yet. Model responses are being collected.</div>'
     summary = f'<p class="muted">{esc(p["summary"])}</p>' if p["summary"] else ""
+    if p["reference"]:  # the answer key, for judging; kept out of prompt.md so it never reaches the models
+        prompt += (f'<details class="prompt-box reference"><summary>Reference answer</summary><pre>{esc(p["reference"])}</pre></details>')
     return (f'<section class="showdown-prompt" id="{esc(p["id"])}"><div class="sp-head"><span class="pill">{KIND_LABEL[p["kind"]]}</span>'
             f'<span class="muted">{n} result{"s" if n != 1 else ""}</span></div><h2><a href="#{esc(p["id"])}">{esc(p["title"])}</a></h2>'
             f"{summary}{prompt}{carousel}</section>")
