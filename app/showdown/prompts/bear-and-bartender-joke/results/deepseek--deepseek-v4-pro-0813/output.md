@@ -1,3 +1,7 @@
-A bear walks into a bar and orders a beer. The bartender pours it and says, “That’ll be five dollars.”
+Here’s one I just made up:
 
-The bear pats his chest and legs, then looks up and says, “I’m sorry—I left my wallet in my other fur.”
+Two lawyers walk into a bar. The bartender asks, “Do you want a drink or an argument?”
+
+The first lawyer says, “What’s the difference?”
+
+The second lawyer says, “One you pay for. The other you bill for.”

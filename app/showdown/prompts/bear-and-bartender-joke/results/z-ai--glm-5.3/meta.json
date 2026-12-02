@@ -2,8 +2,8 @@
   "model": "z-ai/glm-5.3",
   "label": "GLM-5.3",
   "vendor": "Z.ai",
-  "generated_at": "2026-12-02T20:26:46Z",
-  "provider": "Wafer",
+  "generated_at": "2026-12-02T20:32:51Z",
+  "provider": "Modal",
   "params": {
     "temperature": 1.0,
     "max_tokens": 4000,
@@ -13,14 +13,14 @@
     }
   },
   "usage": {
-    "input_tokens": 37,
-    "output_tokens": 175,
-    "reasoning_tokens": 10
+    "input_tokens": 38,
+    "output_tokens": 100,
+    "reasoning_tokens": 8
   },
   "latency": {
-    "ttft_s": 0.728,
-    "total_s": 1.66,
-    "tokens_per_s": 105.3
+    "ttft_s": 1.274,
+    "total_s": 2.42,
+    "tokens_per_s": 41.2
   },
-  "cost_usd": 0.0002475789
+  "cost_usd": 0.0004932
 }

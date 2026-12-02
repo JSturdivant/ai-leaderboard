@@ -1,9 +1,5 @@
-A bear walks into a bar in late November and orders a honey whiskey, a honey beer, and a plate of honey-glazed salmon.
+Two lawyers walk into a bar and each order a beer. When the bartender sets down the tab, they spend the next hour arguing over who should pay.
 
-The bartender says, "Wow, big order. Want me to start a tab?"
+Finally they reach a settlement: each one pays for the other's beer, and each one bills the other for the hour of negotiation.
 
-The bear says, "Sure. I'll settle up in April."
-
-The bartender says, "Buddy, we close at two."
-
-The bear yawns and says, "Then you'd better pour fast. I'm on a very strict *bear-tender* schedule."
+They both walk out $400 richer, and the bartender is still trying to figure out how he ended up as the defendant.

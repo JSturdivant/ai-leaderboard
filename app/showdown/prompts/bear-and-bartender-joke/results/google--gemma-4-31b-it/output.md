@@ -1,5 +1,5 @@
-A bear walks into a bar and says to the bartender, "I'll have a gin and tonic, and a side of honey-roasted peanuts."
+Two lawyers walk into a bar. One is holding a giant, heavy briefcase and the other is carrying a small, handheld fan.
 
-The bartender looks at him, surprised, and asks, "Why the big pause?"
+The first lawyer sighs and says, "I can't believe the judge made us do this."
 
-The bear looks down at his paws and says, "I don't know, I was born with them!"
+The second lawyer looks at him and says, "Look on the bright side—at least we finally found a way to bring our own 'cooling-off period' to the negotiations!"

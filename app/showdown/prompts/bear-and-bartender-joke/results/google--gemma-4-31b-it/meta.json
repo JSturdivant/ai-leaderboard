@@ -2,7 +2,7 @@
   "model": "google/gemma-4-31b-it",
   "label": "Gemma 4 31B",
   "vendor": "Google",
-  "generated_at": "2026-12-02T20:26:48Z",
+  "generated_at": "2026-12-02T20:32:53Z",
   "provider": "ModelRun",
   "params": {
     "temperature": 1.0,
@@ -10,14 +10,14 @@
     "stream": true
   },
   "usage": {
-    "input_tokens": 38,
-    "output_tokens": 74,
+    "input_tokens": 39,
+    "output_tokens": 86,
     "reasoning_tokens": 0
   },
   "latency": {
-    "ttft_s": 0.414,
-    "total_s": 0.87,
-    "tokens_per_s": 85.3
+    "ttft_s": 0.363,
+    "total_s": 0.88,
+    "tokens_per_s": 98.0
   },
-  "cost_usd": 2.991e-05
+  "cost_usd": 3.4115e-05
 }
