@@ -1,0 +1,7 @@
+{
+  "title": "Build a space game: KEPLER DRIFT (open-ended)",
+  "kind": "html",
+  "order": 3.5,
+  "summary": "The same game idea with the guard rails off: free choice of 2D or 3D, an orbital-mechanics core, and a long list of checkable requirements, including a deterministic test API.",
+  "max_cost_usd": 5
+}
