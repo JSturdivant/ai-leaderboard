@@ -3,7 +3,8 @@
 Artifacts live on disk in SHOWDOWN_DIR (default app/showdown/, override with MODELFIT_SHOWDOWN_DIR), filled by a
 separate agent. Layout, documented for that agent in app/showdown/README.md:
 
-  prompts/<prompt-id>/prompt.json            {"title", "kind": "text"|"html", "order", "summary"?}
+  prompts/<prompt-id>/prompt.json            {"title", "kind": "text"|"html", "order", "summary"?, "reference"?,
+                                              "max_cost_usd"?}
   prompts/<prompt-id>/prompt.md              the exact prompt text sent to every model
   prompts/<prompt-id>/results/<result-id>/meta.json   {"model", "label", "vendor"?, "generated_at"?, "usage"?,
                                                        "latency"?, "cost_usd"?, ...}
@@ -51,10 +52,14 @@ STORAGE_SHIM = ("<script>(function(){function mk(){var m={};return{getItem:funct
 # Games need the arrow keys, Space and friends, but the browser also uses them to scroll, and a frame that cannot
 # scroll hands the scroll to the page around it. This capture-phase listener cancels only that default (it never stops
 # the event, so the game's own handlers still run). Typing in fields and browser shortcuts are left alone.
+# Touchscreen input is not allowed in games: touch events and touch-type pointer events are swallowed before any game
+# code sees them (and touch-action: none stops the browser panning or zooming from touches either).
 KEY_GUARD = ("<script>(function(){var K={ArrowUp:1,ArrowDown:1,ArrowLeft:1,ArrowRight:1,' ':1,Spacebar:1,PageUp:1,PageDown:1,Home:1,End:1};"
              "function typing(t){return t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))}"
              "addEventListener('keydown',function(e){if(K[e.key]&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!typing(e.target))e.preventDefault()},true);"
-             "var s=document.createElement('style');s.textContent='html,body{overscroll-behavior:none}';"
+             "['touchstart','touchmove','touchend','touchcancel'].forEach(function(t){addEventListener(t,function(e){e.preventDefault();e.stopImmediatePropagation()},{capture:true,passive:false})});"
+             "['pointerdown','pointermove','pointerup','pointercancel','pointerover','pointerout','pointerenter','pointerleave','gotpointercapture','lostpointercapture'].forEach(function(t){addEventListener(t,function(e){if(e.pointerType==='touch'){e.preventDefault();e.stopImmediatePropagation()}},true)});"
+             "var s=document.createElement('style');s.textContent='html,body,canvas{overscroll-behavior:none;touch-action:none}';"
              "(document.head||document.documentElement).appendChild(s)})();</script>")
 
 
@@ -158,6 +163,7 @@ def load(base=None):
         results.sort(key=lambda r: (r["order"], r["label"].lower()))
         kind = meta.get("kind") if meta.get("kind") in KINDS else "text"
         out.append({"id": d.name, "title": str(meta.get("title") or d.name), "kind": kind, "summary": str(meta.get("summary") or ""), "reference": str(meta.get("reference") or "").strip(),
+                    "max_cost_usd": _num(meta.get("max_cost_usd")),
                     "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "prompt": text.strip(),
                     "results": results})
     out.sort(key=lambda p: (p["order"], p["title"].lower()))
@@ -187,6 +193,11 @@ def check(base=None):
             problems.append(f"{where}/prompt.json: missing or not a JSON object")
         elif meta.get("kind") not in KINDS:
             problems.append(f"{where}/prompt.json: kind must be one of {KINDS}")
+        cap = None
+        if meta is not None and "max_cost_usd" in meta:
+            cap = _num(meta["max_cost_usd"])
+            if cap is None:
+                problems.append(f'{where}/prompt.json: "max_cost_usd" must be a non-negative number')
         if not (d / "prompt.md").is_file():
             problems.append(f"{where}/prompt.md: missing")
         rroot = d / "results"
@@ -201,6 +212,12 @@ def check(base=None):
                 if not rm.get("model"):
                     problems.append(f"{rw}/meta.json: \"model\" is required")
                 problems += [f"{rw}/meta.json: {p}" for p in stats_problems(rm)]
+                if cap is not None:
+                    spent = _num(rm.get("cost_usd"))
+                    if spent is None:
+                        problems.append(f'{rw}/meta.json: "cost_usd" is required because this prompt has a cost cap')
+                    elif spent > cap:
+                        problems.append(f"{rw}/meta.json: cost_usd {spent} is over the prompt's cap of {cap}")
             files = [f for f in (APP_FILE,) + TEXT_FILES if (r / f).is_file()]
             if not files:
                 problems.append(f"{rw}: needs one of {APP_FILE}, {', '.join(TEXT_FILES)}")
@@ -242,6 +259,10 @@ def _secs(s):
 
 def _cost(c):
     return "$0" if c == 0 else f"${c:.5f}" if c < 0.001 else f"${c:.4f}" if c < 0.1 else f"${c:.3f}" if c < 10 else f"${c:,.2f}"
+
+
+def _cap(c):
+    return f"${c:,.0f}" if c == int(c) else f"${c:,.2f}"
 
 
 def _stats_bar(st):
@@ -302,10 +323,11 @@ def _prompt_section(p):
     else:
         carousel = '<div class="card empty-results">No results yet. Model responses are being collected.</div>'
     summary = f'<p class="muted">{esc(p["summary"])}</p>' if p["summary"] else ""
+    cap = (f'<span class="muted">Cost cap {_cap(p["max_cost_usd"])} per model</span>' if p["max_cost_usd"] is not None else "")
     if p["reference"]:  # the answer key, for judging; kept out of prompt.md so it never reaches the models
         prompt += (f'<details class="prompt-box reference"><summary>Reference answer</summary><pre data-math>{esc(p["reference"])}</pre></details>')
     return (f'<section class="showdown-prompt" id="{esc(p["id"])}"><div class="sp-head"><span class="pill">{KIND_LABEL[p["kind"]]}</span>'
-            f'<span class="muted">{n} result{"s" if n != 1 else ""}</span></div><h2><a href="#{esc(p["id"])}">{esc(p["title"])}</a></h2>'
+            f'<span class="muted">{n} result{"s" if n != 1 else ""}</span>{cap}</div><h2><a href="#{esc(p["id"])}">{esc(p["title"])}</a></h2>'
             f"{summary}{prompt}{carousel}</section>")
 
 

@@ -1,1 +1,7 @@
-{"title": "Build a 2D space shooter: KEPLER DRIFT", "kind": "html", "order": 3, "summary": "A complete, playable single-file HTML5 game: physics, procedural audio, game states and UI."}
+{
+  "title": "Build a 2D space shooter: KEPLER DRIFT",
+  "kind": "html",
+  "order": 3,
+  "summary": "A complete, playable single-file HTML5 game: physics, procedural audio, game states and UI.",
+  "max_cost_usd": 5
+}

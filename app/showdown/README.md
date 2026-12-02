@@ -37,6 +37,7 @@ showdown/
 | `kind` | yes | `"text"` (writing) or `"html"` (a web app); what results are expected to be |
 | `order` | no | position on the page (ascending) |
 | `summary` | no | one line under the heading |
+| `max_cost_usd` | no | the most one model may spend on one result for this prompt (both game prompts use **5**). Shown on the page as "Cost cap"; see **Cost cap** below |
 | `reference` | no | answer key shown collapsed under the prompt as "Reference answer" (for prompts with a known answer, e.g. math). Keep it **out of `prompt.md`**: that file is exactly what the models receive |
 
 ## `meta.json`
@@ -89,10 +90,24 @@ carousel (ascending, then by label).
   fonts, images and `fetch` are blocked), no cookies, no top-level navigation, and `localStorage` lasts only for the
   page view. Max 5 MB. The site stops arrow keys, Space, PageUp/PageDown, Home and End from scrolling the page while the
   game has focus (the game still receives them), so apps need no `preventDefault` of their own for those. Viewers click Run to start them; they can also open them full screen or view the source.
+* **No touch input:** games are keyboard (and mouse) only. The site blocks touch events and touch-type pointer events
+  inside every app and disables touch panning/zooming, so on-screen touch controls would not work. Do not ask for them.
 * **Math:** on the site, `$...$` and `\(...\)` (inline) and `$$...$$` and `\[...\]` (display) are typeset as LaTeX in
   prompts, reference answers and text results. Save the model's reply unchanged; anything that is not valid LaTeX, and
   `$` used as currency (`$5 and $6`), is left as typed. Math in web-app results is up to the app.
 * A model that refuses or fails still gets a result: save its reply as `output.md` and explain in `notes`.
+
+## Cost cap
+
+A prompt with `max_cost_usd` (both game prompts: **$5.00 per model**) must never cost more than that for a result.
+
+* Before each run set the output limit (`max_tokens` / reasoning budget) so that input price x input tokens + output
+  price x `max_tokens` is at most the cap. Use the provider's current price for that model.
+* After the run, record the provider-reported `cost_usd`. It must be at most the cap and is required whenever the prompt
+  has a cap.
+* A run that hits the limit and is cut off is still a result: save what was returned, and say so in `notes`. Never raise
+  the limit, retry, or add a second paid attempt to get a better answer.
+* `python3 -m modelfit.showdown` fails when a result has no `cost_usd` or is over the cap.
 
 ## Checking your work
 

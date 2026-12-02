@@ -15,7 +15,8 @@ def make_folder(root):
     for pid, kind, order in (("haiku", "text", 1), ("game", "html", 2), ("empty", "text", 3)):
         (p / pid / "results").mkdir(parents=True)
         (p / pid / "prompt.json").write_text(json.dumps({"title": pid.title() + " <prompt>", "kind": kind, "order": order,
-                                                         **({"reference": "It is <42>."} if pid == "empty" else {})}))
+                                                         **({"reference": "It is <42>."} if pid == "empty" else {}),
+                                                         **({"max_cost_usd": 5} if pid == "game" else {})}))
         (p / pid / "prompt.md").write_text(f"Do the {pid} thing.")
     for rid, label, order in (("acme--b", "Model B", 2), ("acme--a", "Model A <x>", 1)):
         r = p / "haiku" / "results" / rid
@@ -28,7 +29,7 @@ def make_folder(root):
         (r / "output.md").write_text("line one\nline two\n\n<script>alert(1)</script>")
     r = p / "game" / "results" / "acme--a"
     r.mkdir()
-    (r / "meta.json").write_text(json.dumps({"model": "acme/a", "label": "Model A"}))
+    (r / "meta.json").write_text(json.dumps({"model": "acme/a", "label": "Model A", "cost_usd": 4.99}))
     (r / "index.html").write_text("<!DOCTYPE html><html><head><title>g</title></head><body><canvas></canvas></body></html>")
     bad = p / "haiku" / "results" / "Bad Name"  # invalid id: ignored by load(), reported by check()
     bad.mkdir()
@@ -37,6 +38,10 @@ def make_folder(root):
     badstats.mkdir()
     (badstats / "meta.json").write_text(json.dumps({"model": "acme/x", "usage": {"output_tokens": "lots"}, "latency": 3, "cost_usd": -1}))
     (badstats / "index.html").write_text("<html></html>")
+    over = p / "game" / "results" / "acme--over"
+    over.mkdir()
+    (over / "meta.json").write_text(json.dumps({"model": "acme/o", "cost_usd": 5.01}))
+    (over / "index.html").write_text("<html></html>")
     nometa = p / "game" / "results" / "acme--nometa"
     nometa.mkdir()
     (nometa / "index.html").write_text("<html></html>")
@@ -55,7 +60,7 @@ class LoadTests(unittest.TestCase):
         ps = showdown.load(self.root)
         self.assertEqual([p["id"] for p in ps], ["haiku", "game", "empty"])
         self.assertEqual([r["id"] for r in ps[0]["results"]], ["acme--a", "acme--b"])
-        self.assertEqual([r["id"] for r in ps[1]["results"]], ["acme--badstats", "acme--a"])  # by label: "acme/x" < "Model A"
+        self.assertEqual([r["id"] for r in ps[1]["results"]], ["acme--over", "acme--badstats", "acme--a"])  # by label: acme/o < acme/x < Model A
         self.assertEqual(ps[2]["results"], [])
 
     def test_check_reports_problems(self):
@@ -66,6 +71,8 @@ class LoadTests(unittest.TestCase):
         self.assertIn('"usage.output_tokens" must be a non-negative number', probs)
         self.assertIn('"latency" must be an object', probs)
         self.assertIn('"cost_usd" must be a non-negative number', probs)
+        self.assertIn("acme--over/meta.json: cost_usd 5.01 is over the prompt's cap of 5", probs)
+        self.assertIn('acme--badstats/meta.json: "cost_usd" is required', probs)  # invalid value counts as missing
 
     def test_stats(self):
         st = showdown.stats({"usage": {"input_tokens": 10, "output_tokens": 100}, "latency": {"ttft_s": 1, "total_s": 5}, "cost_usd": 0.5})
@@ -85,6 +92,8 @@ class LoadTests(unittest.TestCase):
         self.assertIn("localStorage", html)
         self.assertIn("ArrowDown", html)  # key guard: stops arrows/Space scrolling the page around the game
         self.assertIn("preventDefault", html)
+        self.assertIn("touchstart", html)  # touch input is blocked inside games
+        self.assertIn("touch-action:none", html)
 
     def test_repo_folder_is_valid(self):
         self.assertEqual(showdown.check(), [])
@@ -128,6 +137,7 @@ class ShowdownServerTests(ServerCase):
         self.assertIn("line one\nline two", html)
         self.assertIn('data-src="/league/showdown/run/game/acme--a/"', html)
         self.assertIn("No results yet", html)
+        self.assertIn("Cost cap $5 per model", html)
         self.assertIn('/vendor/katex/katex.min.js', html)  # math typesetting loads on this page
         self.assertIn('/assets/math.js', html)
         self.assertIn("Reference answer</summary><pre data-math>It is &lt;42&gt;.</pre>", html)
