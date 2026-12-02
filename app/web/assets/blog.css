@@ -58,9 +58,13 @@
 .sd-ind:hover { border-color: var(--border-subtle); }
 .sd-ind.on { background: var(--accent-soft); }
 .sd-ind.na { color: var(--text-muted); cursor: pointer; }
-.sd-cost { flex-direction: row; font-size: 0.98rem; font-weight: 700; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
-.sd-cost b { color: var(--accent); font-weight: inherit; }
-.sd-cost s { text-decoration: none; color: var(--text-muted); opacity: .35; }
+.sd-cost svg { width: 36px; height: 36px; display: block; }
+.sd-cost span { font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.sd-cost.on span { color: var(--text-primary); }
+.bill { fill: var(--good-soft); stroke: var(--good); stroke-width: .9; }
+.bill-band { fill: none; stroke: var(--good); stroke-width: .5; opacity: .55; }
+.bill-seal { fill: var(--good); opacity: .8; }
+.bill-floor { stroke: var(--border-subtle); stroke-width: 1; stroke-linecap: round; }
 .sd-time svg { width: 34px; height: 37px; display: block; }
 .sd-time span { font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .sd-time.on span { color: var(--text-primary); }

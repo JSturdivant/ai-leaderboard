@@ -324,9 +324,21 @@ def time_fractions(times):
 def _dollars(level, cost, label, i):
     if level is None:
         return f'<button type="button" class="sd-ind sd-cost na" data-go="{i}" tabindex="-1" aria-label="Cost for {esc(label)}: not recorded">—</button>'
-    signs = f'<b>{"$" * level}</b><s>{"$" * (5 - level)}</s>'
-    tip = f"Cost {_cost(cost)}: {level} of 5, relative to the other models on this prompt"
-    return f'<button type="button" class="sd-ind sd-cost" data-go="{i}" tabindex="-1" title="{esc(tip)}" aria-label="{esc(label)}: {esc(tip)}">{signs}</button>'
+    tip = f"Cost {_cost(cost)}: a stack of {level} of 5, relative to the other models on this prompt"
+    return (f'<button type="button" class="sd-ind sd-cost" data-go="{i}" tabindex="-1" title="{esc(tip)}" aria-label="{esc(label)}: {esc(tip)}">'
+            f'{_bill_stack(level)}<span>{esc(_cost(cost))}</span></button>')
+
+
+def _bill_stack(level):
+    """A stack of `level` (1-5) dollar bills, bottom-aligned in a box tall enough for five, so taller = dearer."""
+    bills = []
+    for k in range(level):
+        y = 34 - 6 * (k + 1)
+        x = 4 + (1.2 if k % 2 else -0.6)  # a slightly uneven stack
+        bills.append(f'<g transform="translate({x:.1f} {y})"><rect class="bill" width="28" height="5.2" rx="1"/>'
+                     f'<rect class="bill-band" x="2" y="1.1" width="24" height="3" rx=".6"/>'
+                     f'<ellipse class="bill-seal" cx="14" cy="2.6" rx="3.2" ry="1.6"/></g>')
+    return f'<svg viewBox="0 0 36 36" aria-hidden="true" focusable="false"><line class="bill-floor" x1="2" y1="34.6" x2="34" y2="34.6"/>{"".join(bills)}</svg>'
 
 
 def _stopwatch(frac, secs, label, i):

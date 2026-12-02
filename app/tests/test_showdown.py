@@ -87,6 +87,7 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(showdown.cost_levels([None]), [None])
         self.assertEqual(showdown.time_fractions([2, 8, None]), [0.25, 1.0, None])
         self.assertEqual(showdown.time_fractions([0, None]), [1.0, None])
+        self.assertEqual([showdown._bill_stack(n).count('class="bill"') for n in range(1, 6)], [1, 2, 3, 4, 5])
 
     def test_find_rejects_traversal(self):
         self.assertIsNone(showdown.find("..", "acme--a", self.root))
@@ -156,7 +157,9 @@ class ShowdownServerTests(ServerCase):
         # model picker: Cost and Total time rows, one indicator per model (Model B recorded neither)
         self.assertIn('<span class="sd-row-label">Cost</span>', html)
         self.assertIn('<span class="sd-row-label">Total time</span>', html)
-        self.assertIn("<b>$</b><s>$$$$</s>", html)
+        haiku = html[html.index('id="haiku"'):html.index('id="game"')]
+        self.assertEqual(haiku.count('class="bill"'), 1)  # Model A, the only priced run: a stack of one bill
+        self.assertIn("Cost $0.0123: a stack of 1 of 5", haiku)
         self.assertIn("Total time 10.5 s: 100% of the slowest model", html)
         self.assertIn("Cost for Model B: not recorded", html)
         self.assertIn("Total time for Model B: not recorded", html)

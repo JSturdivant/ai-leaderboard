@@ -72,7 +72,7 @@ Record these for every run; any that are missing are simply not shown.
 | `latency.tokens_per_s` | optional; if omitted the site computes `output_tokens / (total_s - ttft_s)` |
 | `cost_usd` | what the request actually cost in USD (e.g. OpenRouter's `usage.cost`), not an estimate from list price |
 
-The model picker above each prompt's results also compares runs at a glance: a **Cost** row (1 to 5 `$`, on a log
+The model picker above each prompt's results also compares runs at a glance: a **Cost** row (a stack of 1 to 5 dollar bills, on a log
 scale from the cheapest to the dearest run on that prompt) and a **Total time** row (a stopwatch whose ring fills to that
 run's `latency.total_s` as a share of the slowest run on that prompt). Both come from `cost_usd` and `latency.total_s`.
 
