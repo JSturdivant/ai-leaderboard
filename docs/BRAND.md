@@ -1,13 +1,15 @@
 # Brand
 
-**Name:** Modelfit (wordmark lowercase: `model` + `fit` in the brand gradient).
+**Name:** League of Models, short form **L.O.M.** (wordmark: `League of` + `Models` in the brand gradient; the header
+switches to `L.O.` + `M.` under 1100px). The internal/backend name stays **Modelfit**: package, env vars, HTTP headers,
+URLs, API and MCP identifiers are unchanged.
 **Promise:** the right model for every job, at the right price.
 **Tagline options:** "Ship on the frontier, not on habit." · "Every slot, the best model its budget can buy."
 
 ## Mark
 
-A rounded square in the brand gradient holding a white stepped line rising to a dot: the efficiency frontier
-ending in the pick. Files: `app/web/assets/favicon.svg`; inline in every page header (`.brand-mark`).
+A rounded square in the brand gradient holding a white three-step podium (side steps at 72% opacity) under a
+star: the league table and its leader. Files: `app/web/assets/favicon.svg`; inline in every page header (`.brand-mark`).
 Keep clear space of one mark-height-quarter around it; never recolour the inside.
 
 ## Colour
