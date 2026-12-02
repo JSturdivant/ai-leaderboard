@@ -19,7 +19,8 @@
   },
   "latency": {
     "ttft_s": 134.917,
-    "total_s": 230.83
+    "total_s": 230.83,
+    "tokens_per_s": 144.2
   },
   "cost_usd": 0.06697,
   "notes": "Extracted index.html from the Markdown code fence."

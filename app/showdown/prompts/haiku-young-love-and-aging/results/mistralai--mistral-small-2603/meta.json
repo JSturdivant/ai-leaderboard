@@ -16,7 +16,8 @@
   },
   "latency": {
     "ttft_s": 0.677,
-    "total_s": 1.89
+    "total_s": 1.89,
+    "tokens_per_s": 73.5
   },
   "cost_usd": 8.79e-05
 }
