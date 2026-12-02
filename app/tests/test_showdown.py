@@ -1,0 +1,140 @@
+"""League of Models Showdown: artifact folder loading, the page, and sandboxed app serving."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from modelfit import showdown
+from tests.test_server import Client, ServerCase
+
+
+def make_folder(root):
+    p = root / "prompts"
+    for pid, kind, order in (("haiku", "text", 1), ("game", "html", 2), ("empty", "text", 3)):
+        (p / pid / "results").mkdir(parents=True)
+        (p / pid / "prompt.json").write_text(json.dumps({"title": pid.title() + " <prompt>", "kind": kind, "order": order}))
+        (p / pid / "prompt.md").write_text(f"Do the {pid} thing.")
+    for rid, label, order in (("acme--b", "Model B", 2), ("acme--a", "Model A <x>", 1)):
+        r = p / "haiku" / "results" / rid
+        r.mkdir()
+        (r / "meta.json").write_text(json.dumps({"model": rid.replace("--", "/"), "label": label, "order": order}))
+        (r / "output.md").write_text("line one\nline two\n\n<script>alert(1)</script>")
+    r = p / "game" / "results" / "acme--a"
+    r.mkdir()
+    (r / "meta.json").write_text(json.dumps({"model": "acme/a", "label": "Model A"}))
+    (r / "index.html").write_text("<!DOCTYPE html><html><head><title>g</title></head><body><canvas></canvas></body></html>")
+    bad = p / "haiku" / "results" / "Bad Name"  # invalid id: ignored by load(), reported by check()
+    bad.mkdir()
+    (bad / "meta.json").write_text("{}")
+    nometa = p / "game" / "results" / "acme--nometa"
+    nometa.mkdir()
+    (nometa / "index.html").write_text("<html></html>")
+
+
+class LoadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        make_folder(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_load_orders_and_skips_invalid(self):
+        ps = showdown.load(self.root)
+        self.assertEqual([p["id"] for p in ps], ["haiku", "game", "empty"])
+        self.assertEqual([r["id"] for r in ps[0]["results"]], ["acme--a", "acme--b"])
+        self.assertEqual([r["kind"] for r in ps[1]["results"]], ["html"])
+        self.assertEqual(ps[2]["results"], [])
+
+    def test_check_reports_problems(self):
+        probs = "\n".join(showdown.check(self.root))
+        self.assertIn("Bad Name: folder name", probs)
+        self.assertIn("acme--nometa/meta.json", probs)
+        self.assertIn("Bad Name: needs one of", probs)
+
+    def test_find_rejects_traversal(self):
+        self.assertIsNone(showdown.find("..", "acme--a", self.root))
+        self.assertIsNone(showdown.find("game", "../../haiku", self.root))
+        self.assertEqual(showdown.find("game", "acme--a", self.root)["kind"], "html")
+
+    def test_shim_goes_inside_head(self):
+        html = showdown.app_html(showdown.find("game", "acme--a", self.root)).decode()
+        self.assertTrue(html.startswith("<!DOCTYPE html><html><head><script>"))
+        self.assertIn("localStorage", html)
+
+    def test_repo_folder_is_valid(self):
+        self.assertEqual(showdown.check(), [])
+        self.assertGreaterEqual(len(showdown.load()), 3)
+
+
+class ShowdownServerTests(ServerCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tmp = tempfile.TemporaryDirectory()
+        make_folder(Path(cls.tmp.name))
+        cls.dir_patch = mock.patch.object(showdown, "SHOWDOWN_DIR", Path(cls.tmp.name))
+        cls.dir_patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir_patch.stop()
+        cls.tmp.cleanup()
+        super().tearDownClass()
+
+    def setUp(self):
+        self.c = Client(self.port)
+
+    def test_league_overview(self):
+        st, body, _ = self.c.call("GET", "/league")
+        self.assertEqual(st, 200)
+        html = body.decode()
+        self.assertIn("League of Models", html)
+        self.assertIn('href="/league/showdown"', html)
+        self.assertIn('href="/league/blog"', html)
+
+    def test_showdown_page(self):
+        st, body, resp = self.c.call("GET", "/league/showdown")
+        self.assertEqual(st, 200)
+        self.assertIn("frame-ancestors 'none'", resp.getheader("Content-Security-Policy"))
+        html = body.decode()
+        self.assertIn('id="haiku"', html)
+        self.assertIn("Model A &lt;x&gt;", html)
+        self.assertNotIn("<script>alert(1)", html)
+        self.assertIn("line one\nline two", html)
+        self.assertIn('data-src="/league/showdown/run/game/acme--a/"', html)
+        self.assertIn("No results yet", html)
+        self.assertLess(html.index("Model A &lt;x&gt;"), html.index("Model B"))
+
+    def test_app_served_sandboxed(self):
+        st, body, resp = self.c.call("GET", "/league/showdown/run/game/acme--a/")
+        self.assertEqual(st, 200)
+        csp = resp.getheader("Content-Security-Policy")
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("connect-src 'none'", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        self.assertEqual(resp.getheader("X-Frame-Options"), "SAMEORIGIN")
+        self.assertIn(b"<canvas>", body)
+        # the next response on the same handler gets the normal policy back
+        self.assertIn("frame-ancestors 'none'", self.c.call("GET", "/league/showdown")[2].getheader("Content-Security-Policy"))
+
+    def test_app_redirects_to_slash_and_source_is_plain(self):
+        st, _, resp = self.c.call("GET", "/league/showdown/run/game/acme--a")
+        self.assertEqual(st, 302)
+        self.assertEqual(resp.getheader("Location"), "/league/showdown/run/game/acme--a/")
+        st, body, resp = self.c.call("GET", "/league/showdown/source/game/acme--a")
+        self.assertEqual(st, 200)
+        self.assertIn("text/plain", resp.getheader("Content-Type"))
+        self.assertIn(b"<canvas>", body)
+
+    def test_missing_and_text_results_404(self):
+        for path in ("/league/showdown/run/game/nope/", "/league/showdown/run/haiku/acme--a/", "/league/showdown/run/../x/",
+                     "/league/showdown/source/game/acme--nometa", "/league/nope", "/league/showdown/extra"):
+            self.assertEqual(self.c.call("GET", path)[0], 404, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

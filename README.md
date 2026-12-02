@@ -18,7 +18,10 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
 * **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
-* **Blog:** `/blog`, public and free: live-generated posts on current rankings, model economics, use-case guides and per-model spotlights.
+* **League of Models:** `/league`, public and free. **Blog** (`/league/blog`): live-generated posts on current
+  rankings, model economics, use-case guides and per-model spotlights. **Showdown** (`/league/showdown`): standard
+  prompts given to many models, each with a carousel of results (text, or web apps run in a sandboxed iframe).
+  Results are files under `app/showdown/` (format in `app/showdown/README.md`; check with `python3 -m modelfit.showdown`).
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** pick the routers and lab APIs a workspace may buy through (OpenRouter, Nous Portal,
   Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…) under Settings → Approved providers (owners and admins).
