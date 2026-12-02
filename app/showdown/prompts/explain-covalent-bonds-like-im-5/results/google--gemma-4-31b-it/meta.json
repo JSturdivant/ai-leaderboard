@@ -1,0 +1,23 @@
+{
+  "model": "google/gemma-4-31b-it",
+  "label": "Gemma 4 31B",
+  "vendor": "Google",
+  "generated_at": "2026-12-02T20:18:08Z",
+  "provider": "NextBit",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 24,
+    "output_tokens": 167,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "ttft_s": 0.937,
+    "total_s": 2.02,
+    "tokens_per_s": 82.7
+  },
+  "cost_usd": 6e-05
+}

@@ -1,0 +1,23 @@
+{
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "label": "DeepSeek V4 Pro",
+  "vendor": "DeepSeek",
+  "generated_at": "2026-12-02T20:18:27Z",
+  "provider": "Together",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 15,
+    "output_tokens": 410,
+    "reasoning_tokens": 253
+  },
+  "latency": {
+    "ttft_s": 4.935,
+    "total_s": 7.7,
+    "tokens_per_s": 53.2
+  },
+  "cost_usd": 0.001643
+}
