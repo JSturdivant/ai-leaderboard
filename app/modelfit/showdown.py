@@ -18,6 +18,7 @@ sandboxed iframe that loads only when the viewer clicks Run.
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -303,6 +304,75 @@ def _slide(p, r, i, n):
             f'{head}{body}{notes}{_stats_bar(r["stats"])}</div>')
 
 
+# ── model picker: a chip per model, with Cost ($ to $$$$$) and Total time (stopwatch ring) beneath it ──────────
+def cost_levels(costs):
+    """1-5 dollar signs per cost, relative to the other models on the same prompt (None where unknown). Costs often
+    differ by orders of magnitude, so the scale is logarithmic between the cheapest and the dearest run."""
+    paid = [c for c in costs if c]  # a free ($0) run is simply the cheapest, and stays out of the log range
+    if not paid:
+        return [None if c is None else 1 for c in costs]
+    lo, hi = math.log(min(paid)), math.log(max(paid))
+    return [None if c is None else 1 if not c or hi - lo < 1e-12 else 1 + round(4 * (math.log(c) - lo) / (hi - lo)) for c in costs]
+
+
+def time_fractions(times):
+    """Each run's total time as a share of the slowest run on the same prompt (None where unknown)."""
+    hi = max((t for t in times if t is not None), default=0)
+    return [None if t is None else (t / hi if hi > 0 else 1.0) for t in times]
+
+
+def _dollars(level, cost, label, i):
+    if level is None:
+        return f'<button type="button" class="sd-ind sd-cost na" data-go="{i}" tabindex="-1" aria-label="Cost for {esc(label)}: not recorded">—</button>'
+    tip = f"Cost {_cost(cost)}: a stack of {level} of 5, relative to the other models on this prompt"
+    return (f'<button type="button" class="sd-ind sd-cost" data-go="{i}" tabindex="-1" title="{esc(tip)}" aria-label="{esc(label)}: {esc(tip)}">'
+            f'{_bill_stack(level)}<span>{esc(_cost(cost))}</span></button>')
+
+
+def _bill_stack(level):
+    """A stack of `level` (1-5) dollar bills, bottom-aligned in a box tall enough for five, so taller = dearer."""
+    bills = []
+    for k in range(level):
+        y = 34 - 6 * (k + 1)
+        x = 4 + (1.2 if k % 2 else -0.6)  # a slightly uneven stack
+        bills.append(f'<g transform="translate({x:.1f} {y})"><rect class="bill" width="28" height="5.2" rx="1"/>'
+                     f'<rect class="bill-band" x="2" y="1.1" width="24" height="3" rx=".6"/>'
+                     f'<ellipse class="bill-seal" cx="14" cy="2.6" rx="3.2" ry="1.6"/></g>')
+    return f'<svg viewBox="0 0 36 36" aria-hidden="true" focusable="false"><line class="bill-floor" x1="2" y1="34.6" x2="34" y2="34.6"/>{"".join(bills)}</svg>'
+
+
+def _stopwatch(frac, secs, label, i):
+    if frac is None:
+        return f'<button type="button" class="sd-ind sd-time na" data-go="{i}" tabindex="-1" aria-label="Total time for {esc(label)}: not recorded">—</button>'
+    circ = 2 * math.pi * 15
+    arc = max(frac, 0.03) * circ
+    ang = math.radians(360 * frac - 90)
+    hx, hy = 20 + 9 * math.cos(ang), 25 + 9 * math.sin(ang)
+    svg = (f'<svg viewBox="0 0 40 44" aria-hidden="true" focusable="false">'
+           f'<rect class="sw-crown" x="16.5" y="2" width="7" height="3.5" rx="1.2"/><rect class="sw-crown" x="18.8" y="5" width="2.4" height="4"/>'
+           f'<rect class="sw-crown" x="31" y="10" width="3.2" height="2.6" rx="1" transform="rotate(45 32.6 11.3)"/>'
+           f'<circle class="sw-track" cx="20" cy="25" r="15"/>'
+           f'<circle class="sw-ring" cx="20" cy="25" r="15" stroke-dasharray="{arc:.2f} {circ:.2f}" transform="rotate(-90 20 25)"/>'
+           f'<circle class="sw-face" cx="20" cy="25" r="11.5"/>'
+           f'<line class="sw-hand" x1="20" y1="25" x2="{hx:.2f}" y2="{hy:.2f}"/><circle class="sw-pin" cx="20" cy="25" r="1.6"/></svg>')
+    tip = f"Total time {_secs(secs)}: {frac:.0%} of the slowest model on this prompt"
+    return (f'<button type="button" class="sd-ind sd-time" data-go="{i}" tabindex="-1" title="{esc(tip)}" aria-label="{esc(label)}: {esc(tip)}">'
+            f'{svg}<span>{esc(_secs(secs))}</span></button>')
+
+
+def _model_grid(results):
+    levels = cost_levels([r["stats"]["cost_usd"] for r in results])
+    fracs = time_fractions([r["stats"]["total_s"] for r in results])
+    cols = len(results)
+    chips = "".join(f'<button type="button" class="chip" data-go="{i}">{esc(r["label"])}</button>' for i, r in enumerate(results))
+    costs = "".join(_dollars(levels[i], r["stats"]["cost_usd"], r["label"], i) for i, r in enumerate(results))
+    times = "".join(_stopwatch(fracs[i], r["stats"]["total_s"], r["label"], i) for i, r in enumerate(results))
+    return (f'<div class="carousel-models" style="--cols:{cols}">'
+            f'<span class="sd-row-label" aria-hidden="true"></span>{chips}'
+            f'<span class="sd-row-label">Cost</span>{costs}'
+            f'<span class="sd-row-label">Total time</span>{times}</div>')
+
+
 def _prompt_section(p):
     n = len(p["results"])
     long = len(p["prompt"]) > 400
@@ -312,9 +382,9 @@ def _prompt_section(p):
         on = ' class="on"'
         dots = "".join(f'<button type="button" data-go="{i}" aria-label="Show {esc(r["label"])}"{"" if i else on}></button>'
                        for i, r in enumerate(p["results"]))
-        models = "".join(f'<button type="button" class="chip" data-go="{i}">{esc(r["label"])}</button>' for i, r in enumerate(p["results"]))
+        models = _model_grid(p["results"])
         carousel = (f'<div class="carousel" data-carousel aria-roledescription="carousel" aria-label="Results for {esc(p["title"])}">'
-                    f'<div class="carousel-models">{models}</div>'
+                    f'{models}'
                     f'<div class="carousel-track">{"".join(_slide(p, r, i, n) for i, r in enumerate(p["results"], 1))}</div>'
                     f'<div class="carousel-nav"><button type="button" class="btn btn-ghost" data-prev aria-label="Previous result">←</button>'
                     f'<div class="carousel-dots">{dots}</div><button type="button" class="btn btn-ghost" data-next aria-label="Next result">→</button></div></div>')

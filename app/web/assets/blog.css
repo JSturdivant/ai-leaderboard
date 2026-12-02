@@ -51,7 +51,29 @@
 .prompt-box { margin: 12px 0 18px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-input); }
 .prompt-box summary { cursor: pointer; padding: 10px 14px; font-size: 0.85rem; font-weight: 600; color: var(--text-secondary); }
 .prompt-box pre { margin: 0; padding: 0 14px 14px; white-space: pre-wrap; word-break: break-word; font-size: 0.86rem; line-height: 1.55; max-height: 420px; overflow: auto; }
-.carousel-models { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.carousel-models { display: grid; grid-template-columns: auto repeat(var(--cols, 5), minmax(78px, 1fr)); align-items: center; gap: 6px 6px; margin-bottom: 12px; overflow-x: auto; padding-bottom: 2px; }
+.carousel-models .chip { width: 100%; line-height: 1.25; padding: 6px 8px; }
+.sd-row-label { font-size: 0.66rem; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--text-muted); padding-right: 6px; white-space: nowrap; }
+.sd-ind { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: 100%; min-height: 30px; padding: 4px 2px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.sd-ind:hover { border-color: var(--border-subtle); }
+.sd-ind.on { background: var(--accent-soft); }
+.sd-ind.na { color: var(--text-muted); cursor: pointer; }
+.sd-cost svg { width: 36px; height: 36px; display: block; }
+.sd-cost span { font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.sd-cost.on span { color: var(--text-primary); }
+.bill { fill: var(--good-soft); stroke: var(--good); stroke-width: .9; }
+.bill-band { fill: none; stroke: var(--good); stroke-width: .5; opacity: .55; }
+.bill-seal { fill: var(--good); opacity: .8; }
+.bill-floor { stroke: var(--border-subtle); stroke-width: 1; stroke-linecap: round; }
+.sd-time svg { width: 34px; height: 37px; display: block; }
+.sd-time span { font-size: 0.72rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.sd-time.on span { color: var(--text-primary); }
+.sw-crown { fill: var(--text-muted); }
+.sw-track { fill: none; stroke: var(--border-subtle); stroke-width: 3.5; }
+.sw-ring { fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; }
+.sw-face { fill: var(--bg-card, transparent); stroke: var(--text-muted); stroke-width: 1.2; }
+.sw-hand { stroke: var(--text-primary); stroke-width: 1.8; stroke-linecap: round; }
+.sw-pin { fill: var(--text-primary); }
 .chip { border: 1px solid var(--border-subtle); background: transparent; color: var(--text-secondary); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 0.82rem; cursor: pointer; }
 .chip.on { border-color: var(--accent); color: var(--text-primary); background: var(--accent-soft); }
 /* overflow hidden: slides move only via the buttons (scrollTo still works), never by keys, swipes or trackpad */
