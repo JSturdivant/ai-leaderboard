@@ -1,3 +1,3 @@
-First blush, endless youth —
-the same sunset now softens
-into silvered vows.
+First kiss by the lake,  
+fifty years of holding hands—  
+our wrinkles still smile.

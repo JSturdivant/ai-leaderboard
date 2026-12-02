@@ -1,3 +1,3 @@
-Gray hairs intertwine—
-we kissed at dusk, seventeen;
-now the dusk is us.
+Cherry blossoms fall—
+her gray braid on his shoulder,
+young as that first spring

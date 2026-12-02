@@ -2,22 +2,22 @@
   "model": "mistralai/mistral-small-2603",
   "label": "Mistral Small",
   "vendor": "Mistral",
-  "generated_at": "2026-12-02T15:23:01Z",
+  "generated_at": "2026-12-02T17:18:00Z",
   "provider": "Mistral",
   "params": {
     "temperature": 1.0,
-    "max_tokens": 4000,
+    "max_tokens": 2000,
     "stream": true
   },
   "usage": {
-    "input_tokens": 30,
-    "output_tokens": 254,
+    "input_tokens": 40,
+    "output_tokens": 142,
     "reasoning_tokens": 0
   },
   "latency": {
-    "ttft_s": 0.583,
-    "total_s": 2.54,
-    "tokens_per_s": 100.0
+    "ttft_s": 0.685,
+    "total_s": 1.69,
+    "tokens_per_s": 84.1
   },
-  "cost_usd": 0.000157
+  "cost_usd": 9.12e-05
 }

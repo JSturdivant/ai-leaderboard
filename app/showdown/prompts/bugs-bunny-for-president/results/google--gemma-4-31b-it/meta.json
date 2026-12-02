@@ -2,22 +2,22 @@
   "model": "google/gemma-4-31b-it",
   "label": "Gemma 4 31B",
   "vendor": "Google",
-  "generated_at": "2026-12-02T15:23:04Z",
-  "provider": "Friendli",
+  "generated_at": "2026-12-02T17:18:02Z",
+  "provider": "CoreWeave",
   "params": {
     "temperature": 1.0,
-    "max_tokens": 4000,
+    "max_tokens": 2000,
     "stream": true
   },
   "usage": {
-    "input_tokens": 27,
-    "output_tokens": 165,
+    "input_tokens": 37,
+    "output_tokens": 117,
     "reasoning_tokens": 0
   },
   "latency": {
-    "ttft_s": 0.483,
-    "total_s": 2.37,
-    "tokens_per_s": 69.6
+    "ttft_s": 0.406,
+    "total_s": 2.41,
+    "tokens_per_s": 48.6
   },
-  "cost_usd": 7e-05
+  "cost_usd": 4.348e-05
 }

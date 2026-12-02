@@ -2,22 +2,22 @@
   "model": "google/gemma-4-31b-it",
   "label": "Gemma 4 31B",
   "vendor": "Google",
-  "generated_at": "2026-12-02T15:22:35Z",
-  "provider": "DeepInfra",
+  "generated_at": "2026-12-02T17:17:38Z",
+  "provider": "NextBit",
   "params": {
     "temperature": 1.0,
-    "max_tokens": 4000,
+    "max_tokens": 2000,
     "stream": true
   },
   "usage": {
-    "input_tokens": 28,
+    "input_tokens": 29,
     "output_tokens": 21,
     "reasoning_tokens": 0
   },
   "latency": {
-    "ttft_s": 0.618,
-    "total_s": 0.85,
-    "tokens_per_s": 24.7
+    "ttft_s": 0.872,
+    "total_s": 1.08,
+    "tokens_per_s": 19.4
   },
-  "cost_usd": 1.4e-05
+  "cost_usd": 1.0765e-05
 }

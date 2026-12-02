@@ -1,3 +1,3 @@
-Blushing, eager hearts,
-Silver hair and wrinkled hands,
-Love stays just the same.
+Blushing, youthful glow,
+Now two silver heads lean in,
+Still the same heartbeat.
