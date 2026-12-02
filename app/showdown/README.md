@@ -48,10 +48,30 @@ showdown/
   "generated_at": "2026-12-02T15:04:05Z",
   "provider": "OpenRouter",
   "params": {"temperature": 1.0, "reasoning": "default", "max_tokens": 64000},
+  "usage": {"input_tokens": 412, "output_tokens": 9873, "reasoning_tokens": 2210},
+  "latency": {"ttft_s": 1.84, "total_s": 96.2},
+  "cost_usd": 0.2468,
   "order": 10,
   "notes": "Optional, shown under the result. E.g. 'Stripped the ```html fence from the reply.'"
 }
 ```
+
+### Run stats (shown at the bottom of each result)
+
+Record these for every run; any that are missing are simply not shown.
+
+| field | meaning |
+|---|---|
+| `usage.input_tokens` | prompt tokens billed |
+| `usage.output_tokens` | completion tokens billed, **including** reasoning tokens |
+| `usage.reasoning_tokens` | of those, hidden reasoning/thinking tokens (0 or omit if none) |
+| `latency.ttft_s` | seconds from sending the request to the first streamed token (needs streaming) |
+| `latency.total_s` | seconds from sending the request to the last token |
+| `latency.tokens_per_s` | optional; if omitted the site computes `output_tokens / (total_s - ttft_s)` |
+| `cost_usd` | what the request actually cost in USD (e.g. OpenRouter's `usage.cost`), not an estimate from list price |
+
+All values are non-negative numbers. Take tokens and cost from the provider's response, not a local tokenizer.
+Measure latency on the client around a single streamed request (no retries; a retried run is a new run).
 
 `model` is required; `label` (display name) is strongly recommended. `vendor`, `generated_at` and `notes` are
 shown; `provider`, `params` and anything else are kept for the record (and the future A/B mode). `order` sorts the

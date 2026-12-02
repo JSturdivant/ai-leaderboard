@@ -19,7 +19,11 @@ def make_folder(root):
     for rid, label, order in (("acme--b", "Model B", 2), ("acme--a", "Model A <x>", 1)):
         r = p / "haiku" / "results" / rid
         r.mkdir()
-        (r / "meta.json").write_text(json.dumps({"model": rid.replace("--", "/"), "label": label, "order": order}))
+        meta = {"model": rid.replace("--", "/"), "label": label, "order": order}
+        if rid == "acme--a":
+            meta.update(usage={"input_tokens": 12, "output_tokens": 1200, "reasoning_tokens": 300},
+                        latency={"ttft_s": 0.5, "total_s": 10.5}, cost_usd=0.0123)
+        (r / "meta.json").write_text(json.dumps(meta))
         (r / "output.md").write_text("line one\nline two\n\n<script>alert(1)</script>")
     r = p / "game" / "results" / "acme--a"
     r.mkdir()
@@ -28,6 +32,10 @@ def make_folder(root):
     bad = p / "haiku" / "results" / "Bad Name"  # invalid id: ignored by load(), reported by check()
     bad.mkdir()
     (bad / "meta.json").write_text("{}")
+    badstats = p / "game" / "results" / "acme--badstats"
+    badstats.mkdir()
+    (badstats / "meta.json").write_text(json.dumps({"model": "acme/x", "usage": {"output_tokens": "lots"}, "latency": 3, "cost_usd": -1}))
+    (badstats / "index.html").write_text("<html></html>")
     nometa = p / "game" / "results" / "acme--nometa"
     nometa.mkdir()
     (nometa / "index.html").write_text("<html></html>")
@@ -46,7 +54,7 @@ class LoadTests(unittest.TestCase):
         ps = showdown.load(self.root)
         self.assertEqual([p["id"] for p in ps], ["haiku", "game", "empty"])
         self.assertEqual([r["id"] for r in ps[0]["results"]], ["acme--a", "acme--b"])
-        self.assertEqual([r["kind"] for r in ps[1]["results"]], ["html"])
+        self.assertEqual([r["id"] for r in ps[1]["results"]], ["acme--badstats", "acme--a"])  # by label: "acme/x" < "Model A"
         self.assertEqual(ps[2]["results"], [])
 
     def test_check_reports_problems(self):
@@ -54,6 +62,16 @@ class LoadTests(unittest.TestCase):
         self.assertIn("Bad Name: folder name", probs)
         self.assertIn("acme--nometa/meta.json", probs)
         self.assertIn("Bad Name: needs one of", probs)
+        self.assertIn('"usage.output_tokens" must be a non-negative number', probs)
+        self.assertIn('"latency" must be an object', probs)
+        self.assertIn('"cost_usd" must be a non-negative number', probs)
+
+    def test_stats(self):
+        st = showdown.stats({"usage": {"input_tokens": 10, "output_tokens": 100}, "latency": {"ttft_s": 1, "total_s": 5}, "cost_usd": 0.5})
+        self.assertEqual(st["tokens_per_s"], 25.0)  # 100 tokens over 4 s of generation
+        self.assertEqual(showdown.stats({"latency": {"tokens_per_s": 80, "total_s": 2}, "usage": {"output_tokens": 10}})["tokens_per_s"], 80)
+        bad = showdown.stats({"usage": {"input_tokens": True, "output_tokens": -3}, "cost_usd": "1"})
+        self.assertEqual({k for k, v in bad.items() if v is not None}, set())
 
     def test_find_rejects_traversal(self):
         self.assertIsNone(showdown.find("..", "acme--a", self.root))
@@ -108,6 +126,10 @@ class ShowdownServerTests(ServerCase):
         self.assertIn('data-src="/league/showdown/run/game/acme--a/"', html)
         self.assertIn("No results yet", html)
         self.assertLess(html.index("Model A &lt;x&gt;"), html.index("Model B"))
+        for bit in ("<dt>Tokens</dt><dd>12 in · 1,200 out (300 reasoning)</dd>", "<dt>Speed</dt><dd>120 tok/s</dd>",
+                    "<dt>First token</dt><dd>500 ms</dd>", "<dt>Total time</dt><dd>10.5 s</dd>", "<dt>Cost</dt><dd>$0.0123</dd>"):
+            self.assertIn(bit, html)
+        self.assertIn("Run stats not recorded", html)  # Model B recorded none
 
     def test_app_served_sandboxed(self):
         st, body, resp = self.c.call("GET", "/league/showdown/run/game/acme--a/")
