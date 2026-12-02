@@ -1,0 +1,23 @@
+{
+  "model": "anthropic/claude-opus-5.5",
+  "label": "Claude Opus 5.5",
+  "vendor": "Anthropic",
+  "generated_at": "2026-12-02T15:19:16Z",
+  "provider": "Anthropic",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 27,
+    "output_tokens": 725,
+    "reasoning_tokens": 525
+  },
+  "latency": {
+    "ttft_s": 7.738,
+    "total_s": 8.38
+  },
+  "cost_usd": 0.014608,
+  "notes": "Cost computed from Anthropic list price (account routes this model through its own Anthropic key; OpenRouter reported $0)."
+}

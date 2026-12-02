@@ -1,0 +1,23 @@
+{
+  "model": "deepseek/deepseek-v4-pro-0813",
+  "label": "DeepSeek V4 Pro",
+  "vendor": "DeepSeek",
+  "generated_at": "2026-12-02T15:32:54Z",
+  "provider": "CoreWeave",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 42000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 745,
+    "output_tokens": 32901,
+    "reasoning_tokens": 22256
+  },
+  "latency": {
+    "ttft_s": 203.128,
+    "total_s": 251.8
+  },
+  "cost_usd": 0.131264,
+  "notes": "Extracted index.html from the Markdown code fence."
+}

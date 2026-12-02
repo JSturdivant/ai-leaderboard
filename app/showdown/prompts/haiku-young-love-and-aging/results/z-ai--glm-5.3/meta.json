@@ -1,0 +1,22 @@
+{
+  "model": "z-ai/glm-5.3",
+  "label": "GLM-5.3",
+  "vendor": "Z.ai",
+  "generated_at": "2026-12-02T15:19:26Z",
+  "provider": "Relace",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 27,
+    "output_tokens": 1689,
+    "reasoning_tokens": 1479
+  },
+  "latency": {
+    "ttft_s": 9.799,
+    "total_s": 9.8
+  },
+  "cost_usd": 0.002231
+}

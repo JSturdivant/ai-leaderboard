@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>KEPLER DRIFT</title>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            overflow: hidden; background-color: #050508;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            color: #00f2ff; user-select: none;
+        }
+        canvas { display: block; touch-action: none; }
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; display: flex; flex-direction: column;
+            justify-content: space-between; padding: 20px; box-sizing: border-box;
+        }
+        .hud-top { display: flex; justify-content: space-between; font-weight: bold; font-size: 18px; text-shadow: 0 0 10px #00f2ff; }
+        .hud-bottom { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+        #heat-container { width: 200px; height: 12px; background: rgba(0, 242, 255, 0.2); border: 1px solid #00f2ff; position: relative; }
+        #heat-bar { height: 100%; width: 0%; background: #00f2ff; transition: width 0.1s; }
+        #heat-bar.overheat { background: #ff3300; box-shadow: 0 0 10px #ff3300; }
+        
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; pointer-events: all;
+            text-align: center; transition: opacity 0.3s;
+        }
+        .hidden { display: none !important; opacity: 0; }
+        h1 { font-size: 64px; margin: 0; letter-spacing: 10px; text-shadow: 0 0 20px #00f2ff; }
+        .btn {
+            margin-top: 20px; padding: 15px 40px; background: transparent;
+            border: 2px solid #00f2ff; color: #00f2ff; cursor: pointer;
+            font-size: 20px; text-transform: uppercase; letter-spacing: 2px;
+            transition: 0.2s;
+        }
+        .btn:hover { background: #00f2ff; color: #000; box-shadow: 0 0 20px #00f2ff; }
+        .upgrade-grid { display: flex; gap: 20px; margin-top: 30px; }
+        .upgrade-card {
+            padding: 20px; border: 1px solid #00f2ff; width: 180px; cursor: pointer;
+            transition: 0.2s; background: rgba(0, 242, 255, 0.05);
+        }
+        .upgrade-card:hover { background: rgba(0, 242, 255, 0.2); transform: translateY(-5px); }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <div id="ui-layer">
+        <div class="hud-top">
+            <div>SCORE: <span id="score">0</span> | HIGH: <span id="highscore">0</span></div>
+            <div>WAVE: <span id="wave">1</span> | HULL: <span id="hull">3</span>/3</div>
+        </div>
+        <div class="hud-bottom">
+            <div>CRYSTALS: <span id="crystals">0</span></div>
+            <div id="heat-container"><div id="heat-bar"></div></div>
+        </div>
+    </div>
+
+    <div id="screen-start" class="overlay">
+        <h1>KEPLER DRIFT</h1>
+        <p>W/UP: THRUST | A,D/LEFT,RIGHT: ROTATE | SPACE: FIRE | M: MUTE</p>
+        <button class="btn" onclick="game.start()">Initiate Launch</button>
+    </div>
+
+    <div id="screen-upgrade" class="overlay hidden">
+        <h1>SYSTEM UPGRADE</h1>
+        <p>Spend crystals to enhance your ship</p>
+        <div class="upgrade-grid" id="upgrade-options"></div>
+    </div>
+
+    <div id="screen-gameover" class="overlay hidden">
+        <h1>SHIP DESTROYED</h1>
+        <p>Final Score: <span id="final-score">0</span></p>
+        <button class="btn" onclick="location.reload()">Reboot System</button>
+    </div>
+
+    <script>
+        /** AUDIO ENGINE **/
+        const AudioEngine = {
+            ctx: null,
+            muted: false,
+            init() {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            },
+            play(type) {
+                if (!this.ctx || this.muted) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                const now = this.ctx.currentTime;
+
+                switch(type) {
+                    case 'laser':
+                        osc.type = 'square';
+                        osc.frequency.setValueAtTime(880, now);
+                        osc.frequency.exponentialRampToValueAtTime(110, now + 0.1);
+                        gain.gain.setValueAtTime(0.1, now);
+                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                        osc.start(); osc.stop(now + 0.1);
+                        break;
+                    case 'explosion':
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(100, now);
+                        osc.frequency.linearRampToValueAtTime(10, now + 0.3);
+                        gain.gain.setValueAtTime(0.2, now);
+                        gain.gain.linearRampToValueAtTime(0, now + 0.3);
+                        osc.start(); osc.stop(now + 0.3);
+                        break;
+                    case 'pickup':
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(440, now);
+                        osc.frequency.exponentialRampToValueAtTime(880, now + 0.1);
+                        gain.gain.setValueAtTime(0.1, now);
+                        gain.gain.exponentialRampToValueAtTime(0, now + 0.1);
+                        osc.start(); osc.stop(now + 0.1);
+                        break;
+                    case 'overheat':
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(220, now);
+                        gain.gain.setValueAtTime(0.1, now);
+                        gain.gain.linearRampToValueAtTime(0, now + 0.2);
+                        osc.start(); osc.stop(now + 0.2);
+                        break;
+                }
+            }
+        };
+
+        /** GAME CONSTANTS & STATE **/
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const STATE = { START: 0, PLAYING: 1, UPGRADE: 2, GAMEOVER: 3 };
+        
+        const game = {
+            state: STATE.START,
+            score: 0,
+            highscore: localStorage.getItem('kepler_highscore') || 0,
+            crystals: 0,
+            wave: 1,
+            hull: 3,
+            shake: 0,
+            freeze: 0,
+            width: 0, height: 0,
+            lastTime: 0,
+            
+            init() {
+                this.resize();
+                window.addEventListener('resize', () => this.resize());
+                document.getElementById('highscore').innerText = this.highscore;
+                requestAnimationFrame((t) => this.loop(t));
+            },
+            resize() {
+                const dpr = window.devicePixelRatio || 1;
+                this.width = window.innerWidth;
+                this.height = window.innerHeight;
+                canvas.width = this.width * dpr;
+                canvas.height = this.height * dpr;
+                ctx.scale(dpr, dpr);
+                canvas.style.width = this.width + 'px';
+                canvas.style.height = this.height + 'px';
+            },
+            start() {
+                AudioEngine.init();
+                this.state = STATE.PLAYING;
+                document.getElementById('screen-start').classList.add('hidden');
+                this.resetWave();
+            },
+            resetWave() {
+                player.reset();
+                asteroids = [];
+                drones = [];
+                bullets = [];
+                crystals_objs = [];
+                particles = [];
+                
+                const count = 3 + this.wave * 2;
+                for(let i=0; i<count; i++) {
+                    asteroids.push(new Asteroid());
+                }
+                if(this.wave >= 2) {
+                    for(let i=0; i < Math.floor(this.wave/2); i++) {
+                        drones.push(new Drone());
+                    }
+                }
+                this.state = STATE.PLAYING;
+            },
+            gameOver() {
+                this.state = STATE.GAMEOVER;
+                if(this.score > this.highscore) {
+                    this.highscore = this.score;
+                    localStorage.setItem('kepler_highscore', this.highscore);
+                }
+                document.getElementById('final-score').innerText = this.score;
+                document.getElementById('screen-gameover').classList.remove('hidden');
+            },
+            loop(timestamp) {
+                let dt = (timestamp - this.lastTime) / 1000;
+                this.lastTime = timestamp;
+                if(dt > 0.05) dt = 0.05;
+
+                this.update(dt);
+                this.draw();
+                requestAnimationFrame((t) => this.loop(t));
+            },
+            update(dt) {
+                if(this.state !== STATE.PLAYING) return;
+                if(this.freeze > 0) { this.freeze -= dt; return; }
+                if(this.shake > 0) this.shake -= dt;
+
+                player.update(dt);
+                
+                bullets.forEach((b, i) => {
+                    b.update(dt);
+                    if(b.life <= 0) bullets.splice(i, 1);
+                });
+
+                asteroids.forEach((a, i) => {
+                    a.update(dt);
+                    if(player.collidesWith(a)) {
+                        player.hit();
+                        this.shake = 0.2;
+                        this.freeze = 0.05;
+                        a.destroy();
+                        asteroids.splice(i, 1);
+                    }
+                });
+
+                drones.forEach((d, i) => {
+                    d.update(dt);
+                    if(player.collidesWith(d)) {
+                        player.hit();
+                        this.shake = 0.2;
+                        this.freeze = 0.05;
+                        d.destroy();
+                        drones.splice(i, 1);
+                    }
+                });
+
+                crystals_objs.forEach((c, i) => {
+                    c.update(dt);
+                    if(player.collidesWith(c)) {
+                        game.crystals++;
+                        AudioEngine.play('pickup');
+                        crystals_objs.splice(i, 1);
+                    }
+                });
+
+                particles.forEach((p, i) => {
+                    p.update(dt);
+                    if(p.life <= 0) particles.splice(i, 1);
+                });
+
+                // Bullet Collisions
+                bullets.forEach((b, bi) => {
+                    if(b.owner === 'player') {
+                        asteroids.forEach((a, ai) => {
+                            if(b.collidesWith(a)) {
+                                b.life = 0;
+                                a.hit();
+                                if(a.dead) {
+                                    asteroids.splice(ai, 1);
+                                    this.score += 100;
+                                }
+                            }
+                        });
+                        drones.forEach((d, di) => {
+                            if(b.collidesWith(d)) {
+                                b.life = 0;
+                                d.hit();
+                                if(d.dead) {
+                                    drones.splice(di, 1);
+                                    this.score += 500;
+                                }
+                            }
+                        });
+                    } else {
+                        if(b.collidesWith(player)) {
+                            b.life = 0;
+                            player.hit();
+                            this.shake = 0.2;
+                            this.freeze = 0.05;
+                        }
+                    }
+                });
+
+                if(asteroids.length === 0 && drones.length === 0) {
+                    this.showUpgradeScreen();
+                }
+
+                document.getElementById('score').innerText = this.score;
+                document.getElementById('crystals').innerText = this.crystals;
+                document.getElementById('wave').innerText = this.wave;
+                document.getElementById('hull').innerText = player.hull;
+            },
+            draw() {
+                ctx.fillStyle = '#050508';
+                ctx.fillRect(0, 0, this.width, this.height);
+                
+                ctx.save();
+                if(this.shake > 0) {
+                    ctx.translate(Math.random()*10-5, Math.random()*10-5);
+                }
+
+                drawStars();
+                particles.forEach(p => p.draw());
+                crystals_objs.forEach(c => c.draw());
+                asteroids.forEach(a => a.draw());
+                drones.forEach(d => d.draw());
+                bullets.forEach(b => b.draw());
+                player.draw();
+                
+                ctx.restore();
+            },
+            showUpgradeScreen() {
+                this.state = STATE.UPGRADE;
+                const screen = document.getElementById('screen-upgrade');
+                const grid = document.getElementById('upgrade-options');
+                grid.innerHTML = '';
+                screen.classList.remove('hidden');
+
+                const upgrades = [
+                    { name: 'Thruster Power', cost: 5, effect: () => player.thrustPower += 0.2 },
+                    { name: 'Cooling Rate', cost: 5, effect: () => player.coolingRate += 0.1 },
+                    { name: 'Magnet Radius', cost: 5, effect: () => player.magnetRadius += 30 }
+                ];
+
+                upgrades.forEach(u => {
+                    const card = document.createElement('div');
+                    card.className = 'upgrade-card';
+                    card.innerHTML = `<strong>${u.name}</strong><br>Cost: ${u.cost} Crystals`;
+                    card.onclick = () => {
+                        if(this.crystals >= u.cost) {
+                            this.crystals -= u.cost;
+                            u.effect();
+                            this.wave++;
+                            screen.classList.add('hidden');
+                            this.resetWave();
+                        }
+                    };
+                    grid.appendChild(card);
+                });
+            }
+        };
+
+        /** ENTITIES **/
+        const keys = {};
+        window.addEventListener('keydown', e => { 
+            keys[e.code] = true; 
+            if(e.code === 'KeyM') AudioEngine.muted = !AudioEngine.muted;
+        });
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        class Player {
+            constructor() {
+                this.reset();
+                this.thrustPower = 15;
+                this.coolingRate = 0.2;
+                this.magnetRadius = 100;
+            }
+            reset() {
+                this.x = game.width / 2;
+                this.y = game.height / 2;
+                this.vx = 0; this.vy = 0;
+                this.angle = -Math.PI / 2;
+                this.rotVel = 0;
+                this.hull = 3;
+                this.heat = 0;
+                this.overheated = false;
+                this.invuln = 0;
+            }
+            update(dt) {
+                if(this.invuln > 0) this.invuln -= dt;
+
+                if(keys['KeyA'] || keys['ArrowLeft']) this.rotVel -= 3 * dt;
+                if(keys['KeyD'] || keys['ArrowRight']) this.rotVel += 3 * dt;
+                this.angle += this.rotVel * dt;
+                this.rotVel *= 0.9;
+
+                if(keys['KeyW'] || keys['ArrowUp']) {
+                    this.vx += Math.cos(this.angle) * this.thrustPower * dt;
+                    this.vy += Math.sin(this.angle) * this.thrustPower * dt;
+                    spawnParticle(this.x, this.y, this.angle + Math.PI, '#ffaa00');
+                }
+
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vx *= 0.99; this.vy *= 0.99;
+
+                if(this.x < 0) this.x = game.width; if(this.x > game.width) this.x = 0;
+                if(this.y < 0) this.y = game.height; if(this.y > game.height) this.y = 0;
+
+                if(keys['Space'] && !this.overheated) {
+                    this.fire();
+                }
+
+                this.heat -= this.coolingRate * dt * 10;
+                if(this.heat < 0) this.heat = 0;
+                if(this.heat >= 100) {
+                    this.overheated = true;
+                    AudioEngine.play('overheat');
+                }
+                if(this.overheated) {
+                    this.heat -= 0.5 * dt * 10;
+                    if(this.heat <= 0) {
+                        this.heat = 0;
+                        this.overheated = false;
+                    }
+                }
+
+                const bar = document.getElementById('heat-bar');
+                bar.style.width = this.heat + '%';
+                bar.className = this.overheated ? 'overheat' : '';
+            }
+            fire() {
+                if(Math.random() > 0.2) return; // Fire rate cap
+                bullets.push(new Bullet(this.x, this.y, this.angle, 'player'));
+                this.heat += 5;
+                AudioEngine.play('laser');
+            }
+            hit() {
+                if(this.invuln > 0) return;
+                this.hull--;
+                this.invuln = 2;
+                if(this.hull <= 0) game.gameOver();
+            }
+            collidesWith(obj) {
+                const dx = this.x - obj.x;
+                const dy = this.y - obj.y;
+                return Math.sqrt(dx*dx + dy*dy) < (obj.radius || 10) + 10;
+            }
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.angle);
+                if(this.invuln > 0 && Math.floor(Date.now()/100)%2) ctx.globalAlpha = 0.3;
+                ctx.strokeStyle = '#00f2ff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(15, 0); ctx.lineTo(-10, 10); ctx.lineTo(-5, 0); ctx.lineTo(-10, -10);
+                ctx.closePath();
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        class Bullet {
+            constructor(x, y, angle, owner) {
+                this.x = x; this.y = y;
+                this.vx = Math.cos(angle) * 500;
+                this.vy = Math.sin(angle) * 500;
+                this.life = 1.5;
+                this.owner = owner;
+                this.radius = 2;
+            }
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                this.life -= dt;
+            }
+            draw() {
+                ctx.fillStyle = this.owner === 'player' ? '#00f2ff' : '#ff3300';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+                ctx.fill();
+            }
+            collidesWith(obj) {
+                const dx = this.x - obj.x;
+                const dy = this.y - obj.y;
+                return Math.sqrt(dx*dx + dy*dy) < (obj.radius || 10) + this.radius;
+            }
+        }
+
+        class Asteroid {
+            constructor(x, y, size = 3) {
+                this.x = x || Math.random() * game.width;
+                this.y = y || Math.random() * game.height;
+                this.size = size;
+                this.radius = size * 15;
+                this.vx = (Math.random() - 0.5) * 50;
+                this.vy = (Math.random() - 0.5) * 50;
+                this.dead = false;
+                this.points = [];
+                const sides = 7 + Math.floor(Math.random() * 5);
+                for(let i=0; i<sides; i++) {
+                    const ang = (i / sides) * Math.PI * 2;
+                    const r = this.radius * (0.8 + Math.random() * 0.4);
+                    this.points.push({x: Math.cos(ang)*r, y: Math.sin(ang)*r});
+                }
+            }
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                if(this.x < -this.radius) this.x = game.width + this.radius;
+                if(this.x > game.width + this.radius) this.x = -this.radius;
+                if(this.y < -this.radius) this.y = game.height + this.radius;
+                if(this.y > game.height + this.radius) this.y = -this.radius;
+            }
+            hit() {
+                this.dead = true;
+                AudioEngine.play('explosion');
+                if(this.size > 1) {
+                    for(let i=0; i<2; i++) {
+                        asteroids.push(new Asteroid(this.x, this.y, this.size - 1));
+                    }
+                }
+                if(Math.random() > 0.5) {
+                    crystals_objs.push(new Crystal(this.x, this.y));
+                }
+            }
+            destroy() {
+                AudioEngine.play('explosion');
+            }
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.strokeStyle = '#aaa';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(this.points[0].x, this.points[0].y);
+                for(let i=1; i<this.points.length; i++) ctx.lineTo(this.points[i].x, this.points[i].y);
+                ctx.closePath();
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        class Drone {
+            constructor() {
+                this.x = Math.random() > 0.5 ? 0 : game.width;
+                this.y = Math.random() * game.height;
+                this.vx = 0; this.vy = 0;
+                this.radius = 12;
+                this.fireTimer = Math.random() * 2;
+            }
+            update(dt) {
+                const dx = player.x - this.x;
+                const dy = player.y - this.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                this.vx += (dx/dist) * 40 * dt;
+                this.vy += (dy/dist) * 40 * dt;
+                this.vx *= 0.98; this.vy *= 0.98;
+                this.x += this.vx; this.y += this.vy;
+
+                this.fireTimer -= dt;
+                if(this.fireTimer <= 0) {
+                    const angle = Math.atan2(player.y - this.y, player.x - this.x);
+                    bullets.push(new Bullet(this.x, this.y, angle, 'drone'));
+                    this.fireTimer = 2 + Math.random() * 2;
+                }
+            }
+            hit() { this.dead = true; AudioEngine.play('explosion'); }
+            destroy() { AudioEngine.play('explosion'); }
+            draw() {
+                ctx.strokeStyle = '#ff3300';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 10);
+                ctx.lineTo(this.x + 10, this.y + 10);
+                ctx.lineTo(this.x - 10, this.y + 10);
+                ctx.closePath();
+                ctx.stroke();
+            }
+        }
+
+        class Crystal {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.radius = 5;
+                this.vx = (Math.random()-0.5)*20;
+                this.vy = (Math.random()-0.5)*20;
+            }
+            update(dt) {
+                const dx = player.x - this.x;
+                const dy = player.y - this.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if(dist < player.magnetRadius) {
+                    this.vx += (dx/dist) * 100 * dt;
+                    this.vy += (dy/dist) * 100 * dt;
+                }
+                this.vx *= 0.95; this.vy *= 0.95;
+                this.x += this.vx * dt; this.y += this.vy * dt;
+            }
+            draw() {
+                ctx.fillStyle = '#00ffaa';
+                ctx.shadowBlur = 10; ctx.shadowColor = '#00ffaa';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        class Particle {
+            constructor(x, y, angle, color) {
+                this.x = x; this.y = y;
+                this.vx = Math.cos(angle + (Math.random()-0.5)*0.5) * (Math.random()*100 + 50);
+                this.vy = Math.sin(angle + (Math.random()-0.5)*0.5) * (Math.random()*100 + 50);
+                this.life = 0.5;
+                this.color = color;
+            }
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                this.life -= dt;
+            }
+            draw() {
+                ctx.globalAlpha = this.life * 2;
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, 2, 2);
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        function spawnParticle(x, y, angle, color) {
+            particles.push(new Particle(x, y, angle, color));
+        }
+
+        const stars = Array.from({length: 100}, () => ({
+            x: Math.random(), y: Math.random(), s: Math.random() * 2, p: Math.random() * 0.5
+        }));
+        function drawStars() {
+            ctx.fillStyle = '#fff';
+            stars.forEach(s => {
+                const sx = s.x * game.width;
+                const sy = s.y * game.height;
+                ctx.globalAlpha = 0.3 + s.p;
+                ctx.fillRect(sx, sy, s.s, s.s);
+            });
+            ctx.globalAlpha = 1;
+        }
+
+        let player = new Player();
+        let asteroids = [], drones = [], bullets = [], crystals_objs = [], particles = [];
+
+        game.init();
+    </script>
+</body>
+</html>
