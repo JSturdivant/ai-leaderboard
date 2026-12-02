@@ -1,4 +1,4 @@
-"""The public blog: rankings, model spotlights, economics and use-case guides, rendered from the live snapshot.
+"""The League of Models blog: rankings, model spotlights, economics and use-case guides, rendered from the live snapshot.
 
 Posts are generated, not stored: each one is a function of the current market snapshot, so the numbers are always
 today's. Everything is public (no account, no plan gate) and served in both self-hosted and cloud modes.
@@ -7,16 +7,11 @@ today's. Everything is public (no account, no plan gate) and served in both self
 import datetime as dt
 from html import escape as esc
 
-SITE = "Modelfit"
+from modelfit.league import BLOG, card, shell
+
 MODEL_PREFIX = "spotlight-"
 SPOTLIGHTS = 12          # how many top models get their own page
 MIN_COV = 0.5            # ignore category scores built on less than this share of the benchmarks
-
-NAV = ('<a href="/#features">Product</a><a href="/#how">How it works</a><a href="/pricing">Pricing</a>'
-       '<a href="/blog">Blog</a><a href="/developers">Developers</a><a href="/app">Live matrix</a>')
-MARK = ('<span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M4 18h4v-4h4v-4h3" fill="none" stroke="#fff" stroke-width="2.4" '
-        'stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6.5" r="2.4" fill="#fff"/></svg></span>'
-        '<span class="brand-word">model<b>fit</b></span>')
 
 
 # ── data helpers ────────────────────────────────────────────────────────────────────────
@@ -56,7 +51,7 @@ def slug_of(m):
 
 
 def link(m):
-    return f'<a href="/blog/{esc(slug_of(m))}">{esc(short(m))}</a>'
+    return f'<a href="{BLOG}/{esc(slug_of(m))}">{esc(short(m))}</a>'
 
 
 def table(head, rows, text=1):
@@ -147,7 +142,7 @@ def _pick_post(intro, aliases, snap, extra=""):
 def p_coding(snap):
     return _pick_post("Coding work rewards patching real repositories, tool use and long context, and it is where the gap between "
                       "a good and a great model is most visible. These are today's top fits.", ["Coding", "Task"], snap,
-                      "<p>Agent loops multiply token use, so also check the <a href=\"/blog/model-economics\">economics</a> before standardising on the top pick.</p>")
+                      "<p>Agent loops multiply token use, so also check the <a href=\"" + BLOG + "/model-economics\">economics</a> before standardising on the top pick.</p>")
 
 
 def p_reasoning(snap):
@@ -212,45 +207,23 @@ POSTS = [
 
 
 # ── pages ───────────────────────────────────────────────────────────────────────────────
-def shell(title, desc, body, path):
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)} — {SITE} Blog</title><meta name="description" content="{esc(desc)}">
-<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="canonical" href="{esc(path)}">
-<link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/brand.css"><link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/blog.css">
-<script src="/assets/theme.js"></script></head><body>
-<header class="site-nav" id="siteNav"><div class="wrap"><a class="brand" href="/" aria-label="{SITE} home">{MARK}</a>
-<nav class="nav-links">{NAV}</nav><div class="nav-right">
-<button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
-<a class="btn btn-ghost hide-sm" href="/login">Sign in</a><a class="btn btn-primary" href="/signup">Start free</a></div></div></header>
-<main class="wrap blog">{body}</main>
-<footer class="site-footer"><div class="wrap"><div><a class="brand" href="/">{MARK}</a>
-<p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p></div>
-<div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
-<div><h4>Blog</h4><ul><li><a href="/blog">All posts</a></li><li><a href="/blog/model-rankings">Rankings</a></li><li><a href="/blog/model-economics">Economics</a></li></ul></div>
-</div></footer><script src="/assets/site.js"></script></body></html>"""
-
-
 def spotlights(snap):
     return ranked(snap, lambda m: overall(m, snap))[:SPOTLIGHTS]
 
 
 def index_page(snap):
     if not snap:
-        return shell("Blog", "Model rankings, economics and use-case guides.", '<section class="blog-head"><h1>Blog</h1><p class="lead">Market data is still loading. Check back in a minute.</p></section>', "/blog")
-    card = lambda href, cat, title, desc: (f'<a class="card post-card" href="{esc(href)}"><span class="pill">{esc(cat)}</span>'
-                                           f"<h3>{esc(title)}</h3><p>{esc(desc)}</p></a>")
+        return shell("Blog", "Model rankings, economics and use-case guides.", '<section class="blog-head"><h1>Blog</h1><p class="lead">Market data is still loading. Check back in a minute.</p></section>', BLOG, "blog")
     html = ['<section class="blog-head"><span class="eyebrow">Blog</span><h1>Model rankings, economics &amp; fit</h1>'
             f'<p class="lead">Free for everyone, always current: every post is generated from the live market data (updated {esc(updated(snap))}).</p></section>',
-            '<div class="post-grid">' + "".join(card(f"/blog/{p['slug']}", p["cat"], p["title"], p["desc"]) for p in POSTS) + "</div>",
+            '<div class="post-grid">' + "".join(card(f"{BLOG}/{p['slug']}", p["cat"], p["title"], p["desc"]) for p in POSTS) + "</div>",
             '<h2 class="blog-sub">Model spotlights</h2><div class="post-grid">' + "".join(
-                card(f"/blog/{slug_of(m)}", "Model", short(m), f"{m['vendor']} · overall {fmt(overall(m, snap))} · {usd(price(m))}/M") for m in spotlights(snap)) + "</div>"]
-    return shell("Blog", "Model rankings, model spotlights, economics and use-case guides, always current.", "".join(html), "/blog")
+                card(f"{BLOG}/{slug_of(m)}", "Model", short(m), f"{m['vendor']} · overall {fmt(overall(m, snap))} · {usd(price(m))}/M") for m in spotlights(snap)) + "</div>"]
+    return shell("Blog", "Model rankings, model spotlights, economics and use-case guides, always current.", "".join(html), BLOG, "blog")
 
 
 def page(slug, snap):
-    """HTML for /blog/<slug>, or None if there is no such post."""
+    """HTML for /league/blog/<slug>, or None if there is no such post."""
     if not snap:
         return None
     post = next((p for p in POSTS if p["slug"] == slug), None)
@@ -264,6 +237,6 @@ def page(slug, snap):
         desc = f"{short(m)} benchmark scores, cheapest price and best-fit use cases."
     else:
         return None
-    body = (f'<article class="post"><p class="crumbs"><a href="/blog">Blog</a> / {esc(cat)}</p><h1>{esc(title)}</h1>'
+    body = (f'<article class="post"><p class="crumbs"><a href="{BLOG}">Blog</a> / {esc(cat)}</p><h1>{esc(title)}</h1>'
             f'<p class="meta">Updated {esc(updated(snap))} from live data</p>{inner}</article>')
-    return shell(title, desc, body, f"/blog/{slug}")
+    return shell(title, desc, body, f"{BLOG}/{slug}", "blog")

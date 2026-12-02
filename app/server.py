@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, mcp, plans, providers, ranker, ratelimit, router, settings, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, settings, showdown, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -92,8 +92,9 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", CSP)
+        framed = getattr(self, "_framed_csp", None)  # a sandboxed Showdown app, framed by our own pages
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
+        self.send_header("Content-Security-Policy", framed or CSP)
         if settings.get().secure_cookies:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         path = urlparse(self.path).path
@@ -118,8 +119,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _redirect(self, to):
-        self.send_response(HTTPStatus.FOUND)
+    def _redirect(self, to, status=HTTPStatus.FOUND):
+        self.send_response(status)
         self.send_header("Location", to)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -288,6 +289,37 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _not_found(self):
+        return self._bytes((WEB / "404.html").read_bytes(), "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
+
+    def _league(self, parts):
+        """League of Models: overview, blog, showdown, and the Showdown's sandboxed apps and their source."""
+        html_type = "text/html; charset=utf-8"
+        parts = [p for p in parts if p]
+        if not parts:
+            return self._bytes(league.index_page(tenants.snapshot()).encode(), html_type)
+        if parts[0] == "blog" and len(parts) <= 2:
+            snap = tenants.snapshot()
+            html = blog.index_page(snap) if len(parts) == 1 else blog.page(parts[1], snap)
+            return self._bytes(html.encode(), html_type) if html else self._not_found()
+        if parts[0] == "showdown":
+            if len(parts) == 1:
+                return self._bytes(showdown.index_page().encode(), html_type)
+            if len(parts) == 4 and parts[1] in ("run", "source"):
+                res = showdown.find(parts[2], parts[3])
+                if not res or res["kind"] != "html":
+                    return self._not_found()
+                if parts[1] == "source":
+                    return self._bytes(showdown.source_text(res), "text/plain; charset=utf-8")
+                if not self.path.split("?")[0].endswith("/"):  # relative URLs inside the app resolve under its folder
+                    return self._redirect(self.path.split("?")[0] + "/")
+                self._framed_csp = showdown.APP_CSP
+                try:
+                    return self._bytes(showdown.app_html(res), html_type)
+                finally:
+                    self._framed_csp = None
+        return self._not_found()
+
     def _page(self, path):
         s = settings.get()
         if path == "/" and not s.cloud:
@@ -296,13 +328,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self._redirect("/app")
         if path in ("/login", "/signup", "/pricing") and not s.cloud:
             return self._redirect("/app")
-        if path.rstrip("/") == "/blog" or path.startswith("/blog/"):
-            snap = tenants.snapshot()
-            slug = path[len("/blog"):].strip("/")
-            html = blog.index_page(snap) if not slug else blog.page(slug, snap)
-            if html is None:
-                return self._bytes((WEB / "404.html").read_bytes(), "text/html; charset=utf-8", HTTPStatus.NOT_FOUND)
-            return self._bytes(html.encode(), "text/html; charset=utf-8")
+        if path == "/blog" or path.startswith("/blog/"):  # the blog moved under League of Models
+            return self._redirect(league.BLOG + path[len("/blog"):].rstrip("/"), HTTPStatus.MOVED_PERMANENTLY)
+        if path == league.BASE or path.startswith(league.BASE + "/"):
+            return self._league(path[len(league.BASE):].strip("/").split("/"))
         page = PAGES.get(path.rstrip("/") or "/")
         if page:
             return self._bytes((WEB / page).read_bytes(), "text/html; charset=utf-8")
