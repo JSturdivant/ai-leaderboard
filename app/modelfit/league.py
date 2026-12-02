@@ -23,7 +23,7 @@ MARK = ('<span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.7
         'L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/>'
         '<rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/>'
         '<rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span>'
-        '<span class="brand-word"><span class="bw-full">League of <b>Models</b></span><span class="bw-short" aria-hidden="true">L.O.<b>M.</b></span></span>')
+        '<span class="brand-word">League of <b>Models</b></span>')
 SECTIONS = {"blog": BLOG, "showdown": SHOWDOWN}  # main-nav links marked current on their pages
 
 

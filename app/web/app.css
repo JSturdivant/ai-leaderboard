@@ -413,3 +413,5 @@ td.num { font-variant-numeric: tabular-nums; }
 .prov-note[hidden] { display: none; }
 .prov-note svg.i { flex: none; color: var(--warn); margin-top: 2px; }
 .prov-actions { margin-top: 16px; }
+/* the full wordmark needs room: show only the mark until the top bar has space */
+@media (max-width: 900px) { .topbar .brand-word { display: none; } }
