@@ -1,7 +1,7 @@
 {
   "model": "google/gemini-3-pro-image",
   "label": "Gemini 3 Pro Image",
-  "generated_at": "2026-12-03T17:24:40Z",
+  "generated_at": "2026-12-03T17:31:05Z",
   "provider": "Google AI Studio",
   "params": {
     "modalities": [
@@ -11,14 +11,14 @@
     "stream": false
   },
   "usage": {
-    "input_tokens": 16,
-    "output_tokens": 1708,
-    "reasoning_tokens": 1177
+    "input_tokens": 82,
+    "output_tokens": 1958,
+    "reasoning_tokens": 577
   },
   "latency": {
-    "total_s": 15.15,
-    "tokens_per_s": 112.7
+    "total_s": 18.87,
+    "tokens_per_s": 103.7
   },
-  "cost_usd": 0.020528,
-  "notes": "Model replied with text instead of an image. Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0)."
+  "cost_usd": 0.141488,
+  "notes": "Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0). Returned 1792x592px (3.03:1). Aspect ratio meets 3:1. Width over the 400px limit; the model does not resize output."
 }

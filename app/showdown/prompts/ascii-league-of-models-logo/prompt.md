@@ -1,1 +1,1 @@
-Use text and ascii characters to create a new 'League of Models' logo
+Create a new image. It is a logo for the website "League of Models" (AKA "L.O.M." for short). It is a website for monitoring the latest in AI model performance, cost, and selection for the right task. Use your creativity and demonstrate your full capabilities with this logo. Keep a 3:1 aspect ratio and limit to 400px width.
