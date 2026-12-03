@@ -20,6 +20,7 @@ sandboxed iframe that loads only when the viewer clicks Run.
 import json
 import math
 import os
+import random
 import re
 import sys
 from html import escape as esc
@@ -31,6 +32,7 @@ from modelfit.league import SHOWDOWN, shell
 SHOWDOWN_DIR = Path(os.environ.get("MODELFIT_SHOWDOWN_DIR") or ROOT / "showdown")
 ID_RX = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 KINDS = ("text", "html")
+LOGO_PROMPT = "ascii-league-of-models-logo"  # featured at the top of the page instead of listed with the rest
 KIND_LABEL = {"text": "Writing", "html": "Web app"}
 TEXT_FILES = ("output.md", "output.txt")
 APP_FILE = "index.html"
@@ -402,11 +404,23 @@ def _prompt_section(p):
             f"{summary}{prompt}{carousel}</section>")
 
 
+def _logo_hero(p):
+    """The League of Models logo as one randomly chosen model's take, with attribution only (no stats or picker)."""
+    r = random.choice(p["results"])
+    by = esc(r["label"]) + (f' ({esc(r["vendor"])})' if r["vendor"] else "")
+    return (f'<figure class="logo-hero" id="{esc(p["id"])}"><div class="slide-text md">{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
+            f'<figcaption>The League of Models logo, as imagined by {by}. One example from the '
+            f'<a href="#prompts">Showdown</a>, not a comparison.</figcaption></figure>')
+
+
 def index_page():
     prompts = load()
-    head = ('<section class="blog-head"><span class="eyebrow">Showdown</span><h1>Same prompt. Every model.</h1>'
+    logo = next((p for p in prompts if p["id"] == LOGO_PROMPT and p["results"] and p["results"][0]["kind"] == "text"), None)
+    hero = _logo_hero(logo) if logo else ""
+    rest = [p for p in prompts if p is not logo]
+    head = (hero + '<section class="blog-head" id="prompts"><span class="eyebrow">Showdown</span><h1>Same prompt. Every model.</h1>'
             '<p class="lead">Each model gets the identical prompt with no retries or edits. Swipe through the results and judge for yourself.</p></section>')
-    body = "".join(_prompt_section(p) for p in prompts) or '<div class="card empty-results">No prompts yet.</div>'
+    body = "".join(_prompt_section(p) for p in rest) or '<div class="card empty-results">No prompts yet.</div>'
     return shell("Showdown", "Standard prompts given to many LLMs, with every model's answer side by side.", head + body, SHOWDOWN, "showdown", math=True)
 
 
