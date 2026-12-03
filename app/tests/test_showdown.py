@@ -45,6 +45,15 @@ def make_folder(root):
     nometa = p / "game" / "results" / "acme--nometa"
     nometa.mkdir()
     (nometa / "index.html").write_text("<html></html>")
+    logo = p / showdown.LOGO_PROMPT  # featured at the top of the page, not listed
+    (logo / "results" / "pix--one").mkdir(parents=True)
+    (logo / "prompt.json").write_text(json.dumps({"title": "Logo", "kind": "image", "order": 4, "models": ["pix/one"]}))
+    (logo / "prompt.md").write_text("Draw the logo.")
+    (logo / "results" / "pix--one" / "meta.json").write_text(json.dumps({"model": "pix/one", "label": "Pix One", "cost_usd": 0.04}))
+    (logo / "results" / "pix--one" / "output.png").write_bytes(PNG)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
 
 class LoadTests(unittest.TestCase):
@@ -58,7 +67,9 @@ class LoadTests(unittest.TestCase):
 
     def test_load_orders_and_skips_invalid(self):
         ps = showdown.load(self.root)
-        self.assertEqual([p["id"] for p in ps], ["haiku", "game", "empty"])
+        self.assertEqual([p["id"] for p in ps], ["haiku", "game", "empty", showdown.LOGO_PROMPT])
+        self.assertEqual(ps[3]["models"], ["pix/one"])
+        self.assertEqual(ps[3]["results"][0]["kind"], "image")
         self.assertEqual([r["id"] for r in ps[0]["results"]], ["acme--a", "acme--b"])
         self.assertEqual([r["id"] for r in ps[1]["results"]], ["acme--over", "acme--badstats", "acme--a"])  # by label: acme/o < acme/x < Model A
         self.assertEqual(ps[2]["results"], [])
@@ -73,6 +84,14 @@ class LoadTests(unittest.TestCase):
         self.assertIn('"cost_usd" must be a non-negative number', probs)
         self.assertIn("acme--over/meta.json: cost_usd 5.01 is over the prompt's cap of 5", probs)
         self.assertIn('acme--badstats/meta.json: "cost_usd" is required', probs)  # invalid value counts as missing
+        self.assertNotIn(showdown.LOGO_PROMPT, probs)
+
+    def test_check_enforces_prompt_model_list(self):
+        r = self.root / "prompts" / showdown.LOGO_PROMPT / "results" / "acme--a"
+        r.mkdir()
+        (r / "meta.json").write_text(json.dumps({"model": "acme/a"}))
+        (r / "output.md").write_text("ascii")
+        self.assertIn('acme--a/meta.json: model acme/a is not in the prompt\'s "models" list', "\n".join(showdown.check(self.root)))
 
     def test_stats(self):
         st = showdown.stats({"usage": {"input_tokens": 10, "output_tokens": 100}, "latency": {"ttft_s": 1, "total_s": 5}, "cost_usd": 0.5})
@@ -163,6 +182,22 @@ class ShowdownServerTests(ServerCase):
         self.assertIn("Total time 10.5 s: 100% of the slowest model", html)
         self.assertIn("Cost for Model B: not recorded", html)
         self.assertIn("Total time for Model B: not recorded", html)
+
+    def test_logo_hero_shows_only_art_and_attribution(self):
+        html = self.c.call("GET", "/league/showdown")[1].decode()
+        hero = html[html.index('<figure class="logo-hero">'):html.index("</figure>")]
+        self.assertIn('<img src="/league/showdown/image/%s/pix--one"' % showdown.LOGO_PROMPT, hero)
+        self.assertIn("<figcaption>Logo by Pix One</figcaption>", hero)
+        self.assertNotIn("$0.04", hero)
+        self.assertLess(html.index("logo-hero"), html.index("Same prompt. Every model."))
+        self.assertNotIn('id="%s"' % showdown.LOGO_PROMPT, html)  # not listed with the other prompts
+
+    def test_image_result_served(self):
+        st, body, resp = self.c.call("GET", "/league/showdown/image/%s/pix--one" % showdown.LOGO_PROMPT)
+        self.assertEqual(st, 200)
+        self.assertEqual(resp.getheader("Content-Type"), "image/png")
+        self.assertEqual(body, PNG)
+        self.assertEqual(self.c.call("GET", "/league/showdown/image/haiku/acme--a")[0], 404)  # text result: no image
 
     def test_katex_assets_served_locally(self):
         for path, ctype in (("/vendor/katex/katex.min.js", "javascript"), ("/vendor/katex/katex.min.css", "css"),
