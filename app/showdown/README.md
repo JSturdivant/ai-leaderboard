@@ -17,7 +17,8 @@ showdown/
           meta.json          which model produced it, and how (below)
           output.md          a text result, or
           output.txt         a text result, or
-          index.html         a web-app result (one self-contained file)
+          index.html         a web-app result (one self-contained file), or
+          output.png         an image result (also output.jpg / output.jpeg / output.webp)
 ```
 
 **Ids** (folder names) are lowercase: `^[a-z0-9][a-z0-9._-]{0,95}$`. Anything else is ignored.
@@ -34,7 +35,8 @@ showdown/
 | field | required | meaning |
 |---|---|---|
 | `title` | yes | shown as the prompt's heading |
-| `kind` | yes | `"text"` (writing) or `"html"` (a web app); what results are expected to be |
+| `kind` | yes | `"text"` (writing), `"html"` (a web app) or `"image"` (image generation); what results are expected to be |
+| `models` | no | run this prompt on **only** these models (OpenRouter ids), instead of the standard set. The League of Models logo prompt uses this for image-generation models. `python3 -m modelfit.showdown` flags a result from any other model |
 | `order` | no | position on the page (ascending) |
 | `summary` | no | one line under the heading |
 | `max_cost_usd` | no | the most one model may spend on one result for this prompt (the game prompt uses **5**). Shown on the page as "Cost cap"; see **Cost cap** below |
@@ -90,6 +92,11 @@ carousel (ascending, then by label).
   for `html` prompts: extract the HTML from a Markdown code fence and save it as `index.html`. Say so in `notes`.
 * **Text** results (`output.md` / `output.txt`) are displayed as typed: paragraphs and line breaks are kept and
   Markdown is not rendered.
+* **Images:** for an image-generation model, save the image it returns, unedited, as `output.png` (or `.jpg` /
+  `.jpeg` / `.webp`, matching what was returned; max 10 MB). If it replies with text instead, save that as `output.md`.
+  If it returns several images, keep the first and say so in `notes`.
+* **League of Models logo** (`ascii-league-of-models-logo`): one result, picked at random on each page load, is shown
+  as the logo at the top of the Showdown page with only a "Logo by <label>" caption; the prompt is not listed below it.
 * **Web apps** (`index.html`) must be one self-contained file. They run in a sandbox: no network (external scripts,
   fonts, images and `fetch` are blocked), no cookies, no top-level navigation, and `localStorage` lasts only for the
   page view. Max 5 MB. The site stops arrow keys, Space, PageUp/PageDown, Home and End from scrolling the page while the

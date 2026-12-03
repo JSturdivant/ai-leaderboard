@@ -31,11 +31,13 @@ from modelfit.league import SHOWDOWN, shell
 
 SHOWDOWN_DIR = Path(os.environ.get("MODELFIT_SHOWDOWN_DIR") or ROOT / "showdown")
 ID_RX = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
-KINDS = ("text", "html")
+KINDS = ("text", "html", "image")
 LOGO_PROMPT = "ascii-league-of-models-logo"  # featured at the top of the page instead of listed with the rest
-KIND_LABEL = {"text": "Writing", "html": "Web app"}
+KIND_LABEL = {"text": "Writing", "html": "Web app", "image": "Image"}
 TEXT_FILES = ("output.md", "output.txt")
 APP_FILE = "index.html"
+IMAGE_FILES = {"output.png": "image/png", "output.jpg": "image/jpeg", "output.jpeg": "image/jpeg", "output.webp": "image/webp"}
+MAX_IMAGE = 10_000_000      # bytes of an image result served
 MAX_TEXT = 200_000          # bytes of a text result rendered inline
 MAX_APP = 5_000_000         # bytes of a web-app result served
 
@@ -126,8 +128,11 @@ def _result(rdir):
     meta = _json(rdir / "meta.json")
     if meta is None or not ID_RX.match(rdir.name):
         return None
+    img = next((f for f in IMAGE_FILES if (rdir / f).is_file()), None)
     if (rdir / APP_FILE).is_file():
         kind, file = "html", APP_FILE
+    elif img:
+        kind, file = "image", img
     else:
         file = next((f for f in TEXT_FILES if (rdir / f).is_file()), None)
         if not file:
@@ -139,6 +144,12 @@ def _result(rdir):
             "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "notes": str(meta.get("notes") or ""),
             "stats": stats(meta),
             "path": rdir / file}
+
+
+def _models(meta):
+    """The prompt's own model list ("models" in prompt.json), or None when it runs on the standard set."""
+    m = meta.get("models")
+    return [str(x) for x in m] if isinstance(m, list) and m and all(isinstance(x, str) and x for x in m) else None
 
 
 def load(base=None):
@@ -166,7 +177,7 @@ def load(base=None):
         results.sort(key=lambda r: (r["order"], r["label"].lower()))
         kind = meta.get("kind") if meta.get("kind") in KINDS else "text"
         out.append({"id": d.name, "title": str(meta.get("title") or d.name), "kind": kind, "summary": str(meta.get("summary") or ""), "reference": str(meta.get("reference") or "").strip(),
-                    "max_cost_usd": _num(meta.get("max_cost_usd")),
+                    "max_cost_usd": _num(meta.get("max_cost_usd")), "models": _models(meta),
                     "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "prompt": text.strip(),
                     "results": results})
     out.sort(key=lambda p: (p["order"], p["title"].lower()))
@@ -201,6 +212,11 @@ def check(base=None):
             cap = _num(meta["max_cost_usd"])
             if cap is None:
                 problems.append(f'{where}/prompt.json: "max_cost_usd" must be a non-negative number')
+        models = None
+        if meta is not None and "models" in meta:
+            models = _models(meta)
+            if models is None:
+                problems.append(f'{where}/prompt.json: "models" must be a non-empty list of model ids')
         if not (d / "prompt.md").is_file():
             problems.append(f"{where}/prompt.md: missing")
         rroot = d / "results"
@@ -214,6 +230,8 @@ def check(base=None):
             else:
                 if not rm.get("model"):
                     problems.append(f"{rw}/meta.json: \"model\" is required")
+                elif models and rm["model"] not in models:
+                    problems.append(f'{rw}/meta.json: model {rm["model"]} is not in the prompt\'s "models" list')
                 problems += [f"{rw}/meta.json: {p}" for p in stats_problems(rm)]
                 if cap is not None:
                     spent = _num(rm.get("cost_usd"))
@@ -221,13 +239,16 @@ def check(base=None):
                         problems.append(f'{rw}/meta.json: "cost_usd" is required because this prompt has a cost cap')
                     elif spent > cap:
                         problems.append(f"{rw}/meta.json: cost_usd {spent} is over the prompt's cap of {cap}")
-            files = [f for f in (APP_FILE,) + TEXT_FILES if (r / f).is_file()]
+            files = [f for f in (APP_FILE,) + TEXT_FILES + tuple(IMAGE_FILES) if (r / f).is_file()]
             if not files:
-                problems.append(f"{rw}: needs one of {APP_FILE}, {', '.join(TEXT_FILES)}")
+                problems.append(f"{rw}: needs one of {APP_FILE}, {', '.join(TEXT_FILES + tuple(IMAGE_FILES))}")
             elif len(files) > 1:
                 problems.append(f"{rw}: has {', '.join(files)}; keep exactly one output file")
             if (r / APP_FILE).is_file() and (r / APP_FILE).stat().st_size > MAX_APP:
                 problems.append(f"{rw}/{APP_FILE}: larger than {MAX_APP // 1_000_000} MB")
+            for f in IMAGE_FILES:
+                if (r / f).is_file() and (r / f).stat().st_size > MAX_IMAGE:
+                    problems.append(f"{rw}/{f}: larger than {MAX_IMAGE // 1_000_000} MB")
     return problems
 
 
@@ -238,6 +259,17 @@ def app_html(res):
     m = re.search(r"<head\b[^>]*>", html, re.I) or re.search(r"<html\b[^>]*>", html, re.I) or re.search(r"<!doctype[^>]*>", html, re.I)
     i = m.end() if m else 0
     return (html[:i] + STORAGE_SHIM + KEY_GUARD + html[i:]).encode("utf-8")
+
+
+def image_bytes(res):
+    """(bytes, content type) of an image result, or None if it is too large to serve."""
+    if res["path"].stat().st_size > MAX_IMAGE:
+        return None
+    return res["path"].read_bytes(), IMAGE_FILES[res["file"]]
+
+
+def image_url(p_id, r):
+    return f"{SHOWDOWN}/image/{p_id}/{r['id']}"
 
 
 def source_text(res):
@@ -294,6 +326,8 @@ def _slide(p, r, i, n):
             f'<span class="slide-count">{i} / {n}</span></div>')
     if r["kind"] == "text":
         body = f'<div class="slide-text md">{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
+    elif r["kind"] == "image":
+        body = f'<div class="slide-image"><img src="{esc(image_url(p["id"], r))}" alt="{esc(p["title"])}, by {esc(r["label"])}" loading="lazy"></div>'
     else:
         run = f"{SHOWDOWN}/run/{p['id']}/{r['id']}/"
         body = (f'<div class="slide-app" data-src="{esc(run)}" data-sandbox="{IFRAME_SANDBOX}" data-title="{esc(r["label"])}">'
@@ -405,17 +439,18 @@ def _prompt_section(p):
 
 
 def _logo_hero(p):
-    """The League of Models logo as one randomly chosen model's take, with attribution only (no stats or picker)."""
+    """The League of Models logo: one model's result, chosen at random per page load, credited to that model."""
     r = random.choice(p["results"])
-    by = esc(r["label"]) + (f' ({esc(r["vendor"])})' if r["vendor"] else "")
-    return (f'<figure class="logo-hero" id="{esc(p["id"])}"><div class="slide-text md">{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
-            f'<figcaption>The League of Models logo, as imagined by {by}. One example from the '
-            f'<a href="#prompts">Showdown</a>, not a comparison.</figcaption></figure>')
+    if r["kind"] == "image":
+        art = f'<img src="{esc(image_url(p["id"], r))}" alt="League of Models logo">'
+    else:
+        art = f'<div class="slide-text md">{_text(_read(r["path"], MAX_TEXT) or "")}</div>'
+    return f'<figure class="logo-hero">{art}<figcaption>Logo by {esc(r["label"])}</figcaption></figure>'
 
 
 def index_page():
     prompts = load()
-    logo = next((p for p in prompts if p["id"] == LOGO_PROMPT and p["results"] and p["results"][0]["kind"] == "text"), None)
+    logo = next((p for p in prompts if p["id"] == LOGO_PROMPT and p["results"] and all(r["kind"] in ("text", "image") for r in p["results"])), None)
     hero = _logo_hero(logo) if logo else ""
     rest = [p for p in prompts if p is not logo]
     head = (hero + '<section class="blog-head" id="prompts"><span class="eyebrow">Showdown</span><h1>Same prompt. Every model.</h1>'

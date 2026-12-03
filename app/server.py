@@ -305,6 +305,10 @@ class Handler(SimpleHTTPRequestHandler):
         if parts[0] == "showdown":
             if len(parts) == 1:
                 return self._bytes(showdown.index_page().encode(), html_type)
+            if len(parts) == 4 and parts[1] == "image":
+                res = showdown.find(parts[2], parts[3])
+                img = showdown.image_bytes(res) if res and res["kind"] == "image" else None
+                return self._bytes(*img) if img else self._not_found()
             if len(parts) == 4 and parts[1] in ("run", "source"):
                 res = showdown.find(parts[2], parts[3])
                 if not res or res["kind"] != "html":
