@@ -108,6 +108,13 @@
       ]
     }
   },
+  "deals": {
+    "min_price_cut_pct": 10,
+    "price_cut_window_days": 14,
+    "price_cut_min_days": 7,
+    "new_hours": 48,
+    "offers": []
+  },
   "approved_providers": [
     "openrouter",
     "nous",

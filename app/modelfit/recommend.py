@@ -6,6 +6,8 @@ benchmark and price data, the workspace's weights and its cost caps, at the snap
 
 import datetime as dt
 
+from . import deals
+
 NOTE = ("picks[0] is the recommendation for each alias; 'model' is the OpenRouter-style id, and "
         "cost.channel/provider say where it is cheapest right now, and cost.via which approved provider sells it.")
 
@@ -14,15 +16,16 @@ def _iso(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def build(snapshot, alias_picks, custom=()):
+def build(snapshot, alias_picks, custom=(), deal_impact=None):
     """snapshot: data/latest.json; alias_picks: {alias: picks} from picks.score_alias/score_workspace;
-    custom: aliases whose weights differ from their definition's defaults."""
+    custom: aliases whose weights differ from their definition's defaults; deal_impact: deals.impact() for them."""
     by = {m["id"]: m for m in snapshot["models"]}
     aliases = {}
     for alias, p in alias_picks.items():
-        out = []
+        out, imp = [], (deal_impact or {}).get(alias) or {}
         for rank, mid in enumerate(p["shortlist"], 1):
             m, low = by[mid], by[mid]["cost"]["lowest"]
+            deal = deals.brief(m)
             out.append({
                 "rank": rank,
                 "model": mid,
@@ -31,6 +34,7 @@ def build(snapshot, alias_picks, custom=()):
                 "released": m["released"],
                 "cost": {"blended": low["blended"], "input": low["in"], "output": low["out"],
                          "channel": low["channel"], "provider": low["provider"], "via": low.get("via")},
+                **({"deal": {**deal, "changes_pick": mid in (imp.get("driven") or {})}} if deal else {}),
             })
         aliases[alias] = {
             "cap": p["cap"],
@@ -42,6 +46,8 @@ def build(snapshot, alias_picks, custom=()):
             "unscored": p.get("unscored", 0),
             "picks": out,
         }
+        if imp.get("changed"):
+            aliases[alias]["deals_changed_picks"] = {"picks_at_regular_prices": imp["shortlist_regular"]}
         if p.get("current"):
             aliases[alias]["current"] = p["current"]
     return {

@@ -17,6 +17,7 @@ from .names import NameIndex, slug, strip_date
 from .sources import BENCHMARK_SOURCES, SOURCES
 from .store import load_raw, load_status
 from .util import log, write_json_atomic
+from . import deals as deals_mod
 from . import modelmeta
 from . import providers as prov
 from . import picks as picks_mod
@@ -51,13 +52,18 @@ def _minimal(cands):
     """Keep only endpoints not beaten on input, output *and* cached-input price (a pricier endpoint with much cheaper
     cache reads can be the cheapest choice for a long conversation, so it must survive). Only offers from the same
     provider (`via`) beat each other: an equal price from another provider stays, because a workspace may approve one
-    of them and not the other."""
+    of them and not the other. A deal beats an offer only if it would at its regular price too, so the regular-price
+    market (deals.impact) still has the offer that is cheapest once the deal ends."""
     def cr(c):
         return c.get("cr") if c.get("cr") is not None else c["in"]
+
+    def beats(o, c):
+        (oi, oo), (ci, co) = deals_mod.regular(o), deals_mod.regular(c)
+        return (o.get("via") == c.get("via") and o["in"] <= c["in"] + 1e-12 and o["out"] <= c["out"] + 1e-12
+                and cr(o) <= cr(c) + 1e-12 and oi <= ci + 1e-12 and oo <= co + 1e-12)
     out = []
-    for c in sorted(cands, key=lambda c: (c["in"], c["out"], cr(c))):
-        if not any(o.get("via") == c.get("via") and o["in"] <= c["in"] + 1e-12 and o["out"] <= c["out"] + 1e-12
-                   and cr(o) <= cr(c) + 1e-12 for o in out):
+    for c in sorted(cands, key=lambda c: (c["in"], c["out"], cr(c), deals_mod.regular(c))):
+        if not any(beats(o, c) for o in out):
             out.append(c)
     return out
 
@@ -72,8 +78,25 @@ def lowest_price(chan, blend):
 
 
 def lowest_entry(b, ch, c):
-    return {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"],
-            "via": c.get("via")}
+    out = {"channel": ch, "provider": c["provider"], "in": c["in"], "out": c["out"], "blended": round(b, 6), "note": c["note"],
+           "via": c.get("via")}
+    if c.get("deal"):
+        out["deal"] = c["deal"]
+    return out
+
+
+def cost_block(chan, blend):
+    """{"lowest", "channels"[, "regular"]} for a model's offers, or None if there are none. `regular` is the lowest
+    price with every deal removed, present only when a deal makes the model cheaper."""
+    best = lowest_price(chan, blend)
+    if not best:
+        return None
+    out = {"lowest": lowest_entry(*best), "channels": chan}
+    if any(c.get("deal") for v in chan.values() for c in v):
+        reg = lowest_price({k: [deals_mod.undo(c) for c in v] for k, v in chan.items()}, blend)
+        if reg and reg[0] > best[0] + 1e-12:
+            out["regular"] = lowest_entry(*reg)
+    return out
 
 
 def _cache_fields(src):
@@ -100,8 +123,9 @@ def _endpoint_cands(eps, cost_cfg, vendor, first_party_only=False):
         if e.get("quant") in bad_quant and not first:
             continue
         note = e.get("quant") if e.get("quant") not in (None, "unknown") else None
-        out.append({"in": e["in"], "out": e["out"], "provider": e.get("provider") or "?", "note": note, "via": prov.OPENROUTER,
-                    **_cache_fields(e)})
+        c = {"in": e["in"], "out": e["out"], "provider": e.get("provider") or "?", "note": note, "via": prov.OPENROUTER,
+             **_cache_fields(e)}
+        out.append(deals_mod.from_discount(c, e.get("discount"), "OpenRouter"))
     return _minimal(out)
 
 
@@ -149,8 +173,11 @@ def category_priors(rows, norms, cat_w, sc_cfg):
 
 
 # ── build ─────────────────────────────────────────────────────────────────────────────
-def build(cfg, now=None):
+def build(cfg, now=None, history=None):
+    """history: the deals price history (deals.load_history()); read from disk when not given."""
     now = now or time.time()
+    history = deals_mod.load_history() if history is None else history
+    deal_cfg = deals_mod.settings(cfg)
     today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
     cost_cfg, sc_cfg = cfg["cost"], cfg["scoring"]
     blend = cost_cfg["blend"]
@@ -220,10 +247,11 @@ def build(cfg, now=None):
                 chan["openrouter"] = _endpoint_cands(eps, cost_cfg, row["vendor"])
                 chan["primary"] += _endpoint_cands(eps, cost_cfg, row["vendor"], first_party_only=True)
         if nm and nous_ok and _price_ok(nm.get("in"), nm.get("out")):
-            note = None
+            c = {"in": nm["in"], "out": nm["out"], "provider": "Nous Portal", "note": None, "via": prov.NOUS}
             if nm.get("orig_in") is not None and nm["orig_in"] > nm["in"] + 1e-12:
-                note = f"promo (was ${nm['orig_in']:g}/${nm['orig_out']:g})"
-            chan["nous"] = [{"in": nm["in"], "out": nm["out"], "provider": "Nous Portal", "note": note, "via": prov.NOUS}]
+                c["note"] = f"promo (was ${nm['orig_in']:g}/${nm['orig_out']:g})"
+                deals_mod.tag(c, nm["orig_in"], nm["orig_out"] if nm.get("orig_out") is not None else nm["out"], "promo", "Nous Portal")
+            chan["nous"] = [c]
         if _variant(mid) != "free":
             cands = [row["base"], row["canonical"] or ""]
             cands_s = [slug(c) for c in cands if c]
@@ -238,16 +266,19 @@ def build(cfg, now=None):
                      if _price_ok(h["in"], h["out"]) and row["vendor"] in vendors_of.get(h["provider"], [])
                      and prov.allows(approved, prov.litellm_via(cfg, h["provider"]))]
                 )
-        chan["primary"] = _minimal(chan["primary"]) if chan["primary"] else []
-        best = lowest_price(chan, blend)
-        if not best:
+        # deals: announced lab offers, then price cuts against the price history (promos are tagged at the source)
+        deals_mod.apply_offers(cfg, row, chan, now)
+        for cands in chan.values():
+            for c in cands:
+                deals_mod.price_cut(history, mid, c, now, deal_cfg, blend)
+        deals_mod.stamp(chan, mid, history.get("seen") or {})
+        cost = cost_block({k: _minimal(v) for k, v in chan.items() if v}, blend)
+        if not cost:
             del rows[mid]  # nothing to buy it from right now (through an approved provider)
             continue
-        b, ch, c = best
-        row["cost"] = {
-            "lowest": lowest_entry(b, ch, c),
-            "channels": {k: v[:6] for k, v in chan.items() if v},
-        }
+        cost["channels"] = {k: v[:6] for k, v in cost["channels"].items()}
+        row["cost"] = cost
+        b = cost["lowest"]["blended"]
         row["free"] = b == 0
         # facts the ranking API filters and scores on (see modelmeta.py)
         eps = or_eps.get(mid) or []
@@ -416,6 +447,7 @@ def build(cfg, now=None):
             "vendors": cfg.get("vendors") or {},
             "cache": cfg.get("cache") or {},
             "providers": prov.describe(cfg),
+            "deals": {k: deal_cfg[k] for k in ("min_price_cut_pct", "price_cut_window_days", "price_cut_min_days", "new_hours")},
             "current_models": cfg.get("current_models") or {},
             "age": cfg["age"],
             "score_floor_for_ratio": sc_cfg["score_floor_for_ratio"],
@@ -426,15 +458,18 @@ def build(cfg, now=None):
         "metrics": metric_meta,
         "models": sorted(rows.values(), key=lambda r: r["id"]),
         "alias_picks": alias_out,
+        "deals": deals_mod.collect(rows.values(), blend, now, deal_cfg["new_hours"]),
         "diagnostics": {"unmatched": unmatched[:40], "models_without_scores": sum(1 for r in rows.values() if not r["scores"])},
     }
 
 
 def build_and_write(cfg):
     """Build the snapshot, write it, then let every workspace re-score against it."""
-    data = build(cfg)
+    history = deals_mod.load_history()
+    data = build(cfg, history=history)
     with _write_lock:  # the scheduler and a manual refresh can both rebuild; never interleave the writes
         write_json_atomic(LATEST, data)
+        deals_mod.remember(history, data, data["generated_ts"])
     log.info("wrote %s (%d models)", LATEST, len(data["models"]))
     for hook in list(ON_SNAPSHOT):
         try:

@@ -67,6 +67,7 @@ def _trim_endpoint(e):
         "cache_read": per_million(p.get("input_cache_read")),
         "cache_write": per_million(p.get("input_cache_write")),
         "implicit_cache": e.get("supports_implicit_caching"),
+        "discount": num(p.get("discount")) or None,      # fraction off; the listed prices are already discounted
         "long_tier": _tier(p),
         "ctx": e.get("context_length"),
         "latency": num(e.get("latency_last_30m")),        # only returned to authenticated callers today

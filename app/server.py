@@ -477,6 +477,15 @@ def api_highlights(h, ctx):
             "sources": len(snap["sources"]), "generated_at": snap["generated_at"], "picks": picks}
 
 
+@route("GET", "/api/deals")
+def api_deals(h, ctx):
+    """Deals on models this workspace can buy (its approved providers), and the alias picks they change."""
+    out = tenants.deals_report(ctx.ws)
+    if out is None:
+        raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading")
+    return out
+
+
 # ── accounts ────────────────────────────────────────────────────────────────────────────
 def _auth_limit(h):
     if not ratelimit.AUTH.allow(h.client_ip()):
@@ -749,6 +758,17 @@ def v1_market(h, ctx):
             "reasoning": m["reasoning"], "cost": m["cost"]["lowest"], "scores": {c: s["s"] for c, s in m["scores"].items()}}
            for m in rows[:limit]]
     return HTTPStatus.OK, {"generated_at": snap["generated_at"], "count": len(rows), "models": out}, hdrs
+
+
+@route("GET", "/v1/deals", "key")
+def v1_deals(h, ctx):
+    """Promotions, discounts and price cuts on models sold through the workspace's approved providers, and the alias
+    picks they change (picks are priced at the deal; `aliases` compares them with the picks at regular prices)."""
+    hdrs = metered(h, ctx)
+    out = tenants.deals_report(ctx.ws)
+    if out is None:
+        raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading")
+    return HTTPStatus.OK, out, hdrs
 
 
 # ── routing (/v1/routes, and the OpenAI-compatible gateway) ─────────────────────────────

@@ -119,8 +119,9 @@ def model_brief(m, fit=None):
             "gateway": bool(orc)}
 
 
-def update(ws, alias_picks, data, snap, notify=True):
-    """Recompute every alias's route from fresh picks. Returns {alias: (from, to)} for routes that changed."""
+def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
+    """Recompute every alias's route from fresh picks. Returns {alias: (from, to)} for routes that changed.
+    deal_impact (deals.impact): a route that follows a pick a deal made possible says so in its reason."""
     by = {m["id"]: m for m in snap["models"]}
     prev, _ = load(ws["id"])
     cfgs = data.get("routes") or {}
@@ -130,6 +131,10 @@ def update(ws, alias_picks, data, snap, notify=True):
         cands = _distinct(p, by)
         old = prev.get(alias) or {}
         model, reason = _choose(cfg, cands, p.get("fit_of") or {}, old, by)
+        deal = (((deal_impact or {}).get(alias) or {}).get("driven") or {}).get(model) if cfg["mode"] == "auto" else None
+        if deal:
+            d = deal["deal"]
+            reason += f" (on a deal: {d['pct']:g}% off via {d['provider']}" + (f" until {d['ends']}" if d.get("ends") else "") + ")"
         fallbacks = [c for c in cands if c != model][:cfg["fallbacks"]]
         out[alias] = {
             "model": model, "reason": reason, "mode": cfg["mode"], "pinned": cfg["pinned"], "min_gain": cfg["min_gain"],
@@ -138,6 +143,7 @@ def update(ws, alias_picks, data, snap, notify=True):
             "fallbacks": fallbacks, "pool": [c for c in cands if c != model][:POOL],
             "fit_of": {c: (p.get("fit_of") or {}).get(c) for c in ([model] if model else []) + cands[:POOL]},
             "eligible": p.get("n", 0),
+            "deal": deal["deal"] if deal else None,
         }
         if prev and old.get("model") != model:
             changed[alias] = (old.get("model"), model)
@@ -151,9 +157,9 @@ def update(ws, alias_picks, data, snap, notify=True):
                ws["id"], alias, frm, to, now)
     hook = data.get("webhook") or {}
     if changed and notify and plans.allows(ws, "webhooks") and hook.get("url"):
-        from .tenants import send_webhook  # late import: tenants imports this module
+        from .tenants import deal_notes, send_webhook  # late import: tenants imports this module
         threading.Thread(target=send_webhook, args=(hook, ws["id"], changed, snap.get("generated_at")),
-                         kwargs={"event": "route.changed"}, daemon=True).start()
+                         kwargs={"event": "route.changed", "notes": deal_notes(deal_impact, changed)}, daemon=True).start()
     return changed
 
 

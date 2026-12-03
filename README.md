@@ -24,6 +24,11 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
   rankings, model economics, use-case guides and per-model spotlights. **Showdown** (`/league/showdown`): standard
   prompts given to many models, each with a carousel of results (text, or web apps run in a sandboxed iframe).
   Results are files under `app/showdown/` (format in `app/showdown/README.md`; check with `python3 -m modelfit.showdown`).
+* **Deals:** promotions, discounts and price cuts on models from every approved provider (Nous Portal promo prices,
+  OpenRouter endpoint discounts, price cuts found in the price history, and lab offers announced under `deals.offers` in
+  `app/config.json`). Picks and routes are priced at the deal, so a new deal that brings a better model under an alias's
+  cap changes the pick (and the route) at the next refresh, and it reverts when the deal ends. The Deals tab and
+  `GET /v1/deals` show every deal and which picks it changes against the picks at regular prices.
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** pick the routers and lab APIs a workspace may buy through (OpenRouter, Nous Portal,
   Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…) under Settings → Approved providers (owners and admins).
@@ -72,6 +77,7 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 | `app/web/` | landing, pricing, sign-in, API docs, and the app (vanilla JS + vendored Chart.js) |
 | `app/config.json` | data sources, approved providers, benchmark weights, alias presets (no secrets) |
 | `app/modelfit/providers.py`, `view.py` | the provider catalogue, and a workspace's slice of the market by approved provider |
+| `app/modelfit/deals.py` | deals: promos, price cuts (price history), announced offers, and the picks they change |
 | `app/modelfit/ranker.py`, `triage.py` | the ranking API and the request classifier |
 | `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
