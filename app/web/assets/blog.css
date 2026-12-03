@@ -116,3 +116,8 @@
 .tex[data-display="1"] { display: block; margin: 0.9em 0; text-align: center; overflow-x: auto; overflow-y: hidden; }
 .katex { font-size: 1.12em; }
 .katex-display { margin: 0.8em 0; overflow-x: auto; overflow-y: hidden; }
+
+/* Showdown: featured logo example above the prompt list */
+.logo-hero { max-width: 900px; margin: 0 auto 40px; text-align: center; }
+.logo-hero .slide-text { max-height: none; overflow-x: auto; display: inline-block; text-align: left; }
+.logo-hero figcaption { color: var(--text-muted); font-size: 0.85rem; margin-top: 10px; }
