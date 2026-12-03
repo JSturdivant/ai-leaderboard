@@ -1,0 +1,24 @@
+{
+  "model": "google/gemini-3-pro-image",
+  "label": "Gemini 3 Pro Image",
+  "generated_at": "2026-12-03T17:24:40Z",
+  "provider": "Google AI Studio",
+  "params": {
+    "modalities": [
+      "image",
+      "text"
+    ],
+    "stream": false
+  },
+  "usage": {
+    "input_tokens": 16,
+    "output_tokens": 1708,
+    "reasoning_tokens": 1177
+  },
+  "latency": {
+    "total_s": 15.15,
+    "tokens_per_s": 112.7
+  },
+  "cost_usd": 0.020528,
+  "notes": "Model replied with text instead of an image. Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0)."
+}

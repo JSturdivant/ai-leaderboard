@@ -1,0 +1,24 @@
+{
+  "model": "openai/gpt-5.4-image-2",
+  "label": "Gpt 5.4 Image 2",
+  "generated_at": "2026-12-03T17:24:25Z",
+  "provider": "OpenAI",
+  "params": {
+    "modalities": [
+      "image",
+      "text"
+    ],
+    "stream": false
+  },
+  "usage": {
+    "input_tokens": 363,
+    "output_tokens": 495,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "total_s": 11.95,
+    "tokens_per_s": 41.4
+  },
+  "cost_usd": 0.010329,
+  "notes": "Model replied with text instead of an image."
+}

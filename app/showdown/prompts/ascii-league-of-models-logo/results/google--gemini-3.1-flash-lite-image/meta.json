@@ -1,0 +1,24 @@
+{
+  "model": "google/gemini-3.1-flash-lite-image",
+  "label": "Gemini 3.1 Flash Lite Image",
+  "generated_at": "2026-12-03T17:24:43Z",
+  "provider": "Google AI Studio",
+  "params": {
+    "modalities": [
+      "image",
+      "text"
+    ],
+    "stream": false
+  },
+  "usage": {
+    "input_tokens": 16,
+    "output_tokens": 1496,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "total_s": 3.58,
+    "tokens_per_s": 417.8
+  },
+  "cost_usd": 0.034168,
+  "notes": "Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0)."
+}
