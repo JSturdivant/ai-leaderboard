@@ -1,0 +1,26 @@
+{
+  "model": "z-ai/glm-5.3",
+  "label": "GLM-5.3",
+  "vendor": "Z.ai",
+  "generated_at": "2026-12-03T16:55:51Z",
+  "provider": "Parasail",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 27,
+    "output_tokens": 620,
+    "reasoning_tokens": 11
+  },
+  "latency": {
+    "ttft_s": 0.535,
+    "total_s": 2.94,
+    "tokens_per_s": 211.2
+  },
+  "cost_usd": 0.002766
+}

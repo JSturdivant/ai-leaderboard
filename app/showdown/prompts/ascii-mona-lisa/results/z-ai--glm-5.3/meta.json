@@ -1,0 +1,26 @@
+{
+  "model": "z-ai/glm-5.3",
+  "label": "GLM-5.3",
+  "vendor": "Z.ai",
+  "generated_at": "2026-12-03T16:56:53Z",
+  "provider": "Tenstorrent",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 24,
+    "output_tokens": 578,
+    "reasoning_tokens": 16
+  },
+  "latency": {
+    "ttft_s": 1.017,
+    "total_s": 4.48,
+    "tokens_per_s": 129.0
+  },
+  "cost_usd": 0.001459
+}

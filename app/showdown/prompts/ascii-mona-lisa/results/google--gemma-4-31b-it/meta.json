@@ -1,0 +1,23 @@
+{
+  "model": "google/gemma-4-31b-it",
+  "label": "Gemma 4 31B",
+  "vendor": "Google",
+  "generated_at": "2026-12-03T16:57:03Z",
+  "provider": "CoreWeave",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 24,
+    "output_tokens": 677,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "ttft_s": 0.564,
+    "total_s": 6.98,
+    "tokens_per_s": 97.0
+  },
+  "cost_usd": 0.000233
+}
