@@ -30,7 +30,7 @@
     </div>
 </header>
 <div class="wrap docs">
-    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
+    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
     <article>
         <span class="eyebrow">API reference · v1</span>
         <h1>League of Models API</h1>
@@ -136,6 +136,11 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
         <p>OpenAI-compatible list of your aliases (so SDKs and agent frameworks can discover them), each with the model it routes to.</p>
         <div class="endpoint"><span class="verb">GET</span>/v1/market?q=flash&amp;limit=50</div>
         <p>The market snapshot: every purchasable model with its lowest price and use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise). <code>q</code> filters by id or name; <code>limit</code> is 1–500.</p>
+
+        <h2 id="deals">Deals</h2>
+        <div class="endpoint"><span class="verb">GET</span>/v1/deals</div>
+        <p>Promotions, discounts and recent price cuts on models sold through your approved providers: <code>promo</code> (the provider publishes the regular and the discounted price: Nous Portal, OpenRouter endpoint discounts), <code>price_cut</code> (a price at least 10% below one that held for a week, shown for two weeks) and <code>offer</code> (a lab promotion announced in the deployment's config). Each deal has its price and regular price (<code>blended</code>, <code>reg_blended</code>, <code>pct</code>), whether it sets the model's lowest price (<code>best_price</code>, <code>model_saving_pct</code>) and <code>affects</code>: the aliases whose top three it changes, with the rank now and at regular prices.</p>
+        <p>Picks, routes and recommendations are always priced at the deal, so a deal that brings a better model under an alias's cap moves the pick (and the route, subject to its switch threshold) at the next data refresh, and moves it back when the deal ends. <code>aliases</code> lists each changed alias's top three with deals and at regular prices. In <code>/v1/recommendations</code>, a pick bought on a deal carries <code>deal</code> (with <code>changes_pick</code>); route reasons and webhook <code>changed</code> entries name the deal too.</p>
 
         <h2 id="webhooks">Webhooks <span class="pill" style="vertical-align:3px">Pro</span></h2>
         <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes League of Models POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>

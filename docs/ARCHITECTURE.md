@@ -34,6 +34,22 @@ The single-user version rebuilt everything (fetch → join → score → picks) 
   new snapshot. The build uses the same function for the preset aliases, and `app.js` mirrors it exactly
   (same `fsum` and Python-style rounding), so the browser preview, the API and the build always agree.
 
+## Deals
+
+```
+sources (Nous `pricing.original`, OpenRouter endpoint `discount`) ─► promo ┐
+config.json deals.offers (announced lab promotions, dated)          ─► offer ├─► candidate priced at the deal, keeps reg_in/reg_out + deal
+data/price_history.json (price segments per model|via|provider)     ─► price_cut ┘   (build.py; history updated after each write)
+snapshot: cost.lowest (deal price), cost.regular (lowest without deals), deals[] (collect)
+deals.impact(view, alias defs, picks) ─► re-score at regular prices (view.regular) ─► per alias: changed, driven picks
+   used by tenants.recompute (route reason, recommendations, webhook notes), /api/deals and /v1/deals (report)
+```
+
+* Picks are always priced at the deal, so a deal changes a pick exactly when it brings a model under an alias's cap
+  (or below its floor) or breaks a fit tie; the routes follow with their usual hysteresis and revert when it ends.
+* `_minimal` keeps an offer a deal beats today unless the deal also beats it at regular prices, so the regular-price
+  market is exact. A workspace's view filters deals by approved provider like every other price.
+
 ## Model routing
 
 Agents rely on a *route*, not a ranking, so routing is a separate, deliberately sticky layer on top of the picks
@@ -118,6 +134,7 @@ body (prompt? messages? task? weights? limits? filters?)
 | `tenants.py` | workspace settings, re-scoring, pick history, signed webhooks (SSRF-guarded), the self-host workspace |
 | `triage.py`, `triage_corpus.py` | NLP request classifier for the ranking API |
 | `convcost.py` | cache-aware multi-turn cost simulation, best channel, break-even |
+| `deals.py` | promos, announced offers, price cuts from the price history; the deal list and which picks deals change |
 | `ranker.py` | `/v1/rank`: validation, filters, factor scoring, explanations, options |
 | `modelmeta.py` | country, open weights, latency estimate, reliability per model |
 | `router.py` | routes per alias (hysteresis, pinning, fallbacks), request filtering, BYOK provider keys, gateway log |

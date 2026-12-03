@@ -27,7 +27,7 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
-from . import LATEST, db, plans, providers, recommend, router, settings, view
+from . import LATEST, db, deals, plans, providers, recommend, router, settings, view
 from . import picks as picks_mod
 from . import weights as W
 from .store import load_config
@@ -329,8 +329,10 @@ def recompute(ws, snap=None, notify=True):
     defs = effective_defs(data)
     custom = {n for n in data["weights"]}
     alias_picks = picks_mod.score_workspace(snap, defs, data["current_models"])
-    router.update(ws, alias_picks, data, snap, notify)  # routes move with hysteresis, independently of the ranking
-    recs = recommend.build(snap, alias_picks, custom)
+    # which picks today's deals changed (the picks above are at deal prices; this re-scores at regular prices)
+    deal_impact = deals.impact(snap, defs, alias_picks, data["current_models"])
+    router.update(ws, alias_picks, data, snap, notify, deal_impact)  # routes move with hysteresis, independently of the ranking
+    recs = recommend.build(snap, alias_picks, custom, deal_impact)
     prev = recommendations(ws["id"])
     same = prev is not None and {k: v for k, v in prev.items() if k != "generated_at"} == {k: v for k, v in recs.items() if k != "generated_at"}
     if same:
@@ -344,8 +346,32 @@ def recompute(ws, snap=None, notify=True):
         db.run("INSERT INTO pick_history (workspace_id, alias, from_model, to_model, at) VALUES (?,?,?,?,?)",
                ws["id"], alias, frm, to, now)
     if changed and notify and plans.allows(ws, "webhooks") and (data.get("webhook") or {}).get("url"):
-        threading.Thread(target=send_webhook, args=(data["webhook"], ws["id"], changed, recs.get("generated_at")), daemon=True).start()
+        threading.Thread(target=send_webhook, args=(data["webhook"], ws["id"], changed, recs.get("generated_at")),
+                         kwargs={"notes": deal_notes(deal_impact, changed)}, daemon=True).start()
     return recs
+
+
+def deal_notes(deal_impact, changed):
+    """{alias: deal} for changes whose new model is there because of a deal (for webhooks)."""
+    out = {}
+    for alias, (_, to) in changed.items():
+        d = (((deal_impact or {}).get(alias) or {}).get("driven") or {}).get(to)
+        if d:
+            out[alias] = d["deal"]
+    return out
+
+
+def deals_report(ws):
+    """The Deals section for a workspace (or a signed-out visitor: the preset aliases), on its slice of the market."""
+    snap = view_for(ws)
+    if not snap:
+        return None
+    if ws is None:
+        defs, current = snap["config"]["aliases"], snap["config"].get("current_models")
+        return deals.report(snap, defs, snap["alias_picks"], current)
+    data = clean(get_settings(ws["id"])[0])
+    defs = effective_defs(data)
+    return deals.report(snap, defs, picks_mod.score_workspace(snap, defs, data["current_models"]), data["current_models"])
 
 
 def history(ws, limit=100):
@@ -389,12 +415,14 @@ def sign(secret, ts, body):
     return "v1=" + hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
 
 
-def send_webhook(hook, wsid, changed, generated_at, event="picks.changed"):
-    """POST the change, signed: X-Modelfit-Signature = v1=HMAC-SHA256(secret, "<timestamp>.<body>")."""
+def send_webhook(hook, wsid, changed, generated_at, event="picks.changed", notes=None):
+    """POST the change, signed: X-Modelfit-Signature = v1=HMAC-SHA256(secret, "<timestamp>.<body>"). `notes`:
+    {alias: deal} for changes a deal caused (the new model is cheaper than usual and qualifies or ranks higher for it)."""
     try:
         check_webhook_url(hook["url"])
         body = json.dumps({"event": event, "workspace": wsid, "generated_at": generated_at,
-                           "changed": {a: {"from": f, "to": t} for a, (f, t) in changed.items()}}).encode()
+                           "changed": {a: {"from": f, "to": t, **({"deal": notes[a]} if (notes or {}).get(a) else {})}
+                                       for a, (f, t) in changed.items()}}).encode()
         ts = str(int(time.time()))
         headers = {"Content-Type": "application/json", "User-Agent": "Modelfit-Webhooks/1.0",
                    "X-Modelfit-Timestamp": ts, "X-Modelfit-Signature": sign(hook.get("secret") or "", ts, body)}

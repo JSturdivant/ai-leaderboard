@@ -27,7 +27,7 @@
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
     const PREF_KEY = "modelfit-prefs-v1";
-    const VIEWS = ["picks", "routing", "matrix", "leaderboard", "methodology", "settings"];
+    const VIEWS = ["picks", "routing", "deals", "matrix", "leaderboard", "methodology", "settings"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
     const $ = (id) => document.getElementById(id);
@@ -399,6 +399,7 @@
         prepare();
         $("emptyState").hidden = true; $("mainContent").hidden = false;
         renderAll();
+        renderDeals();
         if (announce) toast("Market data updated");
     }
     // The workspace's alias definitions replace the snapshot's presets in everything the page computes.
@@ -641,11 +642,11 @@
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
         const hero = `<div class="hero-pick"><div class="hp-label"><span>Top pick</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
             <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.id)}">${esc(shortName(m))}</div>
-            <div class="hp-meta">${usdM(first.cost)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
+            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
             return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.id)}">${esc(shortName(mm))}</span>
-                <span class="cost">${usdM(c.cost)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="How was this fit calculated?">${num1(c.fit)}</a></div>`;
+                <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="How was this fit calculated?">${num1(c.fit)}</a></div>`;
         }).join("");
         return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "");
     }
@@ -873,7 +874,7 @@
             const provChanged = JSON.stringify((WS || {}).approved_providers) !== JSON.stringify(ws.approved_providers);
             adoptWorkspace(ws);
             if (provChanged) await loadData();  // the workspace's slice of the market is different now
-            invalidateFit(); rerenderViews(); renderSettings(); renderRouting();
+            invalidateFit(); rerenderViews(); renderSettings(); renderRouting(); renderDeals();
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
         } catch (e) { /* the next tick tries again */ } finally { checkingWs = false; }
     }
@@ -1026,7 +1027,7 @@
             <div class="sub">${esc(m.id)} · released ${esc(m.released || "?")}${age(m) != null ? ` (${age(m)} days ago)` : ""} · context ${m.ctx ? Math.round(m.ctx / 1000) + "k" : "?"}</div>
             <div class="detail-cols">
               <div><h4>Cost by channel ($/M tokens)</h4><table class="plain"><tr><th>Channel</th><th>Provider</th><th class="num">In</th><th class="num">Out</th><th class="num">Blend</th></tr>
-                ${costRows.map((r) => `<tr class="${Math.abs(r.v - best) < 1e-12 ? "best" : ""}"><td>${CHANNEL_NAME[r.ch]}${r.ch === "primary" && r.c.via ? ` <span class="muted">· via ${esc(providerLabel(r.c.via))}</span>` : ""}</td><td>${esc(r.c.provider)}${r.c.note ? ` <span class="muted">· ${esc(r.c.note)}</span>` : ""}</td><td class="num">${usd(r.c.in)}</td><td class="num">${usd(r.c.out)}</td><td class="num">${usd(r.v)}</td></tr>`).join("")}</table></div>
+                ${costRows.map((r) => `<tr class="${Math.abs(r.v - best) < 1e-12 ? "best" : ""}"><td>${CHANNEL_NAME[r.ch]}${r.ch === "primary" && r.c.via ? ` <span class="muted">· via ${esc(providerLabel(r.c.via))}</span>` : ""}</td><td>${esc(r.c.provider)}${r.c.note ? ` <span class="muted">· ${esc(r.c.note)}</span>` : ""}${r.c.reg_in != null ? ` <span class="tag deal" title="${esc(`${r.c.deal.kind.replace("_", " ")}: regular ${usd(r.c.reg_in)} in / ${usd(r.c.reg_out)} out`)}">deal</span>` : ""}</td><td class="num">${usd(r.c.in)}</td><td class="num">${usd(r.c.out)}</td><td class="num">${usd(r.v)}</td></tr>`).join("")}</table></div>
               <div><h4>Category scores</h4><table class="plain"><tr><th>Category</th><th class="num">Score</th><th class="num">Coverage</th><th class="num">$/100 pts</th></tr>
                 ${Object.entries(cats).map(([k, c]) => { const x = m.scores[k]; return `<tr><td>${esc(c.label)}</td>${x ? `<td class="num">${num1(x.s)}</td><td class="num">${Math.round(x.cov * 100)}% · ${x.n}</td><td class="num">${usd(usd100(m._cost, x.s))}</td>` : '<td class="num muted">—</td><td class="num muted">too little data</td><td></td>'}</tr>`; }).join("")}</table>
                 <h4 style="margin-top:12px">Alias fit</h4><div class="chip-row">${Object.keys(DATA.config.aliases).map((a) => `<button class="chip active" data-fit="${esc(a)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?">${esc(a)} ${fitOf(m, a) == null ? "—" : num1(fitOf(m, a))}</button>`).join("")}</div></div>
@@ -1298,6 +1299,7 @@
         document.querySelectorAll("#viewNav [data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === P.view));
         if (P.view === "matrix" && DATA && chartsStale) requestAnimationFrame(drawCharts);
         if (P.view === "routing") renderRouting();
+        if (P.view === "deals") renderDeals();
         if (P.view === "settings") { renderSettings(); if (sub) requestAnimationFrame(() => { const el = document.getElementById("set-" + sub); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }); }
         window.scrollTo({ top: 0 });
     }
@@ -1701,6 +1703,71 @@
         });
     }
 
+
+    // ── deals view ───────────────────────────────────────────────────────────────────
+    let DEALS = null, dealFilter = "all";
+    const KIND_PILL = { promo: "good", price_cut: "warn", offer: "grad" };
+    const nameOf = (id) => (byId[id] ? shortName(byId[id]) : bareName(id));
+    // A pick's deal tag: how much the deal behind its lowest price undercuts the model's lowest price without deals.
+    function dealTag(m) {
+        const c = m && m._cand;
+        if (!c || !c.deal || c.reg_in == null) return "";
+        const b = blendObj(), bl = (i, o) => (i * b.input + o * b.output) / (b.input + b.output);
+        const reg = Math.min(...CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((x) => (x.reg_in != null ? bl(x.reg_in, x.reg_out) : bl(x.in, x.out)))));
+        const pct = reg > 0 ? Math.round(100 * (1 - m._cost / reg)) : 0;
+        return pct > 0 ? `<span class="tag deal" title="${esc(`${c.deal.kind.replace("_", " ")} via ${c.provider}: ${pct}% below its best price without deals (${usd(reg)}/M). See Deals.`)}">−${pct}%</span>` : "";
+    }
+    function dealDates(d) {
+        const out = [];
+        if (d.first_seen) out.push((d.kind === "price_cut" ? "cut " : "since ") + relTime(d.since_ts));
+        if (d.ends) out.push("ends " + esc(d.ends));
+        return out.join(" · ") || "—";
+    }
+    async function renderDeals() {
+        const box = $("dealsBody");
+        if (!box || P.view !== "deals" || !DATA) return;  // loadData renders it once the market data is in
+        try { DEALS = await getJSON("/api/deals"); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load deals (${esc(e.message)}).</div>`; return; }
+        const D = DEALS, all = D.deals, best = all.filter((d) => d.best_price), changing = all.filter((d) => d.affects.length);
+        const stat = (label, n, sub) => `<div class="meter"><span class="lbl">${esc(label)}</span><b>${n} <small>${esc(sub)}</small></b></div>`;
+        const provs = new Set(all.map((d) => d.via));
+        const stats = `<div class="meters deal-stats">${stat("Deals on offer", all.length, `across ${provs.size} provider${provs.size === 1 ? "" : "s"}`)}${stat("Lower a model's best price", best.length, "the cheapest way to buy it")}${stat("Change your picks", changing.length, `in ${Object.keys(D.aliases).length} alias${Object.keys(D.aliases).length === 1 ? "" : "es"}`)}</div>`;
+        const aliasRows = Object.entries(D.aliases).map(([alias, x]) => {
+            const now = x.shortlist, reg = x.shortlist_regular;
+            const li = (id, cls, extra) => `<li class="${cls}"><span data-model="${esc(id)}" style="cursor:pointer">${esc(nameOf(id))}</span>${extra || ""}</li>`;
+            const withD = now.map((id) => { const dr = x.driven[id]; return li(id, dr ? "gain" : "", dr ? ` <span class="tag deal">−${Math.round(dr.deal.pct)}% via ${esc(dr.deal.provider)}</span>` : ""); }).join("");
+            const without = reg.map((id) => li(id, now.includes(id) ? "" : "lost")).join("");
+            return `<div class="deal-alias"><div><div class="alias-name">${esc(alias)}</div>${x.top !== x.top_regular ? `<span class="pill good">New #1</span>` : ""}</div>
+                <div><span class="lbl">With deals (live)</span><ol>${withD || "<li class=\"muted\">no eligible model</li>"}</ol></div>
+                <div><span class="lbl">At regular prices</span><ol>${without || "<li class=\"muted\">no eligible model</li>"}</ol></div></div>`;
+        }).join("");
+        const aliasCard = `<div class="card set-card full"><h2>${icon("target")}Picks changed by deals</h2>
+            ${aliasRows ? `<p>Your aliases' top three at today's deal prices, next to what they would be at regular prices. Routes follow the live picks (switch thresholds still apply) and return when a deal ends.</p>${aliasRows}`
+                : `<p class="muted" style="margin:0">No deal changes any of your picks right now: none brings a better model under an alias's cap or ahead of an equal fit.</p>`}</div>`;
+        const rows = (dealFilter === "picks" ? changing : dealFilter === "best" ? best : all);
+        const kindPill = (d) => `<span class="pill ${KIND_PILL[d.kind] || "muted"}" title="${esc(d.kind === "promo" ? `Published by ${d.source}: the provider lists the regular and the discounted price` : d.kind === "price_cut" ? `Price fell from a price that held for ${(DATA.config.deals || {}).price_cut_min_days || 7}+ days` : (d.title || "Announced offer"))}">${esc(d.kind_label)}</span>`;
+        const table = rows.length ? `<div class="table-wrapper card"><table class="plain deals-table"><tr><th>Model</th><th>Offer</th><th class="num">Price $/M</th><th class="num">Off</th><th>Model's best price</th><th>Your picks</th><th>When</th></tr>
+            ${rows.map((d) => `<tr class="${d.best_price ? "" : "dim"}">
+                <td><span class="pick-name" data-model="${esc(d.model)}" style="cursor:pointer" title="${esc(d.model)}">${esc(nameOf(d.model))}</span>${d.new ? '<span class="tag deal">new</span>' : ""}<span class="ch">${esc(d.vendor)}</span></td>
+                <td>${kindPill(d)} <span class="muted" style="font-size:.82rem">${esc(d.provider)}${providerLabel(d.via) !== d.provider ? " · " + esc(providerLabel(d.via)) : ""}</span>${d.title ? `<div class="muted" style="font-size:.78rem">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a>` : esc(d.title)}</div>` : ""}</td>
+                <td class="num"><span class="was">${usd(d.reg_blended)}</span><b>${usd(d.blended)}</b></td>
+                <td class="num off">−${Math.round(d.pct)}%</td>
+                <td>${d.best_price ? (d.model_saving_pct > 0 ? `<span class="off">−${Math.round(d.model_saving_pct)}%</span> <span class="muted" style="font-size:.8rem">vs. its next cheapest offer</span>` : `<span class="muted" style="font-size:.82rem">cheapest, ties another offer</span>`) : `<span class="muted" style="font-size:.82rem">still cheaper elsewhere</span>`}</td>
+                <td class="affects">${d.affects.map((a) => `<span class="pill good" title="${esc(a.rank_regular ? `#${a.rank_regular} at regular prices` : "not in the top three at regular prices")}">${esc(a.alias)} #${a.rank}${a.rank_regular ? ` (was #${a.rank_regular})` : " (new)"}</span>`).join("") || '<span class="muted">—</span>'}</td>
+                <td class="muted" style="font-size:.8rem;white-space:nowrap">${dealDates(d)}</td></tr>`).join("")}</table></div>`
+            : `<div class="list-empty card">${all.length ? "No deals match this filter." : "No promotions or price cuts on your approved providers right now. This page fills in on its own as soon as one appears."}</div>`;
+        const seg = `<div class="toolbar card"><div class="toolbar-row"><div class="seg">${[["all", `All (${all.length})`], ["best", `Best prices (${best.length})`], ["picks", `Changing picks (${changing.length})`]].map(([k, l]) => `<button class="tab ${dealFilter === k ? "active" : ""}" data-dealfilter="${k}">${l}</button>`).join("")}</div>
+            <div class="toolbar-grow"></div><span class="muted" style="font-size:.8rem">Approved providers: ${esc(approvedText())} · cost basis ${esc(BLEND_LABEL[`${D.cost_basis.input}:${D.cost_basis.output}`] || "blended")}</span></div></div>`;
+        box.innerHTML = stats + aliasCard + `<h2 class="section-title">Every deal</h2>` + seg + table;
+    }
+    function bindDeals() {
+        $("dealsBody").addEventListener("click", (e) => {
+            const t = e.target.closest("[data-dealfilter]");
+            if (!t) return;
+            dealFilter = t.dataset.dealfilter;
+            renderDeals();
+        });
+    }
+
     function bind() {
         document.addEventListener("click", (e) => {
             const t = e.target.closest("[data-dim],[data-lab],[data-model],[data-view],[data-sort],[data-capreset],[data-fit],[data-fitmode],[data-fitrows],[data-mine],[data-wreset],[data-wcat],[data-gloss],[data-tune],[data-remove],[data-addalias],[data-upgrade],[data-checkout],[data-close-dialog],#copyKey");
@@ -1802,7 +1869,7 @@
         });
         document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } });
         window.addEventListener("hashchange", route);
-        bindSettings(); bindRouting();
+        bindSettings(); bindRouting(); bindDeals();
     }
 
     function init() {

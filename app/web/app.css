@@ -221,6 +221,7 @@ td.num { font-variant-numeric: tabular-nums; }
 .tag { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; margin-left: 6px; border-radius: 6px; font-size: 0.66rem; font-weight: 700; background: var(--accent-soft); color: var(--accent); vertical-align: 1px; }
 .tag.free { background: var(--good-soft); color: var(--good); }
 .tag.front { background: var(--warn-soft); color: var(--warn); }
+.tag.deal { background: var(--good-soft); color: var(--good); }
 .tag.fam { background: transparent; border: 1px solid var(--border-color); color: var(--text-muted); }
 .ch { font-size: 0.7rem; color: var(--text-muted); margin-left: 6px; }
 .scorebar { display: inline-block; width: 46px; height: 4px; background: var(--border-subtle); border-radius: 3px; margin-right: 8px; vertical-align: middle; overflow: hidden; }
@@ -415,3 +416,19 @@ td.num { font-variant-numeric: tabular-nums; }
 .prov-actions { margin-top: 16px; }
 /* the full wordmark needs room: show only the mark until the top bar has space */
 @media (max-width: 900px) { .topbar .brand-word { display: none; } }
+
+/* Deals */
+.deal-stats { margin-bottom: 18px; }
+.deal-alias { display: grid; grid-template-columns: minmax(110px, 160px) 1fr 1fr; gap: 6px 18px; padding: 12px 0; border-top: 1px solid var(--border-subtle); align-items: start; }
+.deal-alias:first-of-type { border-top: 0; }
+.deal-alias .lbl { display: block; margin-bottom: 4px; }
+.deal-alias ol { margin: 0; padding-left: 18px; font-size: 0.86rem; }
+.deal-alias li { margin: 2px 0; }
+.deal-alias li.gain { color: var(--good); font-weight: 600; }
+.deal-alias li.lost { color: var(--text-muted); text-decoration: line-through; }
+.deals-table td { vertical-align: top; }
+.deals-table .was { color: var(--text-muted); text-decoration: line-through; margin-right: 6px; font-size: 0.82rem; }
+.deals-table .off { color: var(--good); font-weight: 700; }
+.deals-table .affects .pill { margin: 0 4px 4px 0; }
+.deals-table tr.dim td { opacity: 0.6; }
+@media (max-width: 680px) { .deal-alias { grid-template-columns: 1fr; } }
