@@ -1,0 +1,24 @@
+{
+  "model": "thinkingmachines/inkling-2-mini",
+  "label": "Inkling 2 Mini",
+  "vendor": "Thinking Machines",
+  "generated_at": "2026-12-03T18:13:01Z",
+  "released_at": "2026-11-21",
+  "provider": "DeepInfra",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 28,
+    "output_tokens": 1486,
+    "reasoning_tokens": 1212
+  },
+  "latency": {
+    "ttft_s": 9.272,
+    "total_s": 10.89,
+    "tokens_per_s": 136.5
+  },
+  "cost_usd": 0.000448
+}

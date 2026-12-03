@@ -1,1 +1,1 @@
-Two lawyers walk into a bar. One says, "I'd like to make a deposition." The other says, "Don't worry — I'll just make a cocktail." The bartender looks at them both and says, "I'd like to file a complaint."
+I bought shoes from a drug dealer. I don't know what he laced them with, but I've been tripping all day.

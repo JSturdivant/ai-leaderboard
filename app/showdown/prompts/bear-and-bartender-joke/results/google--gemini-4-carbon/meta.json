@@ -2,24 +2,23 @@
   "model": "google/gemini-4-carbon",
   "label": "Gemini 4 Carbon",
   "vendor": "Google",
-  "generated_at": "2026-12-03T17:48:36Z",
+  "generated_at": "2026-12-03T18:14:21Z",
   "released_at": "2026-11-10",
   "provider": "Google AI Studio",
   "params": {
     "temperature": 1.0,
-    "max_tokens": 4000,
+    "max_tokens": 12000,
     "stream": true
   },
   "usage": {
-    "input_tokens": 57,
-    "output_tokens": 1396,
-    "reasoning_tokens": 1296
+    "input_tokens": 54,
+    "output_tokens": 555,
+    "reasoning_tokens": 529
   },
   "latency": {
-    "ttft_s": 29.997,
-    "total_s": 31.79,
-    "tokens_per_s": 43.9
+    "ttft_s": 13.52,
+    "total_s": 13.63,
+    "tokens_per_s": 40.7
   },
-  "cost_usd": 0.028148,
-  "notes": "Cost computed from OpenRouter list price (the response carried no usage.cost)."
+  "cost_usd": 0
 }

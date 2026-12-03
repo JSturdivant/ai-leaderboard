@@ -1,0 +1,24 @@
+{
+  "model": "openai/gpt-6.2-sol",
+  "label": "GPT-6.2 Sol",
+  "vendor": "OpenAI",
+  "generated_at": "2026-12-03T18:11:03Z",
+  "released_at": "2026-11-17",
+  "provider": "OpenAI",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 17,
+    "output_tokens": 350,
+    "reasoning_tokens": 32
+  },
+  "latency": {
+    "ttft_s": 2.925,
+    "total_s": 12.83,
+    "tokens_per_s": 27.3
+  },
+  "cost_usd": 0.003534
+}
