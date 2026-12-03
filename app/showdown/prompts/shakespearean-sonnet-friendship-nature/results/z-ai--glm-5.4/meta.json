@@ -1,0 +1,27 @@
+{
+  "model": "z-ai/glm-5.4",
+  "label": "GLM-5.4",
+  "vendor": "Z.ai",
+  "generated_at": "2026-12-03T18:00:10Z",
+  "released_at": "2026-12-02",
+  "provider": "Friendli",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 23,
+    "output_tokens": 178,
+    "reasoning_tokens": 16
+  },
+  "latency": {
+    "ttft_s": 1.048,
+    "total_s": 2.6,
+    "tokens_per_s": 68.4
+  },
+  "cost_usd": 0.000815
+}

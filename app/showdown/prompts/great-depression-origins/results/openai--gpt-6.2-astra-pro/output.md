@@ -1,0 +1,5 @@
+The Great Depression grew out of financial weaknesses in the 1920s that turned a U.S. downturn into a worldwide collapse. American farmers were already struggling with low prices and heavy debts, while investors increasingly bought stocks with borrowed money. The U.S. economy began contracting in the summer of 1929. The October stock market crash deepened the slump by destroying wealth and confidence, but it was not the sole cause.
+
+Bank panics beginning in 1930 proved especially damaging. As banks failed or curtailed lending, the money supply shrank. The Federal Reserve did too little to stop that contraction. Falling prices made existing debts harder to repay, forcing households and businesses to cut spending and pushing unemployment higher.
+
+The international gold standard spread the crisis: governments often kept interest rates high to defend their gold reserves rather than support their economies. Declining American lending also strained European economies already burdened by war debts and reparations. Tariffs and retaliation further reduced trade, worsening a depression already underway.

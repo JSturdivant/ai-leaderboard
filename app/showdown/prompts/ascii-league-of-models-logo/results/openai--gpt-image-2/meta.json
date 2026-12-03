@@ -18,5 +18,6 @@
   },
   "cost_usd": 0.011995,
   "notes": "Crown-topped shield with bar chart, rising trend line and node network, outlined 'LEAGUE OF MODELS' with 'L.O.M.' beneath and a 'MONITOR. COMPARE. CHOOSE. OUTPERFORM.' strip. Returned 1448x1086px (1.33:1). Misses the 3:1 request. 1448px wide, over the 400px limit; the model does not resize output.",
-  "vendor": "OpenAI"
+  "vendor": "OpenAI",
+  "released_at": "2026-06-24"
 }

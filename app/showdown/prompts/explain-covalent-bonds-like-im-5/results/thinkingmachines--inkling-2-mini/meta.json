@@ -1,0 +1,24 @@
+{
+  "model": "thinkingmachines/inkling-2-mini",
+  "label": "Inkling 2 Mini",
+  "vendor": "Thinking Machines",
+  "generated_at": "2026-12-03T17:55:02Z",
+  "released_at": "2026-11-21",
+  "provider": "PrimeIntellect",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 27,
+    "output_tokens": 512,
+    "reasoning_tokens": 437
+  },
+  "latency": {
+    "ttft_s": 15.179,
+    "total_s": 17.03,
+    "tokens_per_s": 30.1
+  },
+  "cost_usd": 0.000124
+}

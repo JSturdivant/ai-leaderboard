@@ -18,5 +18,6 @@
   },
   "cost_usd": 0.07071,
   "notes": "Hexagonal emblem (node network, an 'L' core, bar chart with an upward arrow and a dollar sign) beside 'League of Models / L.O.M.' with Performance, Cost and Selection chips. Returned 6272x2688px (2.33:1). Close to 3:1 but not exact. 6272px wide, over the 400px limit; the model does not resize output.",
-  "vendor": "MiniMax"
+  "vendor": "MiniMax",
+  "released_at": "2026-11-10"
 }

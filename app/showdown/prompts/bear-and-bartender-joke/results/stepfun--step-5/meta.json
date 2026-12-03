@@ -1,0 +1,24 @@
+{
+  "model": "stepfun/step-5",
+  "label": "Step 5",
+  "vendor": "StepFun",
+  "generated_at": "2026-12-03T17:50:00Z",
+  "released_at": "2026-11-30",
+  "provider": "StepFun",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 47,
+    "output_tokens": 1930,
+    "reasoning_tokens": 1839
+  },
+  "latency": {
+    "ttft_s": 17.01,
+    "total_s": 17.47,
+    "tokens_per_s": 110.5
+  },
+  "cost_usd": 0.005258
+}

@@ -20,5 +20,6 @@
     "tokens_per_s": 110.9
   },
   "cost_usd": 0.000207,
-  "notes": "Reply is 203 words, 3 over the 200-word limit; saved verbatim, not trimmed."
+  "notes": "Reply is 203 words, 3 over the 200-word limit; saved verbatim, not trimmed.",
+  "released_at": "2026-03-16"
 }

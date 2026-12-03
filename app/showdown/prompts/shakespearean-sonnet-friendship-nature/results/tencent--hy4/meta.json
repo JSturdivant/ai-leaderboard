@@ -1,0 +1,28 @@
+{
+  "model": "tencent/hy4",
+  "label": "Hunyuan 4",
+  "vendor": "Tencent",
+  "generated_at": "2026-12-03T18:05:05Z",
+  "released_at": "2026-11-04",
+  "provider": "Together",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 16000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 32,
+    "output_tokens": 5141,
+    "reasoning_tokens": 4989
+  },
+  "latency": {
+    "ttft_s": 41.27,
+    "total_s": 42.38,
+    "tokens_per_s": 121.3
+  },
+  "notes": "Reran this model alone at max_tokens=16000 (reasoning effort low).",
+  "cost_usd": 0.012884
+}

@@ -23,5 +23,6 @@
     "tokens_per_s": 216.9
   },
   "cost_usd": 0.17337525,
-  "notes": "Extracted index.html from the Markdown code fence. Run with reduced reasoning effort (low): default effort spent the whole token budget thinking and returned no HTML. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns."
+  "notes": "Extracted index.html from the Markdown code fence. Run with reduced reasoning effort (low): default effort spent the whole token budget thinking and returned no HTML. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns.",
+  "released_at": "2026-08-18"
 }

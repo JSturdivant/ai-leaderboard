@@ -20,5 +20,6 @@
     "tokens_per_s": 70.5
   },
   "cost_usd": 0.004472,
-  "notes": "Cost computed from Anthropic list price (account routes this model through its own Anthropic key; OpenRouter reported $0)."
+  "notes": "Cost computed from Anthropic list price (account routes this model through its own Anthropic key; OpenRouter reported $0).",
+  "released_at": "2026-09-22"
 }

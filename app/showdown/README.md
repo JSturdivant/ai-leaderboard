@@ -50,6 +50,7 @@ showdown/
   "label": "Claude Opus 5.5",
   "vendor": "Anthropic",
   "generated_at": "2026-12-02T15:04:05Z",
+  "released_at": "2026-09-22",
   "provider": "OpenRouter",
   "params": {"temperature": 1.0, "reasoning": "default", "max_tokens": 64000},
   "usage": {"input_tokens": 412, "output_tokens": 9873, "reasoning_tokens": 2210},
@@ -83,7 +84,10 @@ Measure latency on the client around a single streamed request (no retries; a re
 
 `model` is required; `label` (display name) is strongly recommended. `vendor`, `generated_at` and `notes` are
 shown; `provider`, `params` and anything else are kept for the record (and the future A/B mode). `order` sorts the
-carousel (ascending, then by label).
+carousel (ascending). Within one `order`, results are listed **newest model release first**, then by label:
+`released_at` (`YYYY-MM-DD`, the model's release date from the OpenRouter catalog) drives that default order, and a
+result without it sorts last. Record `released_at` on every new result — the page's default comparison order depends
+on it.
 
 ## Output rules
 

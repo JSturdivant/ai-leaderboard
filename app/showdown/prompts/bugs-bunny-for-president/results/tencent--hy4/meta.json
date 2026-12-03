@@ -1,0 +1,24 @@
+{
+  "model": "tencent/hy4",
+  "label": "Hunyuan 4",
+  "vendor": "Tencent",
+  "generated_at": "2026-12-03T17:53:05Z",
+  "released_at": "2026-11-04",
+  "provider": "DeepInfra",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 44,
+    "output_tokens": 3552,
+    "reasoning_tokens": 3401
+  },
+  "latency": {
+    "ttft_s": 31.964,
+    "total_s": 32.8,
+    "tokens_per_s": 108.3
+  },
+  "cost_usd": 0.00892
+}

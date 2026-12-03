@@ -19,5 +19,6 @@
     "total_s": 2.31,
     "tokens_per_s": 248.8
   },
-  "cost_usd": 0.001734614
+  "cost_usd": 0.001734614,
+  "released_at": "2026-08-18"
 }

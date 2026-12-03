@@ -20,5 +20,6 @@
     "tokens_per_s": 167.6
   },
   "cost_usd": 0.11157828,
-  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns."
+  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER verified in a browser: same seed and inputs give identical getState() JSON across reruns.",
+  "released_at": "2026-08-12"
 }

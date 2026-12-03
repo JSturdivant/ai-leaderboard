@@ -124,6 +124,12 @@ def _read(path, limit):
         return None
 
 
+def _release_key(value):
+    """Sort key that puts the newest model release first; results with no release date go last."""
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", str(value or ""))
+    return (-int(m.group(1)), -int(m.group(2)), -int(m.group(3))) if m else (1e9, 0, 0)
+
+
 def _result(rdir):
     meta = _json(rdir / "meta.json")
     if meta is None or not ID_RX.match(rdir.name):
@@ -141,6 +147,7 @@ def _result(rdir):
     label = str(meta.get("label") or meta.get("model") or rdir.name)
     return {"id": rdir.name, "kind": kind, "file": file, "label": label, "model": str(meta.get("model") or ""),
             "vendor": str(meta.get("vendor") or ""), "generated_at": str(meta.get("generated_at") or ""),
+            "released_at": str(meta.get("released_at") or ""),
             "order": meta.get("order") if isinstance(meta.get("order"), (int, float)) else 1e9, "notes": str(meta.get("notes") or ""),
             "stats": stats(meta),
             "path": rdir / file}
@@ -174,7 +181,7 @@ def load(base=None):
             res = _result(r)
             if res:
                 results.append(res)
-        results.sort(key=lambda r: (r["order"], r["label"].lower()))
+        results.sort(key=lambda r: (r["order"], _release_key(r["released_at"]), r["label"].lower()))
         kind = meta.get("kind") if meta.get("kind") in KINDS else "text"
         out.append({"id": d.name, "title": str(meta.get("title") or d.name), "kind": kind, "summary": str(meta.get("summary") or ""), "reference": str(meta.get("reference") or "").strip(),
                     "max_cost_usd": _num(meta.get("max_cost_usd")), "models": _models(meta),

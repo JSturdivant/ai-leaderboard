@@ -1,0 +1,25 @@
+{
+  "model": "anthropic/claude-fable-5.2",
+  "label": "Claude Fable 5.2",
+  "vendor": "Anthropic",
+  "generated_at": "2026-12-03T17:56:36Z",
+  "released_at": "2026-11-09",
+  "provider": "Anthropic",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 28,
+    "output_tokens": 184,
+    "reasoning_tokens": 152
+  },
+  "latency": {
+    "ttft_s": 2.939,
+    "total_s": 2.94,
+    "tokens_per_s": 62.6
+  },
+  "cost_usd": 0.007584,
+  "notes": "Cost computed from OpenRouter list price (the response carried no usage.cost)."
+}

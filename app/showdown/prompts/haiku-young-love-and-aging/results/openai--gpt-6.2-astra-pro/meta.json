@@ -1,0 +1,24 @@
+{
+  "model": "openai/gpt-6.2-astra-pro",
+  "label": "GPT-6.2 Astra Pro",
+  "vendor": "OpenAI",
+  "generated_at": "2026-12-03T17:56:33Z",
+  "released_at": "2026-11-17",
+  "provider": "OpenAI",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 1950,
+    "output_tokens": 345,
+    "reasoning_tokens": 278
+  },
+  "latency": {
+    "ttft_s": 10.933,
+    "total_s": 10.99,
+    "tokens_per_s": 31.4
+  },
+  "cost_usd": 0.0294
+}

@@ -1,0 +1,28 @@
+{
+  "model": "minimax/minimax-m4",
+  "label": "MiniMax M4",
+  "vendor": "MiniMax",
+  "generated_at": "2026-12-03T18:02:54Z",
+  "released_at": "2026-12-03",
+  "provider": "Minimax",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 16000,
+    "stream": true,
+    "reasoning": {
+      "effort": "low"
+    }
+  },
+  "usage": {
+    "input_tokens": 224,
+    "output_tokens": 1757,
+    "reasoning_tokens": 1703
+  },
+  "latency": {
+    "ttft_s": 22.861,
+    "total_s": 23.13,
+    "tokens_per_s": 76.0
+  },
+  "notes": "Reran this model alone at max_tokens=16000 (reasoning effort low).",
+  "cost_usd": 0.005482
+}

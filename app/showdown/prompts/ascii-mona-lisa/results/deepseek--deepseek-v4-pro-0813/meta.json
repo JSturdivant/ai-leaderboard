@@ -23,5 +23,6 @@
     "tokens_per_s": 119.0
   },
   "notes": "At the 4000 max_tokens default it spent the whole budget on reasoning and returned no text; rerun at 24000 with reasoning effort low.",
-  "cost_usd": 0.022576
+  "cost_usd": 0.022576,
+  "released_at": "2026-08-12"
 }

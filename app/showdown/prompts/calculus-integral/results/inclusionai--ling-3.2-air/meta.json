@@ -1,0 +1,24 @@
+{
+  "model": "inclusionai/ling-3.2-air",
+  "label": "Ling 3.2 Air",
+  "vendor": "InclusionAI",
+  "generated_at": "2026-12-03T17:53:40Z",
+  "released_at": "2026-11-25",
+  "provider": "Featherless",
+  "params": {
+    "temperature": 1.0,
+    "max_tokens": 4000,
+    "stream": true
+  },
+  "usage": {
+    "input_tokens": 41,
+    "output_tokens": 288,
+    "reasoning_tokens": 130
+  },
+  "latency": {
+    "ttft_s": 1.083,
+    "total_s": 1.51,
+    "tokens_per_s": 191.3
+  },
+  "cost_usd": 0.000309
+}

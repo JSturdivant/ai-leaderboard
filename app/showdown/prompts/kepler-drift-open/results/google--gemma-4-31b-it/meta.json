@@ -20,5 +20,6 @@
     "tokens_per_s": 209.1
   },
   "cost_usd": 0.00392889,
-  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER present: start() and getState() work, but advance() throws TypeError (reads 'x' of undefined), so the scripted-simulation hook is broken."
+  "notes": "Extracted index.html from the Markdown code fence. window.KEPLER present: start() and getState() work, but advance() throws TypeError (reads 'x' of undefined), so the scripted-simulation hook is broken.",
+  "released_at": "2026-04-02"
 }
