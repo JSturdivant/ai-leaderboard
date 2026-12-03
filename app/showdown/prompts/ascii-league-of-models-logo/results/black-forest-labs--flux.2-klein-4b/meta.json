@@ -1,0 +1,22 @@
+{
+  "model": "black-forest-labs/flux.2-klein-4b",
+  "label": "FLUX.2 Klein 4B",
+  "generated_at": "2026-12-03T17:42:26Z",
+  "provider": "OpenRouter",
+  "params": {
+    "response_format": "b64_json",
+    "n": 1
+  },
+  "usage": {
+    "input_tokens": 82,
+    "output_tokens": 4096,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "total_s": 3.6,
+    "tokens_per_s": 1138.1
+  },
+  "cost_usd": 0.014,
+  "notes": "Wordmark-only mark: heavy 'L.O.M.' with a blue bar, 'LEAGUE OF MODELS' below; the tagline under it is garbled ('Lld\u00e1tars in Itast Al Modiel performance'), so the small text failed to render. Returned 1024x1024px (1.00:1). Misses the 3:1 request. 1024px wide, over the 400px limit; the model does not resize output.",
+  "vendor": "Black Forest Labs"
+}

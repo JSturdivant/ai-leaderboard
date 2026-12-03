@@ -20,5 +20,5 @@
     "tokens_per_s": 78.1
   },
   "cost_usd": 0.229827,
-  "notes": "Returned 1024x1024px (1.00:1). Canvas is square, but the artwork itself is a wide banner (emblem plus L.O.M. wordmark) centred in a 3:1 band on white, so the 3:1 request was honoured inside the frame. Width over the 400px limit; the model does not resize output."
+  "notes": "Returned 1024x1024px (1.00:1). Canvas is square, but the artwork itself is a wide banner (emblem plus L.O.M. wordmark) centred in a 3:1 band on white, so the 3:1 request was honoured inside the frame. Width over the 400px limit; the model does not resize output. Returned 1024x1024px (1.00:1). Misses the 3:1 request. 1024px wide, over the 400px limit; the model does not resize output."
 }

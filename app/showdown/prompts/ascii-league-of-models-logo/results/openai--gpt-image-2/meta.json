@@ -1,0 +1,22 @@
+{
+  "model": "openai/gpt-image-2",
+  "label": "GPT Image 2",
+  "generated_at": "2026-12-03T17:42:22Z",
+  "provider": "OpenRouter",
+  "params": {
+    "response_format": "b64_json",
+    "n": 1
+  },
+  "usage": {
+    "input_tokens": 83,
+    "output_tokens": 386,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "total_s": 15.28,
+    "tokens_per_s": 25.3
+  },
+  "cost_usd": 0.011995,
+  "notes": "Crown-topped shield with bar chart, rising trend line and node network, outlined 'LEAGUE OF MODELS' with 'L.O.M.' beneath and a 'MONITOR. COMPARE. CHOOSE. OUTPERFORM.' strip. Returned 1448x1086px (1.33:1). Misses the 3:1 request. 1448px wide, over the 400px limit; the model does not resize output.",
+  "vendor": "OpenAI"
+}

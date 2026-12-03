@@ -1,0 +1,22 @@
+{
+  "model": "minimax/minimax-h3-image",
+  "label": "MiniMax H3 Image",
+  "generated_at": "2026-12-03T17:42:46Z",
+  "provider": "OpenRouter",
+  "params": {
+    "response_format": "b64_json",
+    "n": 1
+  },
+  "usage": {
+    "input_tokens": 3542,
+    "output_tokens": 16464,
+    "reasoning_tokens": 0
+  },
+  "latency": {
+    "total_s": 19.44,
+    "tokens_per_s": 846.9
+  },
+  "cost_usd": 0.07071,
+  "notes": "Hexagonal emblem (node network, an 'L' core, bar chart with an upward arrow and a dollar sign) beside 'League of Models / L.O.M.' with Performance, Cost and Selection chips. Returned 6272x2688px (2.33:1). Close to 3:1 but not exact. 6272px wide, over the 400px limit; the model does not resize output.",
+  "vendor": "MiniMax"
+}

@@ -20,5 +20,5 @@
     "tokens_per_s": 103.7
   },
   "cost_usd": 0.141488,
-  "notes": "Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0). Returned 1792x592px (3.03:1). Aspect ratio meets 3:1. Width over the 400px limit; the model does not resize output."
+  "notes": "Priced from the upstream inference cost (the account routes this model through its own provider key; OpenRouter reported $0). Returned 1792x592px (3.03:1). Aspect ratio meets 3:1. Width over the 400px limit; the model does not resize output. Returned 1792x592px (3.03:1). Matches the 3:1 request. 1792px wide, over the 400px limit; the model does not resize output."
 }
