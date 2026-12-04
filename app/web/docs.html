@@ -30,11 +30,11 @@
     </div>
 </header>
 <div class="wrap docs">
-    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
+    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#select">Agents: select</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
     <article>
         <span class="eyebrow">API reference · v1</span>
         <h1>League of Models API</h1>
-        <p class="custom-callout">Looking for <b>ranking models for an arbitrary prompt</b>, with weights and filters? See the <a href="/developers">Model Ranking API</a> (free beta key).</p>
+        <p class="custom-callout">Looking for <b>ranking models for an arbitrary prompt</b>, with weights and filters? See the <a href="/developers">Model Ranking API</a> (free beta key). Building an agent? <a href="#select"><code>/v1/select</code></a> picks the model for each call.</p>
         <p>Resolve your aliases to concrete models from your router, gateway or agent framework. Responses are JSON; model ids are OpenRouter-style (<code>vendor/model</code>).</p>
 
         <h2 id="auth">Authentication</h2>
@@ -62,6 +62,21 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
             <tr><td><code>no_route</code> (422)</td><td>No model on the route can serve this request (for example tool calls on aliases without tool-capable models).</td></tr>
             <tr><td><code>quota_exceeded</code> (429)</td><td>Daily gateway limit reached.</td></tr>
             <tr><td><code>route_exhausted</code> (502)</td><td>The route and every fallback failed.</td></tr></table>
+
+        <h2 id="select">Agents: pick the model for each call</h2>
+        <div class="endpoint"><span class="verb">POST</span>/v1/select</div>
+        <p>For agent runtimes (the Hermes Agent plugin today, OpenClaw next). Before each LLM call, send the messages and tools you are about to send, the model the session is on (<code>incumbent</code>), your configured <code>default_model</code>, <code>constraints</code> (providers you can call, countries, model allow and deny lists, cost caps, a session budget) and <code>weights</code>. You get back one <code>model</code> and <code>provider</code>, a <code>decision</code> (<code>select</code>, <code>stay</code>, <code>switch</code> or <code>none</code>), the expected cost with its breakdown, and <code>savings</code> against the incumbent and the default model, with the cost of losing a warm prompt cache included. It is decided locally with no LLM call, typically in 5–20&nbsp;ms. It uses a workspace key and counts against <i>Other API requests / day</i>.</p>
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl https://modelfit.ai/v1/select \
+  -H <span class="s">"Authorization: Bearer mf_live_…"</span> -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{"messages":[{"role":"user","content":"Fix the failing test in parser.py"}],
+       "default_model":"anthropic/claude-opus-5.5",
+       "constraints":{"providers":["openrouter"],"exclude_countries":["CN"]}}'</span></pre></div>
+        <table><tr><th>Response field</th><th>Meaning</th></tr>
+            <tr><td><code>decision</code></td><td><code>select</code> (no incumbent given), <code>stay</code>, <code>switch</code>, or <code>none</code> (nothing passes the constraints: keep what you have).</td></tr>
+            <tr><td><code>model</code>, <code>provider</code>, <code>request_model</code></td><td>What to call, who to pay, and the model id to put in the request for that provider.</td></tr>
+            <tr><td><code>cost</code></td><td>Expected USD for this call and the next few turns, with tokens and a breakdown (input, cached input, cache write, output).</td></tr>
+            <tr><td><code>savings</code></td><td><code>vs_incumbent</code> and <code>vs_default</code> (USD and percent), <code>switching_cost_usd</code> and <code>breakeven_turn</code>.</td></tr></table>
+        <p>Full field reference, plugin install and configuration: <a href="/developers#select">Developers</a> and <code>docs/HERMES.md</code> in the repository.</p>
 
         <h2 id="routes">Routes: resolve an alias yourself</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/routes/{alias}?tools=1&amp;context=60000</div>
