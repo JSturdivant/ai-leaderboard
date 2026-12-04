@@ -19,7 +19,7 @@ import time
 import urllib.parse
 
 VERSION = "1.0.0"
-DEFAULT_BASE_URL = "https://modelfit.ai"
+DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
 TRIAGE_CHARS = 6000
 SYSTEM_CHARS = 2000
