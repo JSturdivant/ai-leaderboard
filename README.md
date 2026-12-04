@@ -17,6 +17,13 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
   turns with prompt caching priced per provider (warm cache on the current model, cold elsewhere), and a
   `switching` block says stay or switch, with break-even turn. Free public beta key `mf_beta_public`; docs and
   playground at `/developers`.
+* **Agent router (Hermes Agent):** `POST /v1/select` returns one model + provider for each LLM call. Its inputs are
+  the call's prompt and conversation, token counts, constraints (providers, countries, allow/deny lists, cost caps, a
+  session budget), weights, and the session's incumbent model. The answer includes the expected cost and the savings
+  against the incumbent and the default model, with prompt-cache switching costs priced in. It is decided locally
+  (NLP triage plus a cost model, no LLM) in a few ms. The `modelfit-router` plugin for Hermes Agent 0.19+
+  (`integrations/hermes/`) calls it before every model call and switches models in place on OpenRouter and Nous
+  Portal. Docs: [docs/HERMES.md](docs/HERMES.md).
 * **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
@@ -79,9 +86,11 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 | `app/modelfit/providers.py`, `view.py` | the provider catalogue, and a workspace's slice of the market by approved provider |
 | `app/modelfit/deals.py` | deals: promos, price cuts (price history), announced offers, and the picks they change |
 | `app/modelfit/ranker.py`, `triage.py` | the ranking API and the request classifier |
+| `app/modelfit/selector.py` | the Model Selection API for agents (`POST /v1/select`) |
+| `integrations/hermes/modelfit-router/` | Hermes Agent plugin: routes every LLM call through `/v1/select` ([docs](docs/HERMES.md)) |
 | `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes router](docs/HERMES.md) |
 
 Public API reference: `/docs` on any running instance.
 

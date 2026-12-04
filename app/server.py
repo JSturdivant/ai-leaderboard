@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, settings, showdown, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, selector, settings, showdown, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -196,6 +196,8 @@ class Handler(SimpleHTTPRequestHandler):
     def rank_context(self):
         """The ranking API accepts a workspace key, the public beta key, a signed-in session, or (self-hosted) nothing."""
         s = settings.get()
+        if not s.cloud:  # self-hosted: one implicit workspace, no keys; agents that always send one still get in
+            return self.context()
         hdr = self.headers.get("Authorization") or ""
         if hdr.lower().startswith("bearer "):
             token = hdr[7:].strip()
@@ -1124,6 +1126,27 @@ def v1_triage(h, ctx):
     out = triage.classify(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
     out.pop("empty", None)
     return HTTPStatus.OK, {"object": "triage", **out}, hdrs
+
+
+@route("POST", "/v1/select", "rank")
+def v1_select(h, ctx):
+    """One model + provider for the next LLM call of an agent (Hermes Agent plugin), with expected cost and savings."""
+    hdrs = rank_metered(h, ctx)
+    body = h.body(GATEWAY_BODY)
+    try:
+        req, sctx = selector.parse(body)
+    except selector.SelectError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field=e.field) from None
+    snap = tenants.snapshot_for(ctx.ws)  # a workspace key selects within that workspace's approved providers
+    if not snap:
+        raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading; try again in a minute")
+    out = selector.select(snap, req, sctx)
+    sv = out["savings"]["vs_default"] or out["savings"]["vs_incumbent"] or {}
+    agent = sctx["agent"]["name"] if isinstance(sctx["agent"], dict) else sctx["agent"]
+    db.event("select", ctx.ws["id"] if ctx.ws else None, None, via=ctx.via, agent=str(agent or "")[:40] or None,
+             decision=out["decision"], model=out["model"], category=out["task"]["category"],
+             expected_usd=(out.get("cost") or {}).get("expected_request_usd"), saved_usd=sv.get("request_usd"))
+    return HTTPStatus.OK, out, hdrs
 
 
 @route("GET", "/v1/rank/options", "rank")
