@@ -94,6 +94,15 @@ EXAMPLES = {
         "orchestrate multiple sub agents to complete the task",
         "open the repository edit files and commit the change",
         "function calling to query the database and update the crm",
+        # typical Hermes Agent turns: terminal, files, schedules, messaging, web research through tools
+        "check the server logs over ssh and restart the service if it is down",
+        "schedule a cron job that sends me a daily summary on telegram",
+        "read the files in this directory and update the config with the new api endpoint",
+        "search the web for the latest release notes and save them to notes.md",
+        "send a message to the team channel when the build finishes",
+        "install the dependencies run the build and report any errors",
+        "monitor this url every hour and alert me on discord if it changes",
+        "use the terminal to find large files and clean up the disk",
     ],
     "math": [
         "solve this equation for x",

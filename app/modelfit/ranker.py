@@ -89,8 +89,8 @@ def parse(body):
     if not isinstance(body, dict):
         raise RankError("body", "expected a JSON object")
     known = {"prompt", "messages", "task", "weights", "performance", "limits", "filters", "expected_output_tokens",
-             "input_tokens", "tools", "response_format", "limit", "dedupe", "explain", "current_model", "cache",
-             "min_switch_gain"}
+             "input_tokens", "prefix_tokens", "tools", "response_format", "limit", "dedupe", "explain", "current_model",
+             "cache", "min_switch_gain"}
     unknown = sorted(set(body) - known)
     if unknown:
         raise RankError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(known))})")
@@ -217,6 +217,7 @@ def parse(body):
     req["min_switch_gain"] = _num(body.get("min_switch_gain"), "min_switch_gain", 0, 100)
     req["expected_output_tokens"] = _num(body.get("expected_output_tokens"), "expected_output_tokens", 1, 2_000_000)
     req["input_tokens"] = _num(body.get("input_tokens"), "input_tokens", 0, 100_000_000)
+    req["prefix_tokens"] = _num(body.get("prefix_tokens"), "prefix_tokens", 0, 100_000_000)
     lim_n = body.get("limit", 10)
     if isinstance(lim_n, bool) or not isinstance(lim_n, int) or not 1 <= lim_n <= MAX_LIMIT:
         raise RankError("limit", f"must be an integer from 1 to {MAX_LIMIT}")
@@ -297,6 +298,8 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
         new += triage_mod.estimate_tokens(req["prompt"])
     if req["tools"]:
         prefix += triage_mod.estimate_tokens(str(req["tools"]))  # tool schemas ride along in every request
+    if req.get("prefix_tokens") is not None:  # the caller measured the conversation itself (e.g. sent a trimmed copy)
+        prefix = int(req["prefix_tokens"])
     if req["input_tokens"] is not None:
         new = max(0, int(req["input_tokens"]) - prefix)
     if not prefix and not new:
@@ -453,9 +456,11 @@ def rank(snapshot, req, tri=None):
     n = len(cands)
     perf_order = sorted((c["perf"] for c in cands if c["perf"] is not None), reverse=True)
     cost_order = sorted(c["horizon"] for c in cands)
-    results = []
-    for i, c in enumerate(cands[: req["limit"]], 1):
+
+    def render(i, c):
         m, lat = c["m"], c["m"].get("latency") or {}
+        bd = convcost.breakdown(c["est"]["cand"], plan["prefix"], plan["new"], out_tok,
+                                plan["warm_tokens"] if c["is_cur"] and plan["warm"] else 0, plan["min_cacheable"])
         item = {
             "rank": i, "model": m["id"], "name": m["name"], "vendor": c["vendor"],
             "vendor_name": (vendors_cfg.get(c["vendor"]) or {}).get("label"),
@@ -465,7 +470,8 @@ def rank(snapshot, req, tri=None):
             "performance": {"score": c["perf"], "coverage": c["share"], "dimensions": c["cat"]},
             "cost": {"estimated_request_usd": round(c["usd"], 6), "input_per_m": c["in"], "output_per_m": c["out"],
                      "blended_per_m": round(c["blended"], 6), "channel": c["channel"], "provider": c["provider"],
-                     "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"]},
+                     "via": c["est"]["cand"].get("via"), "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"],
+                     "breakdown": bd["usd"], "tokens": bd["tokens"], "prices_per_m": bd["prices_per_m"]},
             "cache": _cache_view(c, plan, out_tok),
             "is_current": c["is_cur"],
             "latency": {"basis": lat.get("basis"), "ttft_s": lat.get("ttft_s"), "tokens_per_s": lat.get("tokens_per_s")},
@@ -475,7 +481,11 @@ def rank(snapshot, req, tri=None):
         }
         if req["explain"]:
             item["explanation"] = _explain(c, weights, mix, perf_order, cost_order, n)
-        results.append(item)
+        return item
+
+    results = [render(i, c) for i, c in enumerate(cands[: req["limit"]], 1)]
+    cur_i = next((i for i, c in enumerate(cands) if c["is_cur"]), None)
+    current = (results[cur_i] if cur_i < len(results) else render(cur_i + 1, cands[cur_i])) if cur_i is not None else None
     switching = _switching(cands, plan, req, out_tok) if req["current_model"] else None
     if switching and switching.get("excluded_reason") is None and plan["current"] and not any(c["is_cur"] for c in cands):
         switching["excluded_reason"] = next(iter(cur_drop.values()), "not_ranked")
@@ -498,6 +508,7 @@ def rank(snapshot, req, tri=None):
         "candidates": n,
         "excluded": dict(sorted(excluded.items(), key=lambda kv: -kv[1])),
         "results": results,
+        "current": current,
         "took_ms": int((time.time() - t0) * 1000),
     }
 
@@ -574,8 +585,14 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
     stay_h, alt_h = sum(stay_per[:h]), sum(alt_per[:h])
     gain = round(alt["score"] - cur["score"], 2)
     be = convcost.breakeven(stay_per, alt_per)
+    lost = 0.0
+    if plan["warm"]:
+        cold1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, 0, None, plan["min_cacheable"])
+        warm1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, plan["warm_tokens"], None,
+                                     plan["min_cacheable"])
+        lost = max(0.0, cold1[0] - warm1[0])
     out.update({
-        "current_score": cur["score"], "score_gain": gain,
+        "current_score": cur["score"], "score_gain": gain, "switching_cost_usd": round(lost, 6),
         "stay_horizon_usd": round(stay_h, 6), "switch_horizon_usd": round(alt_h, 6), "horizon_savings_usd": round(stay_h - alt_h, 6),
         "switch_now_extra_usd": round(alt_per[0] - stay_per[0], 6),
         "breakeven_turn": be,
@@ -618,6 +635,30 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
                 f"(breaks even at turn {eq['breakeven_turn']}).")
     out.update(recommendation=rec, reason=f"{why} {cache_txt}.")
     return out
+
+
+def quote(snapshot, req, tri, model_id, warm=False):
+    """Price one model for this request regardless of filters (a baseline, e.g. the agent's configured default model).
+
+    warm=True prices it with the conversation's warm prompt cache, as if it served the last turn. None if the model is
+    unknown or has no price.
+    """
+    m = next((x for x in snapshot["models"] if x["id"] == model_id), None) or \
+        next((x for x in snapshot["models"] if x["base"] == model_id.split(":")[0]), None)
+    if m is None:
+        return None
+    plan = conversation_plan({**req, "current_model": m["id"]}, tri, snapshot["config"].get("cache") or {}, snapshot)
+    out_tok = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
+    w = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if warm and plan["warm"] else None
+    est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], w,
+                                plan["tokens_per_turn"], plan["min_cacheable"])
+    if est is None:
+        return None
+    bd = convcost.breakdown(est["cand"], plan["prefix"], plan["new"], out_tok, est["cached_first"], plan["min_cacheable"])
+    return {"model": m["id"], "name": m["name"], "estimated_request_usd": round(est["first"], 6), "horizon_usd": round(est["total"], 6),
+            "prices_per_m": bd["prices_per_m"],
+            "horizon_turns": plan["turns"], "provider": est["provider"], "via": est["cand"].get("via"), "channel": est["channel"],
+            "cached_tokens": est["cached_first"]}
 
 
 def options(snapshot):

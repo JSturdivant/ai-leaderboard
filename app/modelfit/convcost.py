@@ -49,6 +49,19 @@ def simulate(c, prefix, new, out, turns, warm_tokens=0, tokens_per_turn=None, mi
     return per_turn, first_cached
 
 
+def breakdown(c, prefix, new, out, warm_tokens=0, min_cacheable=MIN_CACHEABLE):
+    """Turn-1 cost split for channel c, consistent with simulate(): tokens and USD for each billed component."""
+    prompt = prefix + new
+    inp, outp, cr, cw = prices(c, prompt)
+    cached = min(warm_tokens, prefix) if (cr is not None and prefix >= min_cacheable) else 0
+    uncached = prompt - cached
+    premium = max(0.0, (cw or 0) - inp) if cr is not None and cw is not None and prompt >= min_cacheable else 0.0
+    return {"tokens": {"input": prompt, "cached": cached, "uncached": uncached, "output": out},
+            "usd": {"input": round(uncached * inp / 1e6, 8), "cached_input": round(cached * (cr or 0) / 1e6, 8),
+                    "cache_write": round(uncached * premium / 1e6, 8), "output": round(out * outp / 1e6, 8)},
+            "prices_per_m": {"input": inp, "output": outp, "cache_read": cr, "cache_write": cw}}
+
+
 def best_channel(channels, prefix, new, out, turns, warm=None, tokens_per_turn=None, min_cacheable=MIN_CACHEABLE):
     """Cheapest channel over the horizon. warm: {"tokens": n, "provider": optional name} for the cache already built.
 
