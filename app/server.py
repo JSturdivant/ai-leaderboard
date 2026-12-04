@@ -17,8 +17,6 @@ import re
 import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 import webbrowser
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -26,14 +24,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, selector, settings, showdown, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, triage
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
 WEB = ROOT / "web"
 MAX_BODY = 64 * 1024
-GATEWAY_BODY = 8 * 1024 * 1024   # chat requests carry whole conversations
-GATEWAY_TIMEOUT = 180
+GATEWAY_BODY = 8 * 1024 * 1024   # ranking and Chooser requests can carry whole conversations
 CSRF_HEADER = "modelfit"
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("font/woff2", ".woff2")
@@ -67,7 +64,8 @@ ROUTES = []
 
 
 def route(method, pattern, auth_=None):
-    """auth_: None (public), "user" (signed-in browser session), "key" (API key or session)."""
+    """auth_: None (public), "user" (signed-in browser session), "key" (API key or session), "rank" (ranking and
+    Chooser API: key, beta key, session or self-hosted), "gone" (a retired endpoint that answers 410 to anyone)."""
     rx = re.compile("^" + re.sub(r"<(\w+)>", r"(?P<\1>[^/]+)", pattern) + "$")
 
     def deco(fn):
@@ -248,6 +246,8 @@ class Handler(SimpleHTTPRequestHandler):
                     continue
                 writes = method != "GET"
                 is_webhook = path == "/api/billing/webhook"
+                if auth_ == "gone":  # a retired API endpoint: answer every client with the same 410, whatever it sends
+                    return fn(self, Ctx())
                 # API calls (agents, SDKs) cannot send our CSRF header; a JSON body is preflight-protected instead
                 api_json = auth_ in ("key", "rank") and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json"
                 if writes and not is_webhook and not api_json and (self.headers.get("X-Requested-With") != CSRF_HEADER or not self._origin_ok()):
@@ -773,7 +773,7 @@ def v1_deals(h, ctx):
     return HTTPStatus.OK, out, hdrs
 
 
-# ── routing (/v1/routes, and the OpenAI-compatible gateway) ─────────────────────────────
+# ── routes (/v1/routes: which model each alias points at) ─────────────────────────────
 def _snap_or_503(ws=None):
     snap = tenants.snapshot_for(ws)
     if not snap:
@@ -921,118 +921,15 @@ def oai_error(h, status, message, code=None, headers=None, **extra):
                        "code": code, **extra}}, status, headers)
 
 
-@route("POST", "/v1/chat/completions", "key")
+GATEWAY_GONE = ("The League of Models gateway has been retired: League of Models no longer forwards model requests or "
+                "stores provider keys. Call your provider directly and ask POST /v1/choose (or GET /v1/routes/<alias>) "
+                "which model to use.")
+
+
+@route("POST", "/v1/chat/completions", "gone")
 def v1_chat(h, ctx):
-    """OpenAI-compatible gateway: `model` is an alias; Modelfit picks the model and fails over down the route."""
-    t0 = time.time()
-    wsid = ctx.ws["id"]
-    if not ratelimit.GATEWAY.allow(wsid):
-        return oai_error(h, 429, "too many requests per minute", "rate_limited")
-    lim = plans.limit(ctx.ws, "gateway_requests_per_day")
-    used = db.bump_usage(wsid, "gateway")
-    if lim is not None and used > lim:
-        return oai_error(h, 429, f"daily gateway limit of {lim} requests reached", "quota_exceeded", upgrade="pro")
-    try:
-        body = h.body(GATEWAY_BODY)
-    except ApiError as e:
-        return oai_error(h, e.status, str(e))
-    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
-        return oai_error(h, 400, "expected an OpenAI chat-completions body with messages")
-    snap = tenants.snapshot_for(ctx.ws)
-    if not snap:
-        return oai_error(h, 503, "market data is still loading")
-    by = {m["id"]: m for m in snap["models"]}
-    requested = str(body.get("model") or "")
-    name = requested.split("/", 1)[1] if requested.lower().startswith("modelfit/") else requested
-    _ensure_routes(ctx.ws, snap)
-    routes, _ = router.load(wsid)
-    alias = next((a for a in routes if a.lower() == name.lower()), None)
-    needs = router.request_needs(body)
-    if alias:
-        chain = router.serving_chain(routes[alias], by, needs, gateway_only=True)
-        if not chain:
-            return oai_error(h, 422, f"no model routed for {alias} can serve this request ({router.needs_text(needs)}); "
-                                     "widen the alias's cap or requirements", "no_route")
-    elif "/" in requested and requested in by:
-        chain = [requested]  # a concrete model id passes straight through (no fallback)
-    else:
-        return oai_error(h, 404, f"unknown model {requested!r}: use one of your aliases ({', '.join(routes) or 'none yet'})", "model_not_found")
-    upstream_key = router.provider_key(wsid)
-    if not upstream_key:
-        return oai_error(h, 400, "add your OpenRouter API key under Routing in the League of Models app to use the gateway", "no_provider_key")
-    stream = bool(body.get("stream"))
-    s = settings.get()
-    attempts, last = 0, (502, "no attempt made")
-    for mid in chain:
-        attempts += 1
-        payload = {**body, "model": mid}
-        payload.setdefault("provider", {"sort": "price"})
-        req = urllib.request.Request(s.upstream_url + "/chat/completions", data=json.dumps(payload).encode(), headers={
-            "Authorization": f"Bearer {upstream_key}", "Content-Type": "application/json", "User-Agent": "Modelfit-Gateway/1.0",
-            "HTTP-Referer": s.base_url or "https://modelfit.ai", "X-Title": "Modelfit"})
-        try:
-            resp = urllib.request.urlopen(req, timeout=GATEWAY_TIMEOUT)
-        except urllib.error.HTTPError as e:
-            detail = e.read()[:2000]
-            if e.code in router.FALLBACK_STATUSES:
-                last = (e.code, detail.decode("utf-8", "replace"))
-                continue
-            router.log_request(wsid, alias=alias, model=mid, status=e.code, attempts=attempts, stream=stream,
-                               latency_ms=int((time.time() - t0) * 1000), error=detail.decode("utf-8", "replace"))
-            h._bytes(detail or b"{}", e.headers.get("Content-Type") or "application/json", e.code)
-            return None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            last = (502, str(e))
-            continue
-        route_headers = {"X-Modelfit-Alias": alias or "", "X-Modelfit-Model": mid, "X-Modelfit-Attempts": str(attempts)}
-        if stream:
-            usage = _relay_stream(h, resp, route_headers)
-        else:
-            raw = resp.read()
-            try:
-                out = json.loads(raw)
-                usage = out.get("usage")
-                out["modelfit"] = {"alias": alias, "model": mid, "attempts": attempts}
-                h._json(out, HTTPStatus.OK, route_headers)
-            except ValueError:
-                usage = None
-                h._bytes(raw, resp.headers.get("Content-Type") or "application/json")
-        router.log_request(wsid, alias=alias, model=mid, status=200, attempts=attempts, stream=stream,
-                           latency_ms=int((time.time() - t0) * 1000),
-                           prompt_tokens=(usage or {}).get("prompt_tokens"), completion_tokens=(usage or {}).get("completion_tokens"),
-                           cost_usd=router.cost_of(by[mid], usage) if mid in by else None)
-        return None
-    router.log_request(wsid, alias=alias, model=chain[-1], status=last[0], attempts=attempts, stream=stream,
-                       latency_ms=int((time.time() - t0) * 1000), error=str(last[1]))
-    return oai_error(h, 502, f"every model on the route failed ({attempts} tried); last error {last[0]}: {str(last[1])[:300]}", "route_exhausted")
-
-
-def _relay_stream(h, resp, headers):
-    """Pass server-sent events through as they arrive; pick up the usage block if the upstream sends one."""
-    h.send_response(HTTPStatus.OK)
-    h.send_header("Content-Type", "text/event-stream")
-    h.send_header("X-Accel-Buffering", "no")
-    for k, v in headers.items():
-        h.send_header(k, v)
-    h.end_headers()
-    usage = None
-    while True:
-        line = resp.readline()
-        if not line:
-            break
-        if line.startswith(b"data: ") and b'"usage"' in line:
-            try:
-                usage = json.loads(line[6:]).get("usage") or usage
-            except ValueError:
-                pass
-        try:
-            h.wfile.write(line)
-            if line in (b"\n", b"\r\n"):
-                h.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            break
-    h.close_connection = True
-    return usage
+    """Retired: the OpenAI-compatible gateway that forwarded requests with a stored OpenRouter key."""
+    return oai_error(h, 410, GATEWAY_GONE, "gateway_retired", docs="/docs#choose")
 
 
 # ── routing settings (the app) ──────────────────────────────────────────────────────────
@@ -1050,10 +947,8 @@ def api_routing(h, ctx):
                 "fallback_details": [router.model_brief(by[m], fit(r, m)) for m in r.get("fallbacks") or [] if m in by]}
             for a, r in routes.items()}
     data, _, _ = tenants.get_settings(ctx.ws["id"])
-    return {"routes": view, "version": ver, "config": tenants.clean(data)["routes"], "providers": router.provider_status(ctx.ws["id"]),
-            "usage": router.usage_summary(ctx.ws["id"]), "gateway_today": db.usage_today(ctx.ws["id"], "gateway"),
-            "limits": {"gateway_requests_per_day": plans.limit(ctx.ws, "gateway_requests_per_day"), "fallbacks": plans.limit(ctx.ws, "fallbacks")},
-            "defaults": router.DEFAULTS}
+    return {"routes": view, "version": ver, "config": tenants.clean(data)["routes"],
+            "limits": {"fallbacks": plans.limit(ctx.ws, "fallbacks")}, "defaults": router.DEFAULTS}
 
 
 @route("PUT", "/api/routing/routes/<alias>", "user")
@@ -1065,17 +960,8 @@ def api_route_config(h, ctx, alias):
 
 @route("PUT", "/api/routing/providers/<provider>", "user")
 def api_provider_key(h, ctx, provider):
-    need_admin(ctx)
-    router.set_provider_key(ctx.ws["id"], provider, h.body().get("key"))
-    db.event("provider_key.set", ctx.ws["id"], ctx.user["id"], provider=provider)
-    return {"providers": router.provider_status(ctx.ws["id"])}
-
-
-@route("DELETE", "/api/routing/providers/<provider>", "user")
-def api_provider_key_delete(h, ctx, provider):
-    need_admin(ctx)
-    router.delete_provider_key(ctx.ws["id"], provider)
-    return {"providers": router.provider_status(ctx.ws["id"])}
+    """Retired with the gateway: League of Models does not store model-provider keys."""
+    raise ApiError(HTTPStatus.GONE, "provider keys are no longer stored: the gateway has been retired")
 
 
 # ── model ranking API (/v1/rank, /v1/triage) ────────────────────────────────────────────
@@ -1128,25 +1014,93 @@ def v1_triage(h, ctx):
     return HTTPStatus.OK, {"object": "triage", **out}, hdrs
 
 
-@route("POST", "/v1/select", "rank")
-def v1_select(h, ctx):
-    """One model + provider for the next LLM call of an agent (Hermes Agent plugin), with expected cost and savings."""
+def _choose_profiles(ctx):
+    """The Picks aliases a /v1/choose `profile` can name: the workspace's own, or the presets for the beta key."""
+    if ctx.ws is None:
+        return tenants.presets()
+    data, _, _ = tenants.get_settings(ctx.ws["id"])
+    return tenants.effective_defs(data)
+
+
+@route("POST", "/v1/choose", "rank")
+@route("POST", "/v1/select", "rank")  # the original name, kept for clients already deployed
+def v1_choose(h, ctx):
+    """The Chooser: one model + provider (and reasoning level) for an agent's next LLM call, with expected cost and
+    savings. It recommends only; the agent makes the call. Every call is written to the workspace's Chooser log."""
     hdrs = rank_metered(h, ctx)
     body = h.body(GATEWAY_BODY)
+    wsid = ctx.ws["id"] if ctx.ws else None
     try:
-        req, sctx = selector.parse(body)
-    except selector.SelectError as e:
+        req, sctx = chooser.parse(body, _choose_profiles(ctx))
+    except chooser.ChooseError as e:
+        if wsid:
+            chooserlog.record(wsid, body=body, status=400, error=f"{e.field}: {e}", via=ctx.via)
         raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field=e.field) from None
-    snap = tenants.snapshot_for(ctx.ws)  # a workspace key selects within that workspace's approved providers
+    snap = tenants.snapshot_for(ctx.ws)  # a workspace key chooses within that workspace's approved providers
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading; try again in a minute")
-    out = selector.select(snap, req, sctx)
+    out = chooser.choose(snap, req, sctx)
     sv = out["savings"]["vs_default"] or out["savings"]["vs_incumbent"] or {}
     agent = sctx["agent"]["name"] if isinstance(sctx["agent"], dict) else sctx["agent"]
-    db.event("select", ctx.ws["id"] if ctx.ws else None, None, via=ctx.via, agent=str(agent or "")[:40] or None,
+    db.event("choose", wsid, None, via=ctx.via, agent=str(agent or "")[:40] or None,
              decision=out["decision"], model=out["model"], category=out["task"]["category"],
              expected_usd=(out.get("cost") or {}).get("expected_request_usd"), saved_usd=sv.get("request_usd"))
+    if wsid:
+        chooserlog.record(wsid, body=body, response=out, via=ctx.via)
     return HTTPStatus.OK, out, hdrs
+
+
+@route("GET", "/v1/choose/profiles", "rank")
+def v1_choose_profiles(h, ctx):
+    """Profiles a Chooser request can name: 'default' (the caller's own settings) and every Picks alias."""
+    hdrs = rank_metered(h, ctx)
+    items = [{"name": "default", "source": "default", "note": "Your agent's own settings, unchanged."}]
+    for name, d in _choose_profiles(ctx).items():
+        req = set(d.get("require") or [])
+        items.append({"name": name, "source": "picks", "note": d.get("note"),
+                      "max_blended_cost": d.get("max_cost"), "min_context": d.get("min_context"),
+                      "free": "free" in req or None, "require_tools": "tools" in req or None,
+                      "reasoning": "reasoning" in req or None,
+                      "performance": {k: v for k, v in (d.get("weights") or {}).items() if k in ranker.DIMENSIONS}})
+    return HTTPStatus.OK, {"object": "list", "data": items}, hdrs
+
+
+# ── the Chooser log (the app) ───────────────────────────────────────────────────────────
+def _need_ws(ctx):
+    if ctx.ws is None:
+        raise ApiError(HTTPStatus.UNAUTHORIZED, "sign in first", signin="/login")
+
+
+@route("GET", "/api/chooser/log")
+def api_chooser_log(h, ctx):
+    _need_ws(ctx)
+    q = h.query
+    try:
+        out = chooserlog.list_(ctx.ws["id"], limit=q.get("limit") or 50, before=q.get("before") or None,
+                               session=q.get("session") or None, decision=q.get("decision") or None)
+    except ValueError:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "limit and before must be integers") from None
+    out["stats"] = chooserlog.stats(ctx.ws["id"])
+    return out
+
+
+@route("GET", "/api/chooser/log/<log_id>")
+def api_chooser_log_entry(h, ctx, log_id):
+    _need_ws(ctx)
+    if not log_id.isdigit():
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such log entry")
+    row = chooserlog.get(ctx.ws["id"], log_id)
+    if row is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such log entry")
+    return row
+
+
+@route("DELETE", "/api/chooser/log", "user")
+def api_chooser_log_clear(h, ctx):
+    need_admin(ctx)
+    chooserlog.clear(ctx.ws["id"])
+    db.event("chooser_log.clear", ctx.ws["id"], ctx.user["id"])
+    return {"ok": True}
 
 
 @route("GET", "/v1/rank/options", "rank")

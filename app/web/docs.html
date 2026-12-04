@@ -30,57 +30,41 @@
     </div>
 </header>
 <div class="wrap docs">
-    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#gateway">Gateway</a><a href="#select">Agents: select</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
+    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#choose">Agents: the Chooser</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
     <article>
         <span class="eyebrow">API reference · v1</span>
         <h1>League of Models API</h1>
-        <p class="custom-callout">Looking for <b>ranking models for an arbitrary prompt</b>, with weights and filters? See the <a href="/developers">Model Ranking API</a> (free beta key). Building an agent? <a href="#select"><code>/v1/select</code></a> picks the model for each call.</p>
-        <p>Resolve your aliases to concrete models from your router, gateway or agent framework. Responses are JSON; model ids are OpenRouter-style (<code>vendor/model</code>).</p>
+        <p class="custom-callout">Looking for <b>ranking models for an arbitrary prompt</b>, with weights and filters? See the <a href="/developers">Model Ranking API</a> (free beta key). Building an agent? The <a href="#choose">Chooser</a> (<code>/v1/choose</code>) picks the model for each call.</p>
+        <p>Resolve your aliases to concrete models from your router, gateway or agent framework. Responses are JSON; model ids are OpenRouter-style (<code>vendor/model</code>). League of Models only recommends: your code calls the provider with its own keys, and we store no provider or router keys.</p>
 
         <h2 id="auth">Authentication</h2>
         <p>Create a key under <b>Settings → API keys</b> in the app and send it as a bearer token. Keys belong to a workspace and are shown once; revoke them any time.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl https://modelfit.ai/v1/recommendations \
   -H <span class="s">"Authorization: Bearer mf_live_…"</span></pre></div>
 
-        <h2 id="gateway">Gateway: route chat completions</h2>
-        <div class="endpoint"><span class="verb">POST</span>/v1/chat/completions</div>
-        <p>OpenAI-compatible. Set <code>model</code> to one of your aliases (any case, optionally prefixed <code>modelfit/</code>) and League of Models sends the request to that alias's current route. If the routed model errors (429, 5xx, timeouts, model unavailable) the next fallback is tried; models that cannot serve the request (tool calls on a model without tool use, a prompt larger than its context window) are skipped. Client errors (400) are returned as-is. Streaming (<code>"stream": true</code>) passes through.</p>
-        <p>Requests are forwarded with the OpenRouter key you connect under <b>Routing</b> in the app (encrypted at rest), so you pay provider prices directly. A concrete model id (<code>vendor/model</code>) passes straight through without fallbacks.</p>
-        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>python</span></div><pre><span class="k">from</span> openai <span class="k">import</span> OpenAI
-
-client = OpenAI(base_url=<span class="s">"https://modelfit.ai/v1"</span>, api_key=<span class="s">"mf_live_…"</span>)
-reply = client.chat.completions.create(model=<span class="s">"Coding"</span>, messages=[{<span class="s">"role"</span>: <span class="s">"user"</span>, <span class="s">"content"</span>: <span class="s">"Hi"</span>}])
-print(reply.model)        <span class="c"># the model that answered</span>
-print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", "attempts": 1}</span></pre></div>
-        <table><tr><th>Response header</th><th>Meaning</th></tr>
-            <tr><td><code>X-Modelfit-Alias</code></td><td>The alias that was routed.</td></tr>
-            <tr><td><code>X-Modelfit-Model</code></td><td>The model that served the request.</td></tr>
-            <tr><td><code>X-Modelfit-Attempts</code></td><td>1 when the route answered; more when fallbacks were used.</td></tr></table>
-        <table><tr><th>Error code</th><th>When</th></tr>
-            <tr><td><code>no_provider_key</code> (400)</td><td>Connect an OpenRouter key first.</td></tr>
-            <tr><td><code>model_not_found</code> (404)</td><td><code>model</code> is neither an alias nor a known model id.</td></tr>
-            <tr><td><code>no_route</code> (422)</td><td>No model on the route can serve this request (for example tool calls on aliases without tool-capable models).</td></tr>
-            <tr><td><code>quota_exceeded</code> (429)</td><td>Daily gateway limit reached.</td></tr>
-            <tr><td><code>route_exhausted</code> (502)</td><td>The route and every fallback failed.</td></tr></table>
-
-        <h2 id="select">Agents: pick the model for each call</h2>
-        <div class="endpoint"><span class="verb">POST</span>/v1/select</div>
-        <p>For agent runtimes (the Hermes Agent plugin today, OpenClaw next). Before each LLM call, send the messages and tools you are about to send, the model the session is on (<code>incumbent</code>), your configured <code>default_model</code>, <code>constraints</code> (providers you can call, countries, model allow and deny lists, cost caps, a session budget) and <code>weights</code>. You get back one <code>model</code> and <code>provider</code>, a <code>decision</code> (<code>select</code>, <code>stay</code>, <code>switch</code> or <code>none</code>), the expected cost with its breakdown, and <code>savings</code> against the incumbent and the default model, with the cost of losing a warm prompt cache included. It is decided locally with no LLM call, typically in 5–20&nbsp;ms. It uses a workspace key and counts against <i>Other API requests / day</i>.</p>
-        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl https://modelfit.ai/v1/select \
+        <h2 id="choose">Agents: the Chooser picks the model for each call</h2>
+        <div class="endpoint"><span class="verb">POST</span>/v1/choose</div>
+        <p>For agent runtimes (the Hermes Agent plugin today, OpenClaw next). Before each LLM call, send the messages and tools you are about to send, the model the session is on (<code>incumbent</code>), your configured <code>default_model</code>, <code>constraints</code> (providers you can call, countries, model allow and deny lists, cost caps, a session budget), <code>weights</code>, and optionally a <code>profile</code>: <code>default</code> or the name of one of your Picks aliases, whose performance mix, cost cap and requirements then apply. The answer has one <code>model</code> and <code>provider</code> and a <code>decision</code> (<code>choose</code>, <code>stay</code>, <code>switch</code> or <code>none</code>). It also has a <code>reasoning</code> level when the model supports one, the expected cost with its breakdown, and <code>savings</code> against the incumbent and the default model, with the cost of losing a warm prompt cache included. The decision is made locally with no LLM call, typically in 5–20&nbsp;ms. It uses a workspace key and counts against <i>API requests / day</i>. <code>POST /v1/select</code> is the original name and still works.</p>
+        <p>The Chooser only recommends. It never forwards your request and never sees provider keys. Each call and its answer are written to your workspace's <b>Chooser log</b> in the app, kept for 30 days, and admins can clear it.</p>
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl https://modelfit.ai/v1/choose \
   -H <span class="s">"Authorization: Bearer mf_live_…"</span> -H <span class="s">"Content-Type: application/json"</span> \
   -d <span class="s">'{"messages":[{"role":"user","content":"Fix the failing test in parser.py"}],
-       "default_model":"anthropic/claude-opus-5.5",
+       "default_model":"anthropic/claude-opus-5.5", "profile":"Coding",
        "constraints":{"providers":["openrouter"],"exclude_countries":["CN"]}}'</span></pre></div>
         <table><tr><th>Response field</th><th>Meaning</th></tr>
-            <tr><td><code>decision</code></td><td><code>select</code> (no incumbent given), <code>stay</code>, <code>switch</code>, or <code>none</code> (nothing passes the constraints: keep what you have).</td></tr>
+            <tr><td><code>decision</code></td><td><code>choose</code> (no incumbent given), <code>stay</code>, <code>switch</code>, or <code>none</code> (nothing passes the constraints: keep what you have).</td></tr>
             <tr><td><code>model</code>, <code>provider</code>, <code>request_model</code></td><td>What to call, who to pay, and the model id to put in the request for that provider.</td></tr>
-            <tr><td><code>cost</code></td><td>Expected USD for this call and the next few turns, with tokens and a breakdown (input, cached input, cache write, output).</td></tr>
+            <tr><td><code>reasoning</code></td><td>For models with adjustable reasoning: <code>effort</code> (<code>minimal</code>…<code>high</code>), the levels the provider offers, why, the estimated thinking tokens and cost, and <code>parameters</code>: the exact request fields to send to that provider (for OpenRouter, <code>{"reasoning": {"effort": "medium"}}</code>). Set <code>options.reasoning_effort</code> to fix a level or turn it <code>off</code>, and <code>options.max_reasoning_effort</code> to cap it.</td></tr>
+            <tr><td><code>cost</code></td><td>Expected USD for this call and the next few turns, thinking tokens included, with tokens and a breakdown (input, cached input, cache write, output).</td></tr>
             <tr><td><code>savings</code></td><td><code>vs_incumbent</code> and <code>vs_default</code> (USD and percent), <code>switching_cost_usd</code> and <code>breakeven_turn</code>.</td></tr></table>
-        <p>Full field reference, plugin install and configuration: <a href="/developers#select">Developers</a> and <code>docs/HERMES.md</code> in the repository.</p>
+        <div class="endpoint"><span class="verb">GET</span>/v1/choose/profiles</div>
+        <p>The profiles a request can name: <code>default</code> and each of your Picks aliases, with the cost cap, requirements and performance mix it applies.</p>
+        <p>Full field reference, plugin install and configuration: <a href="/developers#chooser">Developers</a> and <code>docs/HERMES.md</code> in the repository.</p>
+        <p class="custom-callout"><b>The gateway has been retired.</b> <code>POST /v1/chat/completions</code> now returns <code>410 gateway_retired</code>, and any OpenRouter keys stored for it were deleted. Call your provider directly, and use the Chooser or <a href="#routes"><code>/v1/routes</code></a> to pick the model.</p>
 
         <h2 id="routes">Routes: resolve an alias yourself</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/routes/{alias}?tools=1&amp;context=60000</div>
-        <p>Already run your own gateway (LiteLLM, Portkey, an in-house router)? Ask which model an alias routes to and cache it for <code>ttl_seconds</code>. Optional <code>tools</code> and <code>context</code> narrow the answer to models that can serve that request. <code>GET /v1/routes</code> returns every alias.</p>
+        <p>Ask which model an alias points at, from your own code, gateway (LiteLLM, Portkey, an in-house router) or agent, and cache it for <code>ttl_seconds</code>. Optional <code>tools</code> and <code>context</code> narrow the answer to models that can serve that request. <code>GET /v1/routes</code> returns every alias.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>200 OK</span></div><pre>{ <span class="k">"alias"</span>: <span class="s">"Coding"</span>, <span class="k">"model"</span>: <span class="s">"anthropic/claude-opus-5.5"</span>, <span class="k">"mode"</span>: <span class="s">"auto"</span>,
   <span class="k">"reason"</span>: <span class="s">"holding: the top pick is only +0.8 fit (switch threshold 1)"</span>,
   <span class="k">"fit"</span>: <span class="n">95.4</span>, <span class="k">"since"</span>: <span class="n">1795366000</span>, <span class="k">"top_pick"</span>: <span class="s">"anthropic/claude-fable-5.2"</span>,
@@ -90,14 +74,14 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
 
         <h2 id="config">Alias config: download every alias at once</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/aliases/config?format=json|env&amp;aliases=Coding,Cheap&amp;download=1</div>
-        <p>One document with the model every alias routes to right now: the same sticky routes the gateway uses, plus fallbacks, fit, price, context window, tool support and the alias's requirements. Load it at startup and refresh after <code>ttl_seconds</code>; send the <code>ETag</code> back as <code>If-None-Match</code> and you get <code>304 Not Modified</code> until something changes. <code>format=env</code> returns a dotenv file; <code>download=1</code> adds a <code>Content-Disposition</code> header.</p>
+        <p>One document with the model every alias points at right now (the same sticky routes <code>/v1/routes</code> returns), plus fallbacks, fit, price, context window, tool support and the alias's requirements. Load it at startup and refresh after <code>ttl_seconds</code>; send the <code>ETag</code> back as <code>If-None-Match</code> and you get <code>304 Not Modified</code> until something changes. <code>format=env</code> returns a dotenv file; <code>download=1</code> adds a <code>Content-Disposition</code> header.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl -o .env.modelfit <span class="s">"https://modelfit.ai/v1/aliases/config?format=env"</span> \
   -H <span class="s">"Authorization: Bearer mf_live_…"</span>
 <span class="c"># MODELFIT_BASE_URL=https://modelfit.ai/v1</span>
 <span class="c"># MODELFIT_ALIAS_CODING=anthropic/claude-opus-5.5</span>
 <span class="c"># MODELFIT_ALIAS_CODING_FALLBACKS=anthropic/claude-fable-5.2,google/gemini-4-neon</span></pre></div>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>200 OK · format=json</span></div><pre>{ <span class="k">"object"</span>: <span class="s">"alias_config"</span>, <span class="k">"schema"</span>: <span class="n">1</span>, <span class="k">"version"</span>: <span class="n">12</span>, <span class="k">"etag"</span>: <span class="s">"9f2c…"</span>, <span class="k">"ttl_seconds"</span>: <span class="n">300</span>,
-  <span class="k">"gateway"</span>: { <span class="k">"base_url"</span>: <span class="s">"https://modelfit.ai/v1"</span> },
+  <span class="k">"api"</span>: { <span class="k">"base_url"</span>: <span class="s">"https://modelfit.ai/v1"</span> },
   <span class="k">"aliases"</span>: {
     <span class="k">"Coding"</span>: { <span class="k">"model"</span>: <span class="s">"anthropic/claude-opus-5.5"</span>, <span class="k">"fallbacks"</span>: [<span class="s">"anthropic/claude-fable-5.2"</span>, …],
                 <span class="k">"mode"</span>: <span class="s">"auto"</span>, <span class="k">"fit"</span>: <span class="n">95.4</span>, <span class="k">"since"</span>: <span class="s">"2026-11-20T09:12:00+00:00"</span>,
@@ -170,7 +154,7 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
     <span class="k">return</span> hmac.compare_digest(want, header)</pre></div>
 
         <h2 id="limits">Rate limits</h2>
-        <table><tr><th>Plan</th><th>Gateway requests / day</th><th>Other API requests / day</th><th>Fallbacks per alias</th><th>API keys</th></tr><tr><td>Free</td><td>100</td><td>200</td><td>1</td><td>1</td></tr><tr><td>Pro</td><td>25,000</td><td>10,000</td><td>3</td><td>5</td></tr><tr><td>Team</td><td>250,000</td><td>100,000</td><td>5</td><td>25</td></tr></table>
+        <table><tr><th>Plan</th><th>API requests / day (incl. the Chooser)</th><th>Fallbacks per alias</th><th>API keys</th></tr><tr><td>Free</td><td>Unlimited</td><td>5</td><td>Unlimited</td></tr><tr><td>Pro</td><td>10,000</td><td>3</td><td>5</td></tr><tr><td>Team</td><td>100,000</td><td>5</td><td>25</td></tr></table>
         <p>Counted per workspace per UTC day, with short bursts smoothed to about 2 requests/second. Every response carries <code>X-RateLimit-Limit</code> and <code>X-RateLimit-Remaining</code>. Picks change at most every 30 minutes, so cache responses for a few minutes.</p>
 
         <h2 id="errors">Errors</h2>
@@ -178,6 +162,7 @@ print(reply.modelfit)     <span class="c"># {"alias": "Coding", "model": "…", 
             <tr><td>401</td><td>Missing, invalid or revoked key.</td></tr>
             <tr><td>402</td><td>The action needs a higher plan; the body names it in <code>upgrade</code>.</td></tr>
             <tr><td>404</td><td>Unknown alias.</td></tr>
+            <tr><td>410</td><td>A retired endpoint (<code>/v1/chat/completions</code>).</td></tr>
             <tr><td>429</td><td>Daily limit reached or too many requests per minute.</td></tr>
             <tr><td>503</td><td>Market data is still loading (a fresh install).</td></tr></table>
     </article>

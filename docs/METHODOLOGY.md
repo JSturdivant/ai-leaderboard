@@ -60,7 +60,7 @@ Two levels:
   snapshot is built from these; models with no offer from them leave it. Leave the key out (or include `"*"`) to offer
   everything.
 * **Workspace** (Settings → Approved providers, owners and admins; members read it): the providers that workspace buys
-  through. Its picks, matrix, leaderboard, ranking API (with its key) and gateway all use its slice of the snapshot
+  through. Its picks, matrix, leaderboard, ranking API and Chooser (with its key) all use its slice of the snapshot
   (`modelfit/view.py`): the other offers are removed, the lowest price, $/100 pts and efficiency frontier recomputed,
   and models left with no approved offer dropped. Benchmark scores and fits keep the scale of the whole offered
   market, so a score means the same thing in every workspace. Saving applies at once; **Reset to default** approves

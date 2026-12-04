@@ -62,26 +62,36 @@ picks (ranked, re-scored per workspace) ──► router.update ──► route 
                                               │  pinned: one model, still scored
                                               └► pick_history(kind='route'), webhook route.changed
 
-POST /v1/chat/completions {model: "Coding"} ──► serving_chain(route, request needs) ──► upstream (OpenRouter, BYOK)
-        needs = tool calls? estimated context?          route → fallbacks → spares     retry next on 404/408/429/5xx/timeouts
-                                                                                        stream passthrough, route_log row
-GET /v1/routes/{alias}?tools=1&context=N ──► the same chain, for customers who run their own gateway
+GET /v1/routes/{alias}?tools=1&context=N ──► serving_chain(route, needs): route → fallbacks → spares that serve
+                                              the request (tool calls, context); the customer calls the model
 GET /v1/aliases/config[?format=env]       ──► every route as one downloadable document (aliasconfig.py), ETag'd
 POST /mcp (JSON-RPC, Bearer key)          ──► MCP tools/resources over the same config (mcp.py); stdio clients use
                                               web/downloads/modelfit_mcp.py, a stdlib bridge to this endpoint
 ```
 
-* **Bring your own key.** The gateway forwards with the workspace's OpenRouter key (sealed at rest with
-  `secretbox.py`: HMAC-SHA256 CTR stream + encrypt-then-MAC, keys derived from `MODELFIT_SECRET_KEY`), so
-  customers pay providers directly and Modelfit carries no token cost or credit risk. A managed-billing option
-  (we buy tokens, resell with a margin) is a later decision; it would need prepaid credits and fraud controls.
-* **Why OpenRouter as the upstream:** one OpenAI-compatible API reaching almost every model id the snapshot uses.
-  Models sold only elsewhere (e.g. Nous-only) are skipped by the gateway (flagged in the UI) but still returned by
-  `/v1/routes`. Direct provider upstreams (OpenAI, Anthropic, Google) are a natural extension of `PROVIDERS`.
+* **No proxying, no provider keys.** League of Models recommends; customers call models with their own keys, pay
+  providers directly, and Modelfit carries no token cost, credit risk or credential. The OpenAI-compatible gateway
+  that forwarded requests with a stored OpenRouter key is retired: `POST /v1/chat/completions` answers 410
+  `gateway_retired`, and migration 3 deletes every stored provider key.
 * **Hot path cost:** one SQLite read of the route row + the snapshot already in memory; no scoring per request.
-* **Scaling:** the gateway is I/O-bound (`ThreadingHTTPServer`, one thread per request, 180 s timeout). Past a few
-  hundred concurrent streams, move it to an async server (or a separate gateway service reading routes from
-  Postgres/Redis) and log requests asynchronously.
+
+## The Chooser (`/v1/choose`)
+
+A per-call decision for agents (`chooser.py`; `/v1/select` is the original name). The Hermes plugin
+(`integrations/hermes/modelfit-chooser/`) asks before every LLM call and applies the answer itself.
+
+```
+POST /v1/choose {messages, tools, tokens, incumbent, constraints, weights | profile, options}
+  ├► profile: a Picks alias folded in (performance mix, cost cap, requirements)
+  ├► triage on the last few messages (cached) ──► task mix, complexity
+  ├► ranker on the workspace's snapshot view ──► best model + provider; stay vs switch with cache costs priced in
+  ├► reasoning level: auto from complexity/task, fitted to the provider's levels, thinking tokens priced in
+  └► chooser_log row (request as received, trimmed if huge; full answer)
+```
+
+* **Recommend only:** the plugin rewrites the model and reasoning field on the agent's own request.
+* **Audit:** `chooserlog.py` keeps the newest 5,000 rows per workspace for up to 30 days; the app's Chooser tab lists
+  them with the payload and recommendation side by side. Beta-key calls have no workspace and are not logged.
 
 ## Model Ranking API (`/v1/rank`)
 
@@ -137,10 +147,11 @@ body (prompt? messages? task? weights? limits? filters?)
 | `deals.py` | promos, announced offers, price cuts from the price history; the deal list and which picks deals change |
 | `ranker.py` | `/v1/rank`: validation, filters, factor scoring, explanations, options |
 | `modelmeta.py` | country, open weights, latency estimate, reliability per model |
-| `router.py` | routes per alias (hysteresis, pinning, fallbacks), request filtering, BYOK provider keys, gateway log |
+| `router.py` | routes per alias (hysteresis, pinning, fallbacks), the serving chain for a request's needs |
+| `chooser.py` | `/v1/choose`: per-call model, provider and reasoning level, profiles, cost and savings |
+| `chooserlog.py` | the Chooser log: storage, trimming, retention, listing, stats |
 | `aliasconfig.py` | the alias config document (`/v1/aliases/config`, JSON or dotenv) built from live routes |
 | `mcp.py` | MCP server (JSON-RPC 2.0, transport-agnostic): `list_aliases`, `get_alias_model`, `get_alias_config`, two resources |
-| `secretbox.py` | authenticated encryption for stored provider keys |
 | `billing.py` | Stripe Checkout, customer portal, webhook verification and idempotent plan sync |
 | `ratelimit.py` | in-process token buckets (sign-in, API bursts, writes) |
 
@@ -155,8 +166,8 @@ users ─┬─< members >─┬─ workspaces ── ws_settings (alias_defs, w
                                     ├─< api_keys (hashed, prefix, last_used)
                                     ├─< usage (day, metric, count)
                                     ├── ws_routes (route per alias JSON; version)
-                                    ├─< route_log (gateway requests: model, status, attempts, tokens, cost)
-                                    └─< provider_keys (sealed BYOK credentials)
+                                    ├─< chooser_log (every /v1/choose request and answer, 30 days / 5,000 rows)
+                                    └─< route_log, provider_keys (retired gateway; provider_keys emptied)
 events (audit + product analytics)   billing_events (Stripe idempotency)
 ```
 

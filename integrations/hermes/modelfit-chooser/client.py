@@ -1,0 +1,603 @@
+"""Agent-agnostic core of the League of Models Chooser client (standard library only).
+
+Hermes glue lives in __init__.py; an OpenClaw adapter can reuse everything here. Responsibilities:
+
+* Config: environment variables + an optional dict from the host agent's config file.
+* Preferences: what goes into each request, layered default (config) <- profile <- session overrides. A profile is
+  a local one from the config's `profiles:` or one of the workspace's Picks aliases (resolved by the server);
+  session overrides come from `/chooser set ...` or the `chooser_preferences` tool and end with the session.
+* build_payload(): turn an OpenAI-style chat request into a compact POST /v1/choose body (trimmed conversation,
+  tool digests, exact-ish token counts for the whole request, session cache state, constraints, weights).
+* ChooserClient: a keep-alive HTTP client with a short timeout and a circuit breaker. It never raises: any failure
+  returns None and the agent's request goes out unchanged (fail-open).
+* Session / Ledger: per-session incumbent model, prompt-cache age, realized spend and savings.
+* apply_decision(): rewrite the request's model and reasoning level when the host can apply the choice in place.
+
+The Chooser only recommends; the request always goes from Hermes to the provider with Hermes' own keys.
+"""
+
+import copy
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.parse
+
+VERSION = "1.1.0"
+CLIENT = f"modelfit-chooser/{VERSION}"
+DEFAULT_BASE_URL = "https://modelfit.ai"
+TRIAGE_MESSAGES = 8
+TRIAGE_CHARS = 6000
+SYSTEM_CHARS = 2000
+TOOL_DESC_CHARS = 300
+MODES = ("apply", "advise", "off")
+MODE_ALIASES = {"route": "apply", "on": "apply"}       # "route" was the 1.0 name
+# Hermes provider ids -> League of Models provider ids (who you pay)
+PROVIDER_MAP = {"openrouter": "openrouter", "nous": "nous", "nous-portal": "nous", "nousresearch": "nous",
+                "anthropic": "anthropic", "openai": "openai", "openai-codex": "openai", "gemini": "google",
+                "google": "google", "xai": "xai", "deepseek": "deepseek", "mistral": "mistral", "zai": "zai",
+                "kimi-coding": "moonshot", "minimax": "minimax", "alibaba": "alibaba", "xiaomi": "xiaomi"}
+# where model ids are the market ids (vendor/model), so a choice can be applied by rewriting `model`
+REWRITABLE = {"openrouter", "nous"}
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+
+# ── what a preference can set (validated here, so a typo never reaches the API and fails every call) ──────────
+LIST, BOOL, NUM, INT, TEXT = "list", "bool", "number", "integer", "text"
+FIELDS = {
+    "constraints": {"providers": LIST, "countries": LIST, "exclude_countries": LIST, "models": LIST,
+                    "exclude_models": LIST, "vendors": LIST, "exclude_vendors": LIST, "include_unknown_country": BOOL,
+                    "open_weights": BOOL, "reasoning": BOOL, "require_tools": BOOL, "require_vision": BOOL, "free": BOOL,
+                    "min_context": INT, "max_cost_per_request": NUM, "max_input_cost": NUM, "max_output_cost": NUM,
+                    "max_blended_cost": NUM, "session_budget_usd": NUM, "min_performance": NUM, "min_reliability": NUM,
+                    "max_age_days": INT},
+    "options": {"min_switch_gain": NUM, "mid_turn_switch_gain": NUM, "alternatives": INT, "horizon_turns": INT,
+                "reasoning_effort": ("auto", "off") + EFFORTS, "max_reasoning_effort": EFFORTS},
+    "weights": {k: NUM for k in ("performance", "savings", "latency", "reliability", "context", "recency", "quality",
+                                 "cost", "price", "speed", "uptime", "coding", "agentic", "reasoning", "math", "chat",
+                                 "multimodal", "enterprise")},
+    "performance": {k: NUM for k in ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")},
+    "session": {"profile": TEXT, "task": TEXT, "mode": MODES + tuple(MODE_ALIASES), "every_call": BOOL},
+}
+CAPS = ("max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost", "session_budget_usd")
+SHORTCUTS = {"budget": "constraints.session_budget_usd", "max_cost": "constraints.max_cost_per_request",
+             "deny": "constraints.exclude_models", "allow": "constraints.models", "effort": "options.reasoning_effort"}
+
+
+def _truthy(v):
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _csv(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    return [x.strip() for x in str(v).split(",") if x.strip()]
+
+
+def _env(env, name, legacy=True):
+    """MODELFIT_CHOOSER_<name>, falling back to the 1.0 name MODELFIT_ROUTER_<name>."""
+    v = env.get("MODELFIT_CHOOSER_" + name)
+    if (v is None or v == "") and legacy:
+        v = env.get("MODELFIT_ROUTER_" + name)
+    return v if v not in (None, "") else None
+
+
+def norm_mode(m, default="apply"):
+    m = MODE_ALIASES.get(str(m or "").strip().lower(), str(m or "").strip().lower())
+    return m if m in MODES else default
+
+
+class PrefError(ValueError):
+    pass
+
+
+def resolve_key(key):
+    """'weights.cost' or a bare 'cost' -> ('weights', 'cost')."""
+    key = SHORTCUTS.get(key.strip().lower(), key.strip().lower())
+    if "." in key:
+        group, field = key.split(".", 1)
+        group = {"constraint": "constraints", "option": "options", "weight": "weights"}.get(group, group)
+        if group in FIELDS and field in FIELDS[group]:
+            return group, field
+        raise PrefError(f"unknown setting {key!r}")
+    for group in ("session", "constraints", "options", "weights"):
+        if key in FIELDS[group]:
+            return group, key
+    raise PrefError(f"unknown setting {key!r}; try one of: " + ", ".join(
+        f"{g}.<{'|'.join(list(FIELDS[g])[:4])}…>" for g in ("constraints", "weights", "options")) + ", profile, mode")
+
+
+def parse_value(group, field, raw):
+    kind = FIELDS[group][field]
+    if isinstance(kind, tuple):
+        v = str(raw).strip().lower()
+        if v not in kind:
+            raise PrefError(f"{group}.{field} must be one of: {', '.join(kind)}")
+        return v
+    if kind == LIST:
+        v = _csv(raw)
+        if not v:
+            raise PrefError(f"{group}.{field} must be a comma-separated list")
+        return v
+    if kind == BOOL:
+        if isinstance(raw, bool):
+            return raw
+        v = str(raw).strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off"):
+            return False
+        raise PrefError(f"{group}.{field} must be true or false")
+    if kind in (NUM, INT):
+        try:
+            v = float(raw) if kind == NUM else int(float(raw))
+        except (TypeError, ValueError):
+            raise PrefError(f"{group}.{field} must be a number") from None
+        if v < 0:
+            raise PrefError(f"{group}.{field} must be >= 0")
+        return v
+    v = str(raw).strip()
+    if not 0 < len(v) <= 200:
+        raise PrefError(f"{group}.{field} must be a short text")
+    return v
+
+
+def parse_assignments(text):
+    """'weights.cost=0.6 providers=openrouter,nous' -> [(group, field, value)]."""
+    out = []
+    for part in (text or "").split():
+        if "=" not in part:
+            raise PrefError(f"expected key=value, got {part!r}")
+        k, v = part.split("=", 1)
+        g, f = resolve_key(k)
+        out.append((g, f, parse_value(g, f, v)))
+    if not out:
+        raise PrefError("nothing to set: use key=value, e.g. weights.cost=0.6")
+    return out
+
+
+def _empty_layer():
+    return {"constraints": {}, "options": {}, "weights": {}, "performance": {}, "session": {}}
+
+
+def layer_from_dict(d, where="profile"):
+    """A profile dict from the config (constraints/options/weights/performance + top-level shortcuts) -> a layer."""
+    layer = _empty_layer()
+    for k, v in (d or {}).items():
+        if k in ("constraints", "options", "weights", "performance") and isinstance(v, dict):
+            for f, val in v.items():
+                if f not in FIELDS[k]:
+                    raise PrefError(f"{where}: unknown setting {k}.{f}")
+                layer[k][f] = parse_value(k, f, val)
+        else:
+            g, f = resolve_key(k)
+            layer[g][f] = parse_value(g, f, v)
+    return layer
+
+
+class Config:
+    """Settings, from (lowest to highest precedence) defaults, the host config dict, then MODELFIT_* env vars."""
+
+    def __init__(self, cfg=None, env=None):
+        cfg = dict(cfg or {})
+        env = os.environ if env is None else env
+        self.api_key = env.get("MODELFIT_API_KEY") or cfg.get("api_key") or ""
+        self.base_url = (env.get("MODELFIT_BASE_URL") or cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        self.mode = norm_mode(_env(env, "MODE") or cfg.get("mode") or "apply")
+        self.timeout = float(_env(env, "TIMEOUT_MS") or cfg.get("timeout_ms") or 1500) / 1000.0
+        every = _env(env, "EVERY_CALL")
+        if every is None:
+            every = cfg.get("choose_every_call", cfg.get("route_every_call", True))
+        self.every_call = _truthy(every) if isinstance(every, str) else bool(every)
+        self.providers = _csv(_env(env, "PROVIDERS")) or _csv(cfg.get("providers"))
+        self.pin_upstream = _truthy(_env(env, "PIN_UPSTREAM") or cfg.get("pin_upstream", False))
+        self.constraints = dict(cfg.get("constraints") or {})
+        for key, envname in (("models", "ALLOW_MODELS"), ("exclude_models", "DENY_MODELS"),
+                             ("countries", "COUNTRIES"), ("exclude_countries", "EXCLUDE_COUNTRIES")):
+            if _env(env, envname):
+                self.constraints[key] = _csv(_env(env, envname))
+        for key, envname in (("max_cost_per_request", "MAX_REQUEST_USD"), ("session_budget_usd", "SESSION_BUDGET_USD")):
+            if _env(env, envname):
+                self.constraints[key] = float(_env(env, envname))
+        self.weights = dict(cfg.get("weights") or {}) or None
+        self.performance = dict(cfg.get("performance") or {}) or None
+        self.options = dict(cfg.get("options") or {})
+        if _env(env, "REASONING", legacy=False):
+            self.options["reasoning_effort"] = _env(env, "REASONING", legacy=False).strip().lower()
+        self.profile = (_env(env, "PROFILE", legacy=False) or cfg.get("profile") or "default").strip()
+        self.profiles = {}
+        for name, d in (cfg.get("profiles") or {}).items():
+            try:
+                self.profiles[str(name)] = layer_from_dict(d, f"profiles.{name}")
+            except PrefError as e:  # a bad profile must not stop the plugin; it is reported by /chooser
+                self.profiles[str(name)] = {"error": str(e)}
+        self.verbose = _truthy(_env(env, "VERBOSE") or cfg.get("verbose", False))
+
+    @property
+    def enabled(self):
+        return self.mode != "off" and bool(self.api_key)
+
+    @property
+    def route_every_call(self):  # the 1.0 name
+        return self.every_call
+
+    @route_every_call.setter
+    def route_every_call(self, v):
+        self.every_call = bool(v)
+
+    def local_profile(self, name):
+        hit = {k.lower(): v for k, v in self.profiles.items()}.get((name or "").lower())
+        return hit if hit and "error" not in hit else None
+
+
+def effective(config, session=None):
+    """The settings one request uses: config defaults <- profile <- the session's own overrides.
+    Returns a dict with constraints, options, weights, performance, task, mode, every_call, profile and
+    server_profile (a Picks alias name for the API to resolve, or None)."""
+    prefs = (session.prefs if session else None) or _empty_layer()
+    name = prefs["session"].get("profile") or config.profile or "default"
+    local = config.local_profile(name)
+    base = {"constraints": dict(config.constraints), "options": dict(config.options),
+            "weights": dict(config.weights or {}), "performance": dict(config.performance or {})}
+    out = copy.deepcopy(base)
+    for layer in (local, prefs):
+        if not layer:
+            continue
+        for g in ("constraints", "options", "weights", "performance"):
+            out[g].update(layer.get(g) or {})
+    sess = {**((local or {}).get("session") or {}), **prefs["session"]}
+    out["task"] = sess.get("task")
+    out["mode"] = norm_mode(sess.get("mode"), config.mode) if sess.get("mode") else config.mode
+    out["every_call"] = sess["every_call"] if "every_call" in sess else config.every_call
+    out["profile"] = name
+    out["server_profile"] = None if local or name.lower() == "default" else name
+    return out
+
+
+# ── payload ─────────────────────────────────────────────────────────────────────────
+def estimate_tokens(text):
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "぀" <= ch <= "鿿" or "가" <= ch <= "힯")
+    return int((len(text) - cjk) / 4 + cjk / 1.4) + 1
+
+
+def _content_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return ""
+
+
+def _msg_tokens(m):
+    if not isinstance(m, dict):
+        return 0
+    n = estimate_tokens(_content_text(m.get("content"))) + 4
+    if m.get("tool_calls"):
+        n += estimate_tokens(json.dumps(m["tool_calls"], default=str))
+    return n
+
+
+def _clip(content, n):
+    if isinstance(content, str):
+        return content if len(content) <= n else content[: n // 2] + "\n…\n" + content[-n // 2:]
+    if isinstance(content, list):
+        out = []
+        for p in content:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") in ("image_url", "image", "input_image"):
+                out.append({"type": "image_url"})            # presence only: never upload image data
+            elif isinstance(p.get("text"), str):
+                out.append({"type": "text", "text": _clip(p["text"], n)})
+        return out
+    return None
+
+
+def trim_messages(msgs):
+    """Leading system prompt (clipped) + the last TRIAGE_MESSAGES messages (clipped, tool calls reduced to a count)."""
+    msgs = [m for m in (msgs or []) if isinstance(m, dict)]
+    head = 0
+    while head < min(2, len(msgs)) and msgs[head].get("role") in ("system", "developer"):
+        head += 1
+    out = [{"role": m["role"], "content": _clip(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
+    for m in msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]:
+        role = m.get("role") or "user"
+        item = {"role": role if role != "developer" else "system", "content": _clip(m.get("content"), TRIAGE_CHARS)}
+        if m.get("tool_calls"):
+            item["tool_calls"] = [{"type": "function"} for _ in m["tool_calls"]]
+        out.append(item)
+    return out
+
+
+def tool_digest(tools):
+    out = []
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        f = t.get("function") if isinstance(t.get("function"), dict) else t
+        out.append({"type": "function", "function": {"name": str(f.get("name", ""))[:80],
+                                                      "description": str(f.get("description", ""))[:TOOL_DESC_CHARS]}})
+    return out
+
+
+def token_counts(msgs, tools):
+    """(prefix_tokens, input_tokens) for the whole request: prefix = everything before the trailing user turn(s)."""
+    msgs = [m for m in (msgs or []) if isinstance(m, dict)]
+    k = len(msgs)
+    while k > 0 and msgs[k - 1].get("role") == "user":
+        k -= 1
+    tool_tok = estimate_tokens(json.dumps(tools, default=str)) if tools else 0
+    prefix = sum(_msg_tokens(m) for m in msgs[:k]) + tool_tok
+    return prefix, prefix + sum(_msg_tokens(m) for m in msgs[k:])
+
+
+def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
+                  agent_version=None, platform=None):
+    """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape)."""
+    eff = effective(config, session)
+    msgs = request.get("messages") or request.get("input") or []
+    if not isinstance(msgs, list):
+        msgs = []
+    tools = request.get("tools") or None
+    prefix, total = token_counts(msgs, tools)
+    max_out = request.get("max_tokens") or request.get("max_completion_tokens") or request.get("max_output_tokens")
+    meta = {"input_tokens": total, "prefix_tokens": prefix, "session_id": session.id[:120] if session.id else None,
+            "platform": platform or None, "api_call_index": api_call_index or None,
+            "session_spend_usd": round(session.ledger.spent, 6) if session.ledger.calls else None}
+    if isinstance(max_out, int) and max_out > 0:
+        meta["max_output_tokens"] = max_out
+    if session.last_model and session.last_at:
+        meta["seconds_since_last_request"] = round(max(0.0, time.time() - session.last_at), 1)
+        if session.last_prompt_tokens:
+            meta["cached_tokens"] = session.last_prompt_tokens
+        if session.last_upstream:
+            meta["cache_provider"] = session.last_upstream
+    constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
+    if not constraints.get("providers"):
+        mapped = PROVIDER_MAP.get((provider or "").lower())
+        providers = config.providers or ([mapped] if mapped else None)
+        if providers:
+            constraints["providers"] = providers
+    body = {
+        "messages": trim_messages(msgs),
+        "default_model": default_model if default_model and "/" in default_model else None,
+        "incumbent": {"model": session.last_model, "provider": session.last_provider} if session.last_model else None,
+        "metadata": {k: v for k, v in meta.items() if v is not None},
+        "constraints": constraints or None,
+        "weights": eff["weights"] or None,
+        "performance": eff["performance"] or None,
+        "profile": eff["server_profile"],
+        "task": eff["task"],
+        "options": {"explain": False, "alternatives": 2, **eff["options"]},
+        "agent": {"name": agent, "version": agent_version, "client": CLIENT},
+    }
+    if tools:
+        body["tools"] = tool_digest(tools)
+    if request.get("response_format"):
+        body["response_format"] = {"type": (request["response_format"] or {}).get("type", "json_object")} \
+            if isinstance(request["response_format"], dict) else True
+    return {k: v for k, v in body.items() if v is not None}
+
+
+# ── HTTP ────────────────────────────────────────────────────────────────────────────
+class ChooserClient:
+    """POST /v1/choose over a kept-alive connection per thread. Never raises; returns the decision dict or None."""
+
+    def __init__(self, config, failures_to_open=3, open_seconds=60):
+        self.config = config
+        u = urllib.parse.urlsplit(config.base_url)
+        self.https = u.scheme == "https"
+        self.host = u.hostname or "localhost"
+        self.port = u.port
+        self.prefix = u.path.rstrip("/") or ""
+        self.path = self.prefix + "/v1/choose"
+        self._local = threading.local()
+        self._fails = 0
+        self._open_until = 0.0
+        self._failures_to_open, self._open_seconds = failures_to_open, open_seconds
+        self.last_error = None
+        self.last_latency_ms = None
+
+    def _conn(self):
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            cls = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
+            c = cls(self.host, self.port, timeout=self.config.timeout)
+            self._local.conn = c
+        return c
+
+    def _drop(self):
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+        self._local.conn = None
+
+    def profiles(self):
+        """GET /v1/choose/profiles: [{"name", "source", ...}] or None. Used by /chooser profiles (not per call)."""
+        try:
+            c = self._conn()
+            c.request("GET", self.prefix + "/v1/choose/profiles",
+                      headers={"Authorization": f"Bearer {self.config.api_key}", "User-Agent": CLIENT})
+            r = c.getresponse()
+            raw = r.read()
+            if r.status != 200:
+                self.last_error = f"HTTP {r.status}: {raw[:200].decode('utf-8', 'replace')}"
+                return None
+            return json.loads(raw).get("data")
+        except Exception as e:  # noqa: BLE001
+            self._drop()
+            self.last_error = repr(e)
+            return None
+
+    def choose(self, payload):
+        if time.time() < self._open_until:
+            return None
+        data = json.dumps(payload, separators=(",", ":"), default=str).encode()
+        headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json",
+                   "User-Agent": CLIENT}
+        t0 = time.perf_counter()
+        for attempt in (1, 2):  # one retry, only for a stale kept-alive connection
+            try:
+                c = self._conn()
+                c.request("POST", self.path, body=data, headers=headers)
+                r = c.getresponse()
+                raw = r.read()
+                self.last_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+                if r.status != 200:
+                    self.last_error = f"HTTP {r.status}: {raw[:200].decode('utf-8', 'replace')}"
+                    if r.status in (401, 403):  # a bad key will not fix itself: back off for longer
+                        self._open_until = time.time() + 10 * self._open_seconds
+                    self._fail()
+                    return None
+                self._fails = 0
+                self.last_error = None
+                return json.loads(raw)
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
+                self._drop()
+                if attempt == 2:
+                    self.last_error = repr(e)
+                    self._fail()
+                    return None
+            except Exception as e:  # timeout, DNS, bad JSON...: fail open
+                self._drop()
+                self.last_error = repr(e)
+                self._fail()
+                return None
+        return None
+
+    def _fail(self):
+        self._fails += 1
+        if self._fails >= self._failures_to_open:
+            self._open_until = max(self._open_until, time.time() + self._open_seconds)
+            self._fails = 0
+
+
+# ── session state and savings ───────────────────────────────────────────────────────
+def usage_cost(usage, prices):
+    """USD for one call from normalized usage buckets and a decision's $/M prices (None if either is missing)."""
+    if not usage or not prices or prices.get("input") is None:
+        return None
+    cr = prices.get("cache_read")
+    cw = prices.get("cache_write")
+    inp, out = prices["input"], prices.get("output") or 0
+    fresh = usage.get("input_tokens") or 0
+    read = usage.get("cache_read_tokens") or 0
+    write = usage.get("cache_write_tokens") or 0
+    output = usage.get("output_tokens") or 0
+    return (fresh * inp + read * (cr if cr is not None else inp) + write * (cw if cw is not None else inp) + output * out) / 1e6
+
+
+class Ledger:
+    def __init__(self):
+        self.calls = 0
+        self.chosen = 0
+        self.switches = 0
+        self.spent = 0.0          # realized cost of the calls, at the chosen model's prices
+        self.baseline = 0.0       # the same tokens at the default model's prices
+        self.expected_saved = 0.0
+        self.by_model = {}
+
+    @property
+    def saved(self):
+        return self.baseline - self.spent
+
+    def as_dict(self):
+        return {"calls": self.calls, "chosen": self.chosen, "switches": self.switches, "spent_usd": round(self.spent, 6),
+                "baseline_usd": round(self.baseline, 6), "saved_usd": round(self.saved, 6),
+                "saved_percent": round(100 * self.saved / self.baseline, 1) if self.baseline > 0 else None,
+                "expected_saved_usd": round(self.expected_saved, 6), "by_model": dict(self.by_model)}
+
+
+class Session:
+    def __init__(self, sid):
+        self.id = sid
+        self.last_model = None      # the incumbent: the model that served the last call
+        self.last_provider = None
+        self.last_upstream = None
+        self.last_at = None
+        self.last_prompt_tokens = None
+        self.last_decision = None
+        self.turn_decision = None   # reused inside a tool loop when every_call is off
+        self.pending = {}           # api_request_id -> decision (until post_api_request)
+        self.ledger = Ledger()
+        self.prefs = _empty_layer()  # this session's own overrides (/chooser set, the chooser_preferences tool)
+
+    def set_pref(self, group, field, value):
+        self.prefs[group][field] = value
+
+    def unset_pref(self, group, field):
+        return self.prefs[group].pop(field, None) is not None
+
+    def clear_prefs(self):
+        self.prefs = _empty_layer()
+
+    def has_prefs(self):
+        return any(self.prefs[g] for g in self.prefs)
+
+
+class Sessions:
+    def __init__(self, max_sessions=512):
+        self._d = {}
+        self._lock = threading.Lock()
+        self.max = max_sessions
+
+    def get(self, sid):
+        sid = sid or "default"
+        with self._lock:
+            s = self._d.get(sid)
+            if s is None:
+                if len(self._d) >= self.max:
+                    self._d.pop(next(iter(self._d)))
+                s = self._d[sid] = Session(sid)
+            return s
+
+    def drop(self, sid):
+        with self._lock:
+            self._d.pop(sid or "default", None)
+
+    def all(self):
+        with self._lock:
+            return list(self._d.values())
+
+
+def apply_decision(config, request, decision, provider, mode=None):
+    """The request to send instead, or None to leave it unchanged.
+
+    Applied in place only on a provider whose model ids are market ids (OpenRouter, Nous Portal: same API, same
+    key), and only when the chosen model is sold there: the model is rewritten and, when the Chooser recommends a
+    reasoning level, `extra_body.reasoning` is set to it. Anything else is advisory.
+    """
+    if (mode or config.mode) != "apply" or not decision or decision.get("decision") not in ("switch", "choose", "select", "stay"):
+        return None
+    host = PROVIDER_MAP.get((provider or "").lower())
+    if host not in REWRITABLE or decision.get("provider") != host:
+        return None
+    target = decision.get("request_model") or decision.get("model")
+    if not target:
+        return None
+    new = dict(request)
+    changed = False
+    if target != request.get("model"):
+        new["model"] = target
+        changed = True
+    effort = (decision.get("reasoning") or {}).get("effort")
+    if effort:
+        extra = dict(new.get("extra_body") or {})
+        cur = extra.get("reasoning") if isinstance(extra.get("reasoning"), dict) else {}
+        if cur.get("effort") != effort or cur.get("enabled") is False:
+            extra["reasoning"] = {**cur, "enabled": True, "effort": effort}
+            new["extra_body"] = extra
+            changed = True
+    if changed and config.pin_upstream and host == "openrouter" and decision.get("upstream"):
+        extra = dict(new.get("extra_body") or {})
+        if "provider" not in extra:
+            extra["provider"] = {"order": [decision["upstream"]], "allow_fallbacks": True}
+            new["extra_body"] = extra
+    return new if changed else None

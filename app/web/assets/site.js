@@ -53,8 +53,8 @@
         if (!t || !PLANS) return;
         const keys = ["free", "pro", "team"], P = PLANS.plans;
         const fmt = (v) => (v === null ? "Unlimited" : typeof v === "number" ? v.toLocaleString() : v);
-        const limits = [["aliases", "Model aliases"], ["gateway_requests_per_day", "Gateway requests / day"], ["fallbacks", "Fallback models per alias"], ["api_requests_per_day", "Other API requests / day"], ["api_keys", "API keys"], ["members", "Seats"], ["history_days", "Pick history (days)"]];
-        const rows = [`<tr><td>OpenAI-compatible routing gateway &amp; stable routes</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`, `<tr><td>Live matrix, leaderboard &amp; methodology</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`]
+        const limits = [["aliases", "Model aliases"], ["fallbacks", "Fallback models per alias"], ["api_requests_per_day", "API requests / day"], ["api_keys", "API keys"], ["members", "Seats"], ["history_days", "Pick history (days)"]];
+        const rows = [`<tr><td>Chooser API for agents (Hermes plugin) &amp; stable alias routes</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`, `<tr><td>Live matrix, leaderboard &amp; methodology</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`]
             .concat(limits.map(([k, l]) => `<tr><td>${l}</td>${keys.map((p) => `<td>${fmt(P[p].limits[k])}</td>`).join("")}</tr>`))
             .concat(Object.entries(PLANS.features).map(([k, l]) => `<tr><td>${esc(l)}</td>${keys.map((p) => (P[p].features[k] ? `<td class="yes">${icon("check")}</td>` : '<td class="no">—</td>')).join("")}</tr>`));
         t.innerHTML = `<thead><tr><th></th>${keys.map((k) => `<th>${esc(P[k].label)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody>`;

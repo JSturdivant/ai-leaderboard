@@ -27,7 +27,7 @@
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
     const PREF_KEY = "modelfit-prefs-v1";
-    const VIEWS = ["picks", "routing", "deals", "matrix", "leaderboard", "methodology", "settings"];
+    const VIEWS = ["picks", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
     const $ = (id) => document.getElementById(id);
@@ -874,7 +874,7 @@
             const provChanged = JSON.stringify((WS || {}).approved_providers) !== JSON.stringify(ws.approved_providers);
             adoptWorkspace(ws);
             if (provChanged) await loadData();  // the workspace's slice of the market is different now
-            invalidateFit(); rerenderViews(); renderSettings(); renderRouting(); renderDeals();
+            invalidateFit(); rerenderViews(); renderSettings(); renderDeals();
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
         } catch (e) { /* the next tick tries again */ } finally { checkingWs = false; }
     }
@@ -1287,7 +1287,7 @@
         invalidateFit();
         renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); renderMethod(); renderSources(null); renderGlossary();
         if (!$("fitModal").hidden) renderFit();
-        renderSettings(); renderRouting(); updateFooter();
+        renderSettings(); renderChooser(); updateFooter();
     }
     function rerenderViews() { renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); }
     function updateFooter() { $("footerText").innerHTML = `${DATA.models.length} models · market data built ${esc(new Date(DATA.generated_at).toLocaleString())} · benchmarks: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM`; }
@@ -1298,7 +1298,7 @@
         document.querySelectorAll(".view").forEach((el) => el.classList.toggle("on", el.dataset.section === P.view));
         document.querySelectorAll("#viewNav [data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === P.view));
         if (P.view === "matrix" && DATA && chartsStale) requestAnimationFrame(drawCharts);
-        if (P.view === "routing") renderRouting();
+        if (P.view === "chooser") renderChooser();
         if (P.view === "deals") renderDeals();
         if (P.view === "settings") { renderSettings(); if (sub) requestAnimationFrame(() => { const el = document.getElementById("set-" + sub); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }); }
         window.scrollTo({ top: 0 });
@@ -1306,6 +1306,7 @@
     function route() {
         const [v, sub] = location.hash.replace(/^#/, "").split("/");
         if (v === "glossary") { showView("methodology"); return; }
+        if (v === "routing") { location.replace("#chooser"); return; }  // the retired gateway's tab
         showView(v || P.view || "picks", sub);
     }
 
@@ -1529,7 +1530,6 @@
         $("provSummary").textContent = `${n} of ${total} approved${dirty ? " · unsaved changes" : PROV.models != null ? ` · ${PROV.models} models available` : ""}`;
         const notes = [];
         if (!n) notes.push("Nothing is approved, so no model would be priced, picked or ranked.");
-        else if (!provDraft.has("openrouter")) notes.push("The gateway sends every request through OpenRouter, so it can't serve requests while OpenRouter is unapproved. Picks, the matrix and the ranking API still work.");
         const el = $("provNote");
         el.hidden = !notes.length; el.innerHTML = notes.map((t) => `${icon("info")}<span>${esc(t)}</span>`).join("");
         const save = $("provSave"); if (save) save.disabled = !dirty;
@@ -1541,7 +1541,7 @@
             PROV = r; provDraft = new Set(r.approved);
             await loadData();
             try { adoptWorkspace(await getJSON("/api/workspace")); } catch (e) { /* the poll catches up */ }
-            invalidateFit(); rerenderViews(); renderRouting(); renderSettings();
+            invalidateFit(); rerenderViews(); renderSettings();
             toast(`Approved providers saved · ${r.models} models${r.models_before != null ? ` (was ${r.models_before})` : ""}`);
         } catch (e) { apiFail(e); updateProvCard(); }
     }
@@ -1594,112 +1594,105 @@
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
     }
 
-    // ── routing view ─────────────────────────────────────────────────────────────────
-    let ROUTING = null, codeTab = "python";
+    // ── chooser view: setup, stats and the audit log of every /v1/choose request ─────
     const relTime = (ts) => { if (!ts) return "—"; const s = Date.now() / 1000 - ts; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
-    function gatewaySnippet(alias) {
-        const base = location.origin + "/v1", key = cloud() ? "mf_live_…" : "local";
-        if (codeTab === "python") return `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}", api_key="${key}")\nreply = client.chat.completions.create(\n    model="${alias}",   # an L.O.M. alias, not a model id\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(reply.model, reply.choices[0].message.content)`;
-        if (codeTab === "typescript") return `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}", apiKey: "${key}" });\nconst reply = await client.chat.completions.create({\n  model: "${alias}",   // an L.O.M. alias, not a model id\n  messages: [{ role: "user", content: "Hello" }],\n});\nconsole.log(reply.model, reply.choices[0].message.content);`;
-        if (codeTab === "resolve") return `# Already have a gateway? Just ask which model to use (cache for ttl_seconds):\ncurl ${base}/routes/${alias}${cloud() ? ` \\\n  -H "Authorization: Bearer ${key}"` : ""}\n# -> {"model": "…", "fallbacks": [...], "reason": "top pick", "ttl_seconds": 300}`;
-        return `curl ${base}/chat/completions${cloud() ? ` \\\n  -H "Authorization: Bearer ${key}"` : ""} \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${alias}", "messages": [{"role": "user", "content": "Hello"}]}'`;
+    let CHOOSER = null, chooserFilter = { decision: "", session: "" }, chooserOpen = null;
+    const DECISION_PILL = { switch: "warn", choose: "good", stay: "muted", none: "muted" };
+    const usd6 = (v) => (v == null ? "—" : "$" + (Math.abs(v) < 0.01 ? v.toFixed(5) : v.toFixed(4)));
+    function chooserSetup() {
+        const lines = ["hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser",
+            `export MODELFIT_API_KEY=${cloud() ? "mf_live_…   # Settings → API keys" : "local"}`];
+        if (!cloud() || location.hostname !== "modelfit.ai") lines.push(`export MODELFIT_BASE_URL=${location.origin}`);
+        lines.push("hermes plugins enable modelfit-chooser", "", "# then, in a Hermes session:", "/chooser                  # status and savings",
+            "/chooser profile Coding   # use a Picks alias for this session", "/chooser set weights.cost=0.6 constraints.max_cost_per_request=0.05");
+        return lines.join("\n");
     }
-    async function renderRouting() {
-        const box = $("routingBody");
-        if (!box || P.view !== "routing") return;
+    function chooserRow(x) {
+        const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
+        return `<tr class="cl-row${chooserOpen === x.id ? " open" : ""}" data-logid="${x.id}">
+            <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
+            <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
+            <td>${esc(x.category || "—")}${x.complexity ? `<small>${esc(x.complexity)}</small>` : ""}</td>
+            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${x.profile ? `<small>${esc(x.profile)}</small>` : ""}</td>
+            <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
+            <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
+            <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
+            <td class="num">${x.took_ms != null ? x.took_ms.toFixed(1) + " ms" : "—"}</td></tr>`;
+    }
+    async function renderChooser(append) {
+        const box = $("chooserBody");
+        if (!box || P.view !== "chooser") return;
         if (isGuest()) {
-            box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("route")}One endpoint for every agent</h2>
-                <p>Create a free workspace and your aliases become model names your agents can call: League of Models routes each request to the best model for that slot and fails over automatically when a provider has a bad day.</p>
-                <ul class="ticks-sm"><li>${icon("check")}OpenAI-compatible <code>/v1/chat/completions</code>, streaming included</li><li>${icon("check")}Stable routes: switches only when a model is clearly better</li><li>${icon("check")}Fallbacks that respect tool calls and context length</li><li>${icon("check")}Bring your own OpenRouter key: you pay providers directly, no markup</li></ul>
-                <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="/docs#gateway" target="_blank" rel="noopener">Read the docs</a></div></div>`;
+            box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>
+                <p>The Chooser runs before each LLM call your agent makes and recommends the model, provider and reasoning level for that call, within your constraints and budget. It recommends only: your agent calls the provider itself, and League of Models never holds your provider keys.</p>
+                <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Profiles from your Picks, or session-only preferences</li><li>${icon("check")}A full audit log of every request and answer</li></ul>
+                <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="/developers#chooser" target="_blank" rel="noopener">Read the docs</a></div></div>`;
             return;
         }
-        try { ROUTING = await getJSON("/api/routing"); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load routing (${esc(e.message)}).</div>`; return; }
-        const R = ROUTING, admin = ["owner", "admin"].includes(ME.role), aliases = Object.keys(R.routes);
-        const prov = R.providers.openrouter, lim = R.limits.gateway_requests_per_day, first = aliases[0] || "Daily";
-        const keyUI = prov.configured
-            ? `<div class="prov ok">${icon("check")}<span><b>OpenRouter connected</b>${prov.hint ? ` · key ends in <code>${esc(prov.hint)}</code>` : " · from the server environment"}</span>${admin && prov.source === "workspace" ? `<button class="btn btn-sm btn-ghost" data-provdel="openrouter">Remove</button>` : ""}</div>`
-            : `<div class="prov warn">${icon("key")}<span><b>Connect OpenRouter to use the gateway.</b> Requests are billed to your own OpenRouter account at provider prices; we never mark them up. The key is encrypted at rest.</span></div>
-               ${admin ? `<form class="inline-form" id="provForm"><input type="password" id="provKey" placeholder="sk-or-v1-…" autocomplete="off"><button class="btn btn-primary" type="submit">Connect</button></form>` : `<p class="muted" style="font-size:.84rem">Ask a workspace admin to connect a key.</p>`}`;
-        const gw = `<div class="card set-card full gw">
-            <div class="gw-grid"><div>
-                <h2>${icon("terminal")}Gateway</h2>
-                <p>Base URL <code>${esc(location.origin)}/v1</code> · ${cloud() ? "API key from <a href=\"#settings/api\">Settings</a>" : "no key needed on this machine"} · <code>model</code> = an alias name.</p>
-                ${keyUI}
-                <div class="meters" style="margin:16px 0 0">${meter("Gateway requests today", R.gateway_today || 0, lim)}${meter("Fallbacks per alias", Math.max(0, ...Object.values(R.routes).map((r) => (r.fallbacks || []).length), 0), R.limits.fallbacks)}</div>
-            </div><div>
-                <div class="seg code-tabs">${[["python", "Python"], ["typescript", "TypeScript"], ["curl", "curl"], ["resolve", "Resolve only"]].map(([k, l]) => `<button class="tab ${codeTab === k ? "active" : ""}" data-codetab="${k}">${l}</button>`).join("")}</div>
-                <div class="code-snip" id="gwSnippet">${esc(gatewaySnippet(first))}</div>
-            </div></div></div>`;
-        const routeCard = (alias) => {
-            const r = R.routes[alias], d = r.details, holding = r.top_pick && r.model && r.top_pick !== r.model && r.mode === "auto";
-            const chain = (r.fallback_details || []).map((f, i) => `<span class="fb" data-model="${esc(f.model)}" title="${esc(f.model)}${f.gateway ? "" : " (not on OpenRouter: the gateway skips it)"}"><i>${i + 2}</i>${esc(bareName(f.name))}${f.gateway ? "" : " ⚠"}</span>`).join("");
-            const u = (R.usage.by_alias || []).find((x) => x.alias === alias);
-            return `<div class="card route-card" data-route="${esc(alias)}">
-                <div class="rc-head"><div><div class="alias-name">${esc(alias)} <span class="pill ${r.mode === "pinned" ? "warn" : "muted"}">${r.mode === "pinned" ? "Pinned" : "Auto"}</span></div>
-                    <div class="alias-note">since ${relTime(r.since)}${r.mode === "auto" ? ` · switches at +${r.min_gain} fit` : ""}</div></div>
-                    <button class="btn btn-sm" data-routecfg="${esc(alias)}">${icon("sliders")}Configure</button></div>
-                ${d ? `<div class="rc-main"><span class="rc-arrow">${icon("arrow-right")}</span><div style="min-width:0;flex:1"><div class="hp-name" data-model="${esc(d.model)}" title="${esc(d.model)}">${esc(bareName(d.name))}</div>
-                    <div class="hp-meta">${usdM(d.cost.blended)} · ${d.context ? Math.round(d.context / 1000) + "k ctx" : "ctx ?"}${d.tools ? " · tools" : ""}${d.gateway ? "" : ` · <span style="color:var(--warn)">not on OpenRouter</span>`}</div></div>
-                    ${r.fit != null ? `<button class="fit-ring" style="--p:${r.fit}" data-fit="${esc(alias)}" data-fitmodel="${esc(d.model)}"><b>${num1(r.fit)}</b></button>` : ""}</div>`
-                    : `<div class="pick-empty">${esc(r.reason)}</div>`}
-                <div class="rc-reason ${holding ? "hold" : ""}">${icon(holding ? "shield" : "info")}<span>${esc(r.reason)}${holding && byId[r.top_pick] ? ` (top pick: ${esc(shortName(byId[r.top_pick]))})` : ""}</span></div>
-                ${chain ? `<div class="rc-chain"><span class="lbl">Fallbacks</span>${chain}</div>` : `<div class="rc-chain"><span class="lbl">Fallbacks</span><span class="muted" style="font-size:.8rem">none</span></div>`}
-                <div class="rc-stats">${u ? `<span><b>${u.requests}</b> requests</span><span><b>${u.fell_back}</b> failovers</span><span><b>${u.errors}</b> errors</span><span><b>$${(u.cost_usd || 0).toFixed(4)}</b> est.</span>` : `<span class="muted">No gateway traffic in the last 24 h</span>`}</div>
-            </div>`;
-        };
-        const recent = R.usage.recent || [];
-        const log = `<div class="card set-card full"><h2>${icon("history")}Recent gateway requests</h2><p>The last 25 requests through the gateway, with the model that served them.</p>
-            ${recent.length ? `<div class="table-wrapper" style="max-height:420px"><table class="plain"><tr><th>When</th><th>Alias</th><th>Served by</th><th class="num">Status</th><th class="num">Tries</th><th class="num">Latency</th><th class="num">Tokens in/out</th><th class="num">Est. cost</th></tr>
-                ${recent.map((x) => `<tr><td>${relTime(x.at)}</td><td>${esc(x.alias || "direct")}</td><td>${esc(x.model ? bareName((byId[x.model] || {}).name || x.model) : "—")}${x.stream ? ' <span class="tag fam">stream</span>' : ""}</td>
-                    <td class="num" style="color:${x.status >= 200 && x.status < 300 ? "var(--good)" : "var(--bad)"}" title="${esc(x.error || "")}">${x.status}</td><td class="num">${x.attempts}</td><td class="num">${x.latency_ms != null ? x.latency_ms + " ms" : "—"}</td>
-                    <td class="num">${x.prompt_tokens ?? "—"} / ${x.completion_tokens ?? "—"}</td><td class="num">${x.cost_usd != null ? "$" + x.cost_usd.toFixed(5) : "—"}</td></tr>`).join("")}</table></div>`
-            : `<div class="list-empty">No requests yet. Send one with the snippet above.</div>`}</div>`;
-        box.innerHTML = gw + `<h2 class="section-title">Routes</h2><div class="route-grid">${aliases.map(routeCard).join("") || '<div class="pick-empty">Add an alias on the Picks tab to create a route.</div>'}</div>` + log;
+        const q = new URLSearchParams({ limit: "50" });
+        if (chooserFilter.decision) q.set("decision", chooserFilter.decision);
+        if (chooserFilter.session) q.set("session", chooserFilter.session);
+        if (append && CHOOSER && CHOOSER.next_before) q.set("before", CHOOSER.next_before);
+        let page;
+        try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Chooser log (${esc(e.message)}).</div>`; return; }
+        CHOOSER = append && CHOOSER ? { ...page, items: CHOOSER.items.concat(page.items) } : page;
+        const st = CHOOSER.stats.last_24h, admin = ["owner", "admin"].includes(ME.role);
+        const stat = (label, val) => `<div class="meter"><span class="lbl">${esc(label)}</span><b>${val}</b></div>`;
+        const setup = `<div class="card set-card full gw"><div class="gw-grid"><div>
+                <h2>${icon("terminal")}Connect an agent</h2>
+                <p>Install the Hermes Agent plugin. Before every model call it asks <code>POST /v1/choose</code> which model, provider and reasoning level to use. On OpenRouter and Nous Portal it applies the answer in place; elsewhere it only advises. Your agent keeps its own provider keys: League of Models stores none.</p>
+                <div class="meters" style="margin:16px 0 0">${stat("Requests (24 h)", (st.requests || 0).toLocaleString())}${stat("Switches", (st.switches || 0).toLocaleString())}${stat("Expected saving", usd6(st.saved_usd || 0))}${stat("Avg decision", st.took_ms ? st.took_ms.toFixed(1) + " ms" : "—")}</div>
+                <p class="muted" style="font-size:.78rem;margin-top:10px">${(st.sessions || 0)} agent session${st.sessions === 1 ? "" : "s"} in the last 24 h · requests and answers are kept ${CHOOSER.stats.retention.days} days (newest ${CHOOSER.stats.retention.rows.toLocaleString()}).</p>
+            </div><div><div class="code-snip">${esc(chooserSetup())}</div>
+                <p style="margin-top:10px;font-size:.84rem"><a href="/developers#chooser" target="_blank" rel="noopener">API reference</a> · <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/HERMES.md" target="_blank" rel="noopener">Plugin guide</a></p></div></div></div>`;
+        const sessions = CHOOSER.stats.sessions || [];
+        const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
+        const filters = `<div class="cl-filters">
+            <select id="clDecision" aria-label="Decision">${[["", "All decisions"], ["switch", "Switch"], ["stay", "Stay"], ["choose", "Choose"], ["none", "None"], ["error", "Errors"]].map(([v, l]) => opt(v, l, chooserFilter.decision)).join("")}</select>
+            <select id="clSession" aria-label="Session">${opt("", "All sessions", chooserFilter.session)}${sessions.map((x) => opt(x.session_id, `${x.agent || "agent"} · …${String(x.session_id).slice(-8)} · ${x.requests} calls`, chooserFilter.session)).join("")}</select>
+            <button class="btn btn-sm" data-clrefresh="1">${icon("refresh")}Refresh</button>
+            ${admin ? `<button class="btn btn-sm btn-ghost" data-clclear="1">${icon("trash")}Clear log</button>` : ""}</div>`;
+        const items = CHOOSER.items;
+        const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
+                ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
+            : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
+        box.innerHTML = setup + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
+        if (chooserOpen) openChooserEntry(chooserOpen, true);
     }
-    function openRouteConfig(alias) {
-        const r = ROUTING.routes[alias], c = { ...ROUTING.defaults, ...(ROUTING.config[alias] || {}) }, gated = !can("routing_controls"), lim = ROUTING.limits.fallbacks;
-        if (lim != null) c.fallbacks = Math.min(c.fallbacks, lim);
-        const fbOpts = [0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${n === c.fallbacks ? "selected" : ""} ${lim != null && n > lim ? "disabled" : ""}>${n}${lim != null && n > lim ? " (upgrade)" : ""}</option>`).join("");
-        openDialog(`<div class="dlg"><h2>Route for ${esc(alias)}</h2><p>Routing to <b>${esc(r.model ? shortName(byId[r.model] || { name: r.model }) : "nothing")}</b> · ${esc(r.reason)}</p>
-            ${gated ? `<div class="lock-note">${icon("lock")}<span>Pinning and switch thresholds are Pro features.</span><button class="btn btn-sm btn-primary" data-upgrade="routing_controls">Upgrade</button></div>` : ""}
-            <form id="routeForm">
-                <div class="field"><span class="lbl">Mode</span><div class="seg"><button type="button" class="tab ${c.mode === "auto" ? "active" : ""}" data-mode="auto">Auto · follow the best fit</button><button type="button" class="tab ${c.mode === "pinned" ? "active" : ""}" data-mode="pinned" ${gated ? "disabled" : ""}>Pinned · always one model</button></div></div>
-                <div class="field" id="pinField" ${c.mode === "pinned" ? "" : "hidden"}><label for="pinModel">Pinned model</label><input type="text" id="pinModel" list="modelList" value="${esc(c.pinned || r.model || "")}" placeholder="vendor/model"></div>
-                <div class="field" id="gainField" ${c.mode === "auto" ? "" : "hidden"}><label for="minGain">Switch only when a model is better by <b id="gainVal">${c.min_gain}</b> fit points</label>
-                    <input type="range" id="minGain" min="0" max="10" step="0.5" value="${c.min_gain}" ${gated ? "disabled" : ""}><span class="muted" style="font-size:.78rem">Higher = steadier routes; 0 always follows the top pick. A route that becomes ineligible switches right away.</span></div>
-                <div class="field"><label for="fbCount">Fallback models</label><select id="fbCount">${fbOpts}</select><span class="muted" style="font-size:.78rem">Tried in order when the route errors, is rate-limited, or can't serve a request (tool calls, context length).</span></div>
-                <div class="form-error" id="routeErr" hidden style="color:var(--bad);font-size:.86rem"></div>
-                <div class="actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit">Save route</button></div>
-            </form></div>`);
-        let mode = c.mode;
-        $("dialogBody").querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
-            mode = b.dataset.mode; $("dialogBody").querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("active", x === b));
-            $("pinField").hidden = mode !== "pinned"; $("gainField").hidden = mode !== "auto";
-        }));
-        $("minGain").addEventListener("input", (e) => { $("gainVal").textContent = e.target.value; });
-        $("routeForm").addEventListener("submit", async (e) => {
-            e.preventDefault();
-            const body = { mode, min_gain: Number($("minGain").value), fallbacks: Number($("fbCount").value) };
-            if (mode === "pinned") body.pinned = $("pinModel").value.trim();
-            try { await api("PUT", "/api/routing/routes/" + encodeURIComponent(alias), body); closeDialog(); toast(`Route for ${alias} saved`); renderRouting(); }
-            catch (err) { if (err.status === 402) { closeDialog(); apiFail(err); } else { $("routeErr").textContent = err.message; $("routeErr").hidden = false; } }
-        });
+    async function openChooserEntry(id, keep) {
+        const row = document.querySelector(`#chooserBody tr[data-logid="${id}"]`);
+        document.querySelectorAll("#chooserBody tr.cl-detail").forEach((r) => r.remove());
+        document.querySelectorAll("#chooserBody tr.cl-row.open").forEach((r) => r.classList.remove("open"));
+        if (!row || (chooserOpen === id && !keep)) { chooserOpen = null; return; }
+        chooserOpen = id; row.classList.add("open");
+        const det = document.createElement("tr"); det.className = "cl-detail";
+        det.innerHTML = `<td colspan="9"><div class="spinner" style="margin:16px auto"></div></td>`;
+        row.after(det);
+        let e;
+        try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
+        const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
+        const r = e.response || {}, why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
+        det.innerHTML = `<td colspan="9">${why}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
-    function bindRouting() {
-        const box = $("routingBody");
+    function bindChooser() {
+        const box = $("chooserBody");
         box.addEventListener("click", async (e) => {
-            const t = e.target.closest("button");
-            if (!t) return;
-            if (t.dataset.codetab) { codeTab = t.dataset.codetab; box.querySelectorAll("[data-codetab]").forEach((b) => b.classList.toggle("active", b === t)); $("gwSnippet").textContent = gatewaySnippet(Object.keys(ROUTING.routes)[0] || "Daily"); }
-            else if (t.dataset.routecfg) openRouteConfig(t.dataset.routecfg);
-            else if (t.dataset.provdel && confirm("Remove the OpenRouter key? The gateway stops working until a new key is added.")) { try { await api("DELETE", "/api/routing/providers/" + t.dataset.provdel); renderRouting(); } catch (err) { apiFail(err); } }
+            const b = e.target.closest("button");
+            if (b) {
+                if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
+                else if (b.dataset.clmore) renderChooser(true);
+                else if (b.dataset.clclear && confirm("Delete every Chooser log entry in this workspace? This cannot be undone.")) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
+                return;
+            }
+            const row = e.target.closest("tr.cl-row");
+            if (row) openChooserEntry(Number(row.dataset.logid));
         });
-        box.addEventListener("submit", async (e) => {
-            if (e.target.id !== "provForm") return;
-            e.preventDefault();
-            try { await api("PUT", "/api/routing/providers/openrouter", { key: $("provKey").value }); toast("OpenRouter connected"); renderRouting(); }
-            catch (err) { apiFail(err); }
+        box.addEventListener("change", (e) => {
+            if (e.target.id === "clDecision") chooserFilter.decision = e.target.value;
+            else if (e.target.id === "clSession") chooserFilter.session = e.target.value;
+            else return;
+            chooserOpen = null; renderChooser();
         });
     }
 
@@ -1869,7 +1862,7 @@
         });
         document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } });
         window.addEventListener("hashchange", route);
-        bindSettings(); bindRouting(); bindDeals();
+        bindSettings(); bindChooser(); bindDeals();
     }
 
     function init() {
