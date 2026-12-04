@@ -1,4 +1,7 @@
-"""Model routing: the live, stable route behind every alias, and the OpenAI-compatible gateway that uses it.
+"""Alias routes: the live, stable model behind every alias (served by /v1/routes, the alias config and MCP).
+
+League of Models only says which model to use; it never forwards requests (the OpenAI-compatible gateway that did,
+with a stored OpenRouter key, has been retired, and no provider keys are stored).
 
 Agents rely on a route, not on a ranking. So the route for an alias is deliberately sticky:
 
@@ -6,9 +9,8 @@ Agents rely on a route, not on a ranking. So the route for an alias is deliberat
          `min_gain` fit points (hysteresis), or when the current one stops being eligible/purchasable;
 * pinned always use one model (it is still scored, so you can see what you are missing).
 
-Each route carries ordered fallbacks: the next-best distinct models. The gateway tries the route, then the
-fallbacks, skipping models that cannot serve the request (tool calls on a model without tool use, a prompt larger
-than the context window, a model not sold where the gateway buys it).
+Each route carries ordered fallbacks: the next-best distinct models, for the caller to try in order; resolving a
+route with needs (tool use, context) skips models that cannot serve them.
 
 Route state lives in ws_routes; every change is written to pick_history (kind='route') and sent to the
 workspace webhook as `route.changed`.
@@ -18,15 +20,12 @@ import json
 import threading
 import time
 
-from . import db, plans, secretbox, settings
-from .util import log
+from . import db, plans
 
 DEFAULTS = {"mode": "auto", "pinned": None, "min_gain": 1.0, "fallbacks": 2}
 MAX_MIN_GAIN = 20
 POOL = 8                      # distinct candidates kept per route (route + fallbacks + spares for request filtering)
 TTL = 300                     # seconds a client may cache a resolved route
-FALLBACK_STATUSES = {404, 408, 409, 425, 429, 500, 502, 503, 504, 529}
-PROVIDERS = {"openrouter": "OpenRouter"}
 
 
 # ── per-alias route configuration ────────────────────────────────────────────────────
@@ -111,12 +110,10 @@ def _choose(cfg, cands, fit_of, old, by):
 
 def model_brief(m, fit=None):
     low = m["cost"]["lowest"]
-    orc = m["cost"]["channels"].get("openrouter") or []
     return {"model": m["id"], "name": m["name"], "fit": fit, "context": m.get("ctx"), "tools": m.get("tools"),
             "reasoning": m.get("reasoning"),
             "cost": {"blended": low["blended"], "input": low["in"], "output": low["out"], "channel": low["channel"], "provider": low["provider"],
-                     "via": low.get("via")},
-            "gateway": bool(orc)}
+                     "via": low.get("via")}}
 
 
 def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
@@ -171,7 +168,7 @@ def resolve(ws, alias, snap, needs=None):
         raise KeyError(f"no alias called {alias!r} in this workspace")
     r = routes[key]
     by = {m["id"]: m for m in snap["models"]}
-    chain = serving_chain(r, by, needs or {}, gateway_only=False)
+    chain = serving_chain(r, by, needs or {})
     primary, rest = (chain[0], chain[1:]) if chain else (None, [])
     fit_of = r.get("fit_of") or {}
     return {
@@ -193,17 +190,15 @@ def needs_text(needs):
     return ", ".join(parts) or "constraints"
 
 
-def serves(m, needs, gateway_only):
+def serves(m, needs):
     if needs.get("tools") and not m.get("tools"):
         return False
     if needs.get("context") and (m.get("ctx") or 0) and m["ctx"] < needs["context"]:
         return False
-    if gateway_only and not (m["cost"]["channels"].get("openrouter")):
-        return False
     return True
 
 
-def serving_chain(route, by, needs, gateway_only=True):
+def serving_chain(route, by, needs):
     """Route model, then its fallbacks, then spare candidates — keeping only models that can serve the request.
     Its length is 1 + the configured fallback count."""
     want = 1 + len(route.get("fallbacks") or [])
@@ -213,87 +208,8 @@ def serving_chain(route, by, needs, gateway_only=True):
         if mid in seen or mid not in by:
             continue
         seen.add(mid)
-        if serves(by[mid], needs, gateway_only):
+        if serves(by[mid], needs):
             chain.append(mid)
         if len(chain) == want:
             break
     return chain
-
-
-# ── request analysis ─────────────────────────────────────────────────────────────────
-def request_needs(body):
-    """What a chat-completions request requires of a model: tool use, and roughly how much context."""
-    chars = 0
-    for msg in body.get("messages") or []:
-        c = msg.get("content") if isinstance(msg, dict) else None
-        if isinstance(c, str):
-            chars += len(c)
-        elif isinstance(c, list):
-            chars += sum(len(part.get("text") or "") for part in c if isinstance(part, dict))
-    out_tokens = body.get("max_tokens") or body.get("max_completion_tokens") or 0
-    est = chars // 4 + (out_tokens if isinstance(out_tokens, int) else 0)
-    return {"tools": bool(body.get("tools") or body.get("functions")), "context": est if est > 2000 else 0}
-
-
-def cost_of(m, usage):
-    """$ for one call from the model's cheapest gateway price and the upstream token counts."""
-    if not usage:
-        return None
-    orc = m["cost"]["channels"].get("openrouter") or []
-    if not orc:
-        return None
-    c = min(orc, key=lambda x: x["in"] * 3 + x["out"])
-    return round((usage.get("prompt_tokens") or 0) / 1e6 * c["in"] + (usage.get("completion_tokens") or 0) / 1e6 * c["out"], 6)
-
-
-# ── provider credentials (bring your own key) ────────────────────────────────────────
-def set_provider_key(wsid, provider, key):
-    if provider not in PROVIDERS:
-        raise ValueError(f"unknown provider {provider!r}")
-    key = (key or "").strip()
-    if not 20 <= len(key) <= 300 or any(ch.isspace() for ch in key):
-        raise ValueError("that does not look like an API key")
-    db.run("INSERT INTO provider_keys (workspace_id, provider, sealed, hint, created_at) VALUES (?,?,?,?,?) "
-           "ON CONFLICT(workspace_id, provider) DO UPDATE SET sealed=excluded.sealed, hint=excluded.hint, created_at=excluded.created_at",
-           wsid, provider, secretbox.seal(key), key[-4:], time.time())
-
-
-def delete_provider_key(wsid, provider):
-    db.run("DELETE FROM provider_keys WHERE workspace_id=? AND provider=?", wsid, provider)
-
-
-def provider_status(wsid):
-    rows = {r["provider"]: r for r in db.all_("SELECT provider, hint, created_at FROM provider_keys WHERE workspace_id=?", wsid)}
-    env = settings.get().openrouter_key and not settings.get().cloud
-    return {p: {"label": label, "configured": p in rows or bool(env), "hint": rows[p]["hint"] if p in rows else None,
-                "source": "workspace" if p in rows else ("environment" if env else None)} for p, label in PROVIDERS.items()}
-
-
-def provider_key(wsid, provider="openrouter"):
-    r = db.one("SELECT sealed FROM provider_keys WHERE workspace_id=? AND provider=?", wsid, provider)
-    if r:
-        key = secretbox.open_(r["sealed"])
-        if key is None:
-            log.warning("stored %s key for %s cannot be decrypted (secret key rotated?)", provider, wsid)
-        return key
-    s = settings.get()
-    return s.openrouter_key if not s.cloud else None  # self-hosted: the operator's own key from the environment
-
-
-# ── gateway log ──────────────────────────────────────────────────────────────────────
-def log_request(wsid, **f):
-    db.run("INSERT INTO route_log (workspace_id, alias, model, status, attempts, latency_ms, prompt_tokens, completion_tokens, "
-           "cost_usd, stream, error, at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-           wsid, f.get("alias"), f.get("model"), f.get("status"), f.get("attempts", 1), f.get("latency_ms"), f.get("prompt_tokens"),
-           f.get("completion_tokens"), f.get("cost_usd"), int(bool(f.get("stream"))), (f.get("error") or "")[:300] or None, time.time())
-
-
-def usage_summary(wsid, since=None):
-    since = since if since is not None else time.time() - 86400
-    rows = db.all_("SELECT alias, COUNT(*) AS requests, SUM(CASE WHEN status>=200 AND status<300 THEN 0 ELSE 1 END) AS errors, "
-                   "SUM(CASE WHEN attempts>1 THEN 1 ELSE 0 END) AS fell_back, SUM(COALESCE(prompt_tokens,0)) AS prompt_tokens, "
-                   "SUM(COALESCE(completion_tokens,0)) AS completion_tokens, SUM(COALESCE(cost_usd,0)) AS cost_usd, "
-                   "AVG(latency_ms) AS latency_ms FROM route_log WHERE workspace_id=? AND at>=? GROUP BY alias ORDER BY requests DESC", wsid, since)
-    recent = db.all_("SELECT alias, model, status, attempts, latency_ms, prompt_tokens, completion_tokens, cost_usd, stream, error, at "
-                     "FROM route_log WHERE workspace_id=? ORDER BY id DESC LIMIT 25", wsid)
-    return {"by_alias": rows, "recent": recent}

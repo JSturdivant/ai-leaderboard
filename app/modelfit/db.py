@@ -89,6 +89,20 @@ MIGRATIONS = [
         PRIMARY KEY (workspace_id, provider)
     );
     """,
+    # 3: the Chooser's audit log (every /v1/choose request and its answer); the gateway is retired, so the
+    #    provider credentials it held are deleted (League of Models never stores model-provider keys)
+    """
+    CREATE TABLE chooser_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        at REAL NOT NULL, status INTEGER NOT NULL, via TEXT, agent TEXT, session_id TEXT, profile TEXT,
+        decision TEXT, model TEXT, provider TEXT, incumbent TEXT, default_model TEXT, reasoning_effort TEXT,
+        category TEXT, complexity TEXT, expected_usd REAL, saved_usd REAL, took_ms REAL, error TEXT,
+        request TEXT, response TEXT, request_bytes INTEGER, truncated INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX chooser_log_ws ON chooser_log(workspace_id, id);
+    CREATE INDEX chooser_log_session ON chooser_log(workspace_id, session_id, id);
+    DELETE FROM provider_keys;
+    """,
 ]
 
 _local = threading.local()

@@ -52,7 +52,7 @@ TOOLS = [
         "name": "get_alias_config",
         "title": "Download the alias config",
         "description": "The latest alias config: for every alias its model, fallbacks, fit, cost per million tokens, "
-                       "context window, tool support and requirements, plus version/etag and the gateway base URL. "
+                       "context window, tool support and requirements, plus version/etag and the API base URL. "
                        "format='env' returns a dotenv file (MODELFIT_ALIAS_<NAME>=vendor/model) ready to save.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
             "format": {"type": "string", "enum": list(aliasconfig.FORMATS), "default": "json"},

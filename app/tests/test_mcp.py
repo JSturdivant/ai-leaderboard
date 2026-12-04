@@ -12,7 +12,7 @@ from tests.test_server import Client, ServerCase
 
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "downloads", "modelfit_mcp.py")
 CFG = {"object": "alias_config", "schema": 1, "workspace": "w", "version": 3, "etag": "abc", "generated_at": "2026-11-30T00:00:00+00:00",
-       "ttl_seconds": 300, "gateway": {"base_url": "https://x/v1", "usage": "…"},
+       "ttl_seconds": 300, "api": {"base_url": "https://x/v1", "usage": "…"},
        "aliases": {"Coding": {"model": "a/b", "name": "B", "mode": "auto", "reason": "top pick", "fit": 91.25, "since": None,
                               "fallbacks": ["c/d", "e/f"], "context": 1, "tools": True, "reasoning": False, "cost": {},
                               "requirements": {}},
@@ -135,7 +135,7 @@ class SelfhostHttpTests(ServerCase):
         st, cfg, r = self.c.call("GET", "/v1/aliases/config")
         self.assertEqual((st, cfg["object"], cfg["schema"]), (200, "alias_config", 1))
         self.assertEqual(cfg["aliases"]["Cheap"]["model"], "acme/alpha-1")
-        self.assertEqual(cfg["gateway"]["base_url"], f"http://127.0.0.1:{self.port}/v1")
+        self.assertEqual(cfg["api"]["base_url"], f"http://127.0.0.1:{self.port}/v1")
         self.assertEqual(r.getheader("X-Modelfit-Config-Version"), str(cfg["version"]))
         etag = r.getheader("ETag")
         st, body, r = self.c.call("GET", "/v1/aliases/config", headers={"If-None-Match": etag})

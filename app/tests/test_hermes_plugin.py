@@ -1,17 +1,19 @@
-"""The Hermes Agent plugin (integrations/hermes/modelfit-router): payloads, decisions, fail-open, savings, end to end."""
+"""The Hermes Agent plugin (integrations/hermes/modelfit-chooser): payloads, decisions, reasoning, profiles and session
+preferences, fail-open, savings, end to end."""
 
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
 
 from tests.test_server import ServerCase
 
-PLUGIN_DIR = Path(__file__).resolve().parents[2] / "integrations" / "hermes" / "modelfit-router"
+PLUGIN_DIR = Path(__file__).resolve().parents[2] / "integrations" / "hermes" / "modelfit-chooser"
 
 
 def load_plugin():
-    name = "modelfit_router_under_test"  # a top-level package, as Hermes imports it under hermes_plugins.*
+    name = "modelfit_chooser_under_test"  # a top-level package, as Hermes imports it under hermes_plugins.*
     spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -25,7 +27,11 @@ rc = plugin.rc
 
 class FakeCtx:
     def __init__(self):
-        self.middleware, self.hooks, self.commands, self.skills = {}, {}, {}, {}
+        self.middleware, self.hooks, self.commands, self.skills, self.tools = {}, {}, {}, {}, {}
+
+    def register_tool(self, name, toolset, schema, handler, check_fn=None, requires_env=None, is_async=False,
+                      description="", emoji="", override=False):
+        self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler}
 
     def register_middleware(self, kind, cb):
         self.middleware[kind] = cb
@@ -41,18 +47,25 @@ class FakeCtx:
 
 
 class StubClient:
+    PROFILES = [{"name": "default", "source": "default"}, {"name": "Cheap", "source": "picks", "max_blended_cost": 0.1},
+                {"name": "Coding", "source": "picks", "require_tools": True, "max_blended_cost": None}]
+
     def __init__(self, decisions):
         self.decisions, self.payloads, self.last_error, self.last_latency_ms = list(decisions), [], None, 3.0
 
-    def select(self, payload):
+    def profiles(self):
+        return self.PROFILES
+
+    def choose(self, payload):
         self.payloads.append(payload)
         d = self.decisions.pop(0) if self.decisions else None
         self.last_error = None if d else "timeout"
         return d
 
 
-def decision(model, kind="switch", provider="openrouter", default_prices=None):
+def decision(model, kind="switch", provider="openrouter", default_prices=None, effort=None):
     return {"decision": kind, "model": model, "request_model": model, "provider": provider, "upstream": "FastHost",
+            "reasoning": {"supported": bool(effort), "effort": effort},
             "reason": "test", "task": {"label": "Code generation", "complexity": "medium"},
             "cost": {"expected_request_usd": 0.001, "prices_per_m": {"input": 1.0, "output": 4.0, "cache_read": 0.1, "cache_write": None}},
             "default": {"model": "anthropic/claude-opus-5.5", "prices_per_m": default_prices or {"input": 5.0, "output": 25.0,
@@ -81,8 +94,9 @@ class PluginUnitTests(unittest.TestCase):
         plugin.register(ctx)
         self.assertIn("llm_request", ctx.middleware)
         self.assertTrue({"post_api_request", "on_session_end", "on_session_reset"} <= set(ctx.hooks))
-        self.assertIn("router", ctx.commands)
-        self.assertTrue(Path(ctx.skills["model-router"]).exists())
+        self.assertIn("chooser", ctx.commands)
+        self.assertTrue(Path(ctx.skills["model-chooser"]).exists())
+        self.assertEqual(ctx.tools["chooser_preferences"]["toolset"], "modelfit-chooser")
 
     def test_payload_is_compact_and_counts_the_whole_request(self):
         msgs = [{"role": "system", "content": "S" * 50_000}] + [{"role": "user" if i % 2 else "assistant", "content": "w" * 9000}
@@ -143,7 +157,7 @@ class PluginUnitTests(unittest.TestCase):
         self.assertIsNone(plugin.on_llm_request(request=dict(REQ), **KW))
 
     def test_once_per_turn_mode_reuses_the_turn_decision(self):
-        self.cfg.route_every_call = False
+        self.cfg.every_call = False
         cl = self.stub(decision("coder/pro"))
         plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="a", **KW)
         out = plugin.on_llm_request(request=dict(REQ), api_call_count=2, api_request_id="b", **KW)
@@ -163,6 +177,7 @@ class PluginUnitTests(unittest.TestCase):
         self.assertIn("saved", text)
         self.assertIn("coder/pro", text)
         self.assertIn("mode set to 'advise'", plugin.handle_command("advise"))
+        self.assertIn("mode set to 'apply'", plugin.handle_command("route"))   # the 1.0 name
         plugin.on_session_end(session_id="s1")
         self.assertEqual(plugin._state["sessions"].get("s1").ledger.calls, 0)
 
@@ -173,14 +188,114 @@ class PluginUnitTests(unittest.TestCase):
 
     def test_env_overrides_config(self):
         c = rc.Config({"mode": "advise", "providers": ["nous"], "constraints": {"max_cost_per_request": 1}},
-                      env={"MODELFIT_API_KEY": "k", "MODELFIT_ROUTER_MODE": "route", "MODELFIT_ROUTER_PROVIDERS": "openrouter,nous",
-                           "MODELFIT_ROUTER_DENY_MODELS": "a/b", "MODELFIT_ROUTER_SESSION_BUDGET_USD": "3"})
-        self.assertEqual((c.mode, c.providers), ("route", ["openrouter", "nous"]))
+                      env={"MODELFIT_API_KEY": "k", "MODELFIT_CHOOSER_MODE": "apply", "MODELFIT_CHOOSER_PROVIDERS": "openrouter,nous",
+                           "MODELFIT_CHOOSER_DENY_MODELS": "a/b", "MODELFIT_ROUTER_SESSION_BUDGET_USD": "3",
+                           "MODELFIT_CHOOSER_REASONING": "low"})
+        self.assertEqual((c.mode, c.providers), ("apply", ["openrouter", "nous"]))
         self.assertEqual(c.constraints, {"max_cost_per_request": 1, "exclude_models": ["a/b"], "session_budget_usd": 3.0})
+        self.assertEqual(c.options["reasoning_effort"], "low")
+        self.assertEqual(rc.Config({"mode": "route"}, env={}).mode, "apply")      # 1.0 config keeps working
+
+
+class ReasoningAndPreferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = plugin.configure(rc.Config({"constraints": {"max_cost_per_request": 0.05, "exclude_countries": ["CN"]},
+                                               "providers": ["openrouter", "nous"],
+                                               "profiles": {"frugal": {"weights": {"cost": 0.8}, "options": {"max_reasoning_effort": "low"}}}},
+                                              env={"MODELFIT_API_KEY": "mf_test"}))
+
+    def stub(self, *decisions):
+        plugin._state["client"] = StubClient(decisions)
+        return plugin._state["client"]
+
+    def call(self, sid="s1", n=1, **kw):
+        return plugin.on_llm_request(request=dict(REQ), api_call_count=n, api_request_id=f"{sid}-{n}", **{**KW, "session_id": sid, **kw})
+
+    def test_reasoning_level_is_applied_on_openrouter(self):
+        self.stub(decision("coder/pro", effort="high"))
+        out = self.call()
+        self.assertEqual(out["request"]["extra_body"]["reasoning"], {"enabled": True, "effort": "high"})
+        # same model, new level: still applied; same model and level: nothing to change
+        req = dict(REQ, model="coder/pro", extra_body={"reasoning": {"enabled": True, "effort": "medium"}})
+        new = rc.apply_decision(self.cfg, req, decision("coder/pro", kind="stay", effort="low"), "openrouter")
+        self.assertEqual(new["extra_body"]["reasoning"]["effort"], "low")
+        req["extra_body"] = {"reasoning": {"enabled": True, "effort": "low"}}
+        self.assertIsNone(rc.apply_decision(self.cfg, req, decision("coder/pro", kind="stay", effort="low"), "openrouter"))
+        self.assertIsNone(rc.apply_decision(self.cfg, dict(REQ), decision("coder/pro", effort="high"), "anthropic"))
+
+    def test_default_profile_and_a_picks_profile_for_one_session(self):
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
+        self.call("a")
+        self.assertNotIn("profile", cl.payloads[0])                       # default: the config as is
+        self.assertIn("set profile=Cheap for session a", plugin.handle_command("profile Cheap"))
+        self.call("a", 2)
+        self.assertEqual(cl.payloads[1]["profile"], "Cheap")             # resolved by the server from Picks
+        self.assertEqual(cl.payloads[1]["constraints"]["exclude_countries"], ["CN"])  # config constraints still apply
+        self.call("b")
+        self.assertNotIn("profile", cl.payloads[2])                       # another session is untouched
+        self.assertIn("unknown profile", plugin.handle_command("profile Nope"))
+
+    def test_local_profiles_and_custom_overrides_layer_in_order(self):
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("s1")
+        plugin.handle_command("profile frugal")
+        plugin.handle_command("set weights.cost=0.6 latency=0.3 options.reasoning_effort=high constraints.min_context=64000")
+        self.call("s1", 2)
+        p = cl.payloads[1]
+        self.assertNotIn("profile", p)                                    # local profiles are applied client-side
+        self.assertEqual(p["weights"], {"cost": 0.6, "latency": 0.3})     # session override beats the profile
+        self.assertEqual(p["options"]["max_reasoning_effort"], "low")    # from the profile
+        self.assertEqual(p["options"]["reasoning_effort"], "high")
+        self.assertEqual(p["constraints"]["min_context"], 64000)
+        shown = plugin.handle_command("show")
+        self.assertIn("profile 'frugal'", shown)
+        self.assertIn("cost=0.6 *", shown)
+        self.assertIn("cleared weights.cost", plugin.handle_command("unset weights.cost"))
+        self.assertIn("back to the 'default' profile", plugin.handle_command("clear"))
+        self.assertFalse(plugin._state["sessions"].get("s1").has_prefs())
+
+    def test_bad_settings_are_rejected_before_they_reach_the_api(self):
+        for cmd in ("set weights.speedy=1", "set constraints.max_cost_per_request=lots", "set options.reasoning_effort=max",
+                    "set novalue", "set color=red"):
+            self.assertIn("usage: /chooser", plugin.handle_command(cmd), cmd)
+
+    def test_preferences_set_before_any_call_wait_for_the_next_session(self):
+        cl = self.stub(decision("coder/pro"))
+        self.assertIn("for the next session", plugin.handle_command("set mode=advise"))
+        self.assertIsNone(self.call("new"))                               # advisory for this session only
+        self.assertEqual(len(cl.payloads), 1)
+        self.assertEqual(plugin._state["sessions"].get("new").prefs["session"]["mode"], "advise")
+
+    def test_session_preferences_end_with_the_session(self):
+        self.stub(decision("coder/pro"))
+        self.call("s9")
+        plugin.handle_command("set weights.cost=0.9")
+        plugin.on_session_end(session_id="s9")
+        self.assertFalse(plugin._state["sessions"].get("s9").has_prefs())
+
+    def test_the_tool_changes_its_own_session_and_cannot_loosen_config(self):
+        self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("x")
+        self.call("y")                                                    # y is now the "current" session
+        tool = plugin.chooser_preferences_tool
+        out = json.loads(tool({"action": "set", "settings": {"weights.cost": 0.7, "constraints.max_cost_per_request": 9,
+                                                             "constraints.exclude_countries": "RU"}}, session_id="x"))
+        self.assertTrue(out["ok"], out)
+        px = plugin._state["sessions"].get("x").prefs
+        self.assertEqual(px["constraints"]["max_cost_per_request"], 0.05)     # clamped to config's cap
+        self.assertEqual(px["constraints"]["exclude_countries"], ["CN", "RU"])  # config exclusions kept
+        self.assertFalse(plugin._state["sessions"].get("y").has_prefs())       # the session id came from Hermes
+        self.assertFalse(json.loads(tool({"action": "set", "settings": {"providers": "anthropic"}}, session_id="x"))["ok"])
+        self.assertTrue(json.loads(tool({"action": "profile", "profile": "Coding"}, session_id="x"))["ok"])
+        self.assertIn("Coding", json.loads(tool({"action": "show"}, session_id="x"))["result"])
+        self.assertIn("Cheap [picks]", json.loads(tool({"action": "profiles"}, session_id="x"))["result"])
+        self.cfg.mode = "advise"                                          # only the user can turn applying on
+        self.assertFalse(json.loads(tool({"action": "set", "settings": {"mode": "apply"}}, session_id="x"))["ok"])
+        self.assertTrue(json.loads(tool({"action": "set", "settings": {"mode": "off"}}, session_id="x"))["ok"])
 
 
 class PluginEndToEndTests(ServerCase):
-    """The real client against the real /v1/select on a local server (beta key)."""
+    """The real client against the real /v1/choose on a local server (beta key)."""
     MODE = "cloud"
 
     def test_plugin_routes_through_the_api(self):
@@ -192,7 +307,7 @@ class PluginEndToEndTests(ServerCase):
         cl = plugin._state["client"]
         self.assertIsNone(cl.last_error)
         d = plugin._state["sessions"].get("e2e").last_decision
-        self.assertEqual(d["object"], "model.selection")
+        self.assertEqual(d["object"], "model.choice")
         self.assertEqual(d["constraints"]["providers"], ["openrouter"])
         if d["model"] != "acme/delta-3" and d["decision"] != "none":
             self.assertEqual(out["request"]["model"], d["model"])

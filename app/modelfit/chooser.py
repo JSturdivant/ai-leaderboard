@@ -1,4 +1,7 @@
-"""Model Selection API (POST /v1/select): one routing decision per LLM call, for agent runtimes.
+"""The Chooser (POST /v1/choose; /v1/select is the original name): one model choice per LLM call, for agent runtimes.
+
+The Chooser only recommends. It never sees provider credentials and never forwards the request: the agent makes
+the call itself, with the model (and reasoning level) the Chooser picked, or ignores the advice.
 
 Built for Hermes Agent (the plugin in integrations/hermes/), shaped so an OpenClaw client can send the same payload.
 Before every model call the agent sends what it is about to send (prompt, conversation, tools), the model the
@@ -28,13 +31,13 @@ from collections import OrderedDict
 from . import ranker
 from . import triage as triage_mod
 
-SelectError = ranker.RankError
+ChooseError = ranker.RankError
 
 PROVIDER_ALIASES = {"nous-portal": "nous", "nousresearch": "nous", "nous_portal": "nous", "open-router": "openrouter",
                     "gemini": "google", "google-gemini": "google", "x-ai": "xai", "z-ai": "zai", "zhipu": "zai",
                     "kimi": "moonshot", "kimi-coding": "moonshot", "moonshotai": "moonshot", "dashscope": "alibaba",
                     "qwen": "alibaba", "openai-codex": "openai", "mistralai": "mistral"}
-ROUTERS = {"openrouter", "nous"}  # model ids there are the market ids (vendor/model)
+AGGREGATORS = {"openrouter", "nous"}  # model ids there are the market ids (vendor/model)
 TRIAGE_MESSAGES = 8
 TRIAGE_CHARS = 6000
 SYSTEM_CHARS = 2000
@@ -47,7 +50,7 @@ _triage_cache = OrderedDict()
 _view_cache = OrderedDict()
 
 TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbent", "default_model", "metadata",
-              "constraints", "weights", "performance", "options", "agent"}
+              "constraints", "weights", "performance", "options", "agent", "profile"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider"}
@@ -55,7 +58,18 @@ CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unk
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
                      "session_budget_usd", "min_performance", "min_reliability", "max_age_days", "free"}
-OPTION_FIELDS = {"min_switch_gain", "mid_turn_switch_gain", "alternatives", "explain", "horizon_turns"}
+OPTION_FIELDS = {"min_switch_gain", "mid_turn_switch_gain", "alternatives", "explain", "horizon_turns", "reasoning_effort",
+                 "max_reasoning_effort"}
+
+# ── reasoning levels ────────────────────────────────────────────────────────────────
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+EFFORT_CHOICES = ("auto", "off") + EFFORTS
+THINKING_PER_ANSWER_TOKEN = {"minimal": 0.25, "low": 0.75, "medium": 2.0, "high": 4.0, "xhigh": 6.0}  # estimates
+THINKING_CAP = 32_000
+THINKING_BUDGET = {"minimal": 1024, "low": 2048, "medium": 8192, "high": 24576, "xhigh": 32000}  # budget_tokens APIs
+PROVIDER_EFFORTS = {"openai": ("minimal", "low", "medium", "high"), "xai": ("low", "high"),
+                    "google": ("low", "medium", "high")}
+DEFAULT_EFFORTS = ("minimal", "low", "medium", "high")  # OpenRouter, Nous Portal and most OpenAI-compatible APIs
 
 
 # ── request parsing ─────────────────────────────────────────────────────────────────
@@ -64,10 +78,10 @@ def _obj(body, key, allowed):
     if v is None:
         return {}
     if not isinstance(v, dict):
-        raise SelectError(key, "must be an object")
+        raise ChooseError(key, "must be an object")
     for k in v:
         if k not in allowed:
-            raise SelectError(f"{key}.{k}", f"unknown field (expected one of: {', '.join(sorted(allowed))})")
+            raise ChooseError(f"{key}.{k}", f"unknown field (expected one of: {', '.join(sorted(allowed))})")
     return v
 
 
@@ -80,23 +94,63 @@ def _model_id(v, field):
     if v is None:
         return None
     if not isinstance(v, str) or "/" not in v or len(v) > 120:
-        raise SelectError(field, "must be a model id like vendor/model")
+        raise ChooseError(field, "must be a model id like vendor/model")
     return v.strip().lower()
 
 
-def parse(body):
-    """Validate a /v1/select body. Returns (rank request for ranker.rank, selection context). Raises SelectError."""
+def apply_profile(body, profiles):
+    """Fold a Picks alias (`profile`) into the body. The alias supplies the performance mix, its cost cap and its
+    requirements; anything the body sets itself wins. Returns (body, profile summary or None)."""
+    name = body.get("profile")
+    if name is None:
+        return body, None
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= 60:
+        raise ChooseError("profile", "must be 'default' or the name of one of your Picks aliases")
+    if name.strip().lower() == "default":
+        return body, {"name": "default", "source": "default"}
+    hit = {k.lower(): (k, v) for k, v in (profiles or {}).items()}.get(name.strip().lower())
+    if hit is None:
+        raise ChooseError("profile", f"unknown profile {name!r} (available: {', '.join(['default'] + sorted(profiles or {}))})")
+    alias, d = hit
+    if body.get("constraints") is not None and not isinstance(body["constraints"], dict):
+        raise ChooseError("constraints", "must be an object")
+    con, applied = dict(body.get("constraints") or {}), {}
+    req = set(d.get("require") or [])
+    for key, val in (("max_blended_cost", d.get("max_cost")), ("min_context", d.get("min_context") or None),
+                     ("free", True if "free" in req else None), ("require_tools", True if "tools" in req else None),
+                     ("reasoning", True if "reasoning" in req else None)):
+        if val is not None and con.get(key) is None:
+            con[key] = applied[key] = val
+    out = {**body, "constraints": con}
+    mix = {k: v for k, v in (d.get("weights") or {}).items() if k in ranker.DIMENSIONS and isinstance(v, (int, float)) and v > 0}
+    if mix and body.get("performance") is None:
+        out["performance"] = applied["performance"] = mix
+    return out, {"name": alias, "source": "picks", "applied": applied}
+
+
+def _effort(v, field):
+    if v is None:
+        return None
+    if not isinstance(v, str) or v.strip().lower() not in EFFORT_CHOICES:
+        raise ChooseError(field, f"must be one of: {', '.join(EFFORT_CHOICES)}")
+    return v.strip().lower()
+
+
+def parse(body, profiles=None):
+    """Validate a /v1/choose body. Returns (rank request for ranker.rank, selection context). Raises ChooseError.
+    `profiles`: the workspace's Picks aliases (name -> definition), for the optional `profile` field."""
     if not isinstance(body, dict):
-        raise SelectError("body", "expected a JSON object")
+        raise ChooseError("body", "expected a JSON object")
     unknown = sorted(set(body) - TOP_FIELDS)
     if unknown:
-        raise SelectError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(TOP_FIELDS))})")
+        raise ChooseError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(TOP_FIELDS))})")
+    body, profile = apply_profile(body, profiles)
     meta = _obj(body, "metadata", META_FIELDS)
     con = _obj(body, "constraints", CONSTRAINT_FIELDS)
     opt = _obj(body, "options", OPTION_FIELDS)
     agent = body.get("agent")
     if agent is not None and not isinstance(agent, (str, dict)):
-        raise SelectError("agent", 'must be a string or an object like {"name": "hermes", "version": "0.19.0"}')
+        raise ChooseError("agent", 'must be a string or an object like {"name": "hermes", "version": "0.19.0"}')
 
     inc = body.get("incumbent")
     inc_provider = None
@@ -111,7 +165,7 @@ def parse(body):
         if isinstance(providers, str):
             providers = [providers]
         if not isinstance(providers, list) or not providers or not all(isinstance(p, str) and 0 < len(p) <= 60 for p in providers):
-            raise SelectError("constraints.providers", 'must be a non-empty list of provider ids, e.g. ["openrouter", "nous"]')
+            raise ChooseError("constraints.providers", 'must be a non-empty list of provider ids, e.g. ["openrouter", "nous"]')
         providers = sorted({norm_provider(p) for p in providers})
 
     # session budget: what is left caps this request
@@ -126,17 +180,21 @@ def parse(body):
 
     call_idx = meta.get("api_call_index")
     if call_idx is not None and (isinstance(call_idx, bool) or not isinstance(call_idx, int) or call_idx < 1):
-        raise SelectError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
+        raise ChooseError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
     mid_turn = bool(call_idx and call_idx > 1)
     base_gain = ranker._num(opt.get("min_switch_gain"), "options.min_switch_gain", 0, 100)
     mid_gain = ranker._num(opt.get("mid_turn_switch_gain"), "options.mid_turn_switch_gain", 0, 100)
     gain = (mid_gain if mid_gain is not None else 8.0) if mid_turn else (base_gain if base_gain is not None else 2.0)
     alts = opt.get("alternatives", 3)
     if isinstance(alts, bool) or not isinstance(alts, int) or not 0 <= alts <= 10:
-        raise SelectError("options.alternatives", "must be an integer from 0 to 10")
+        raise ChooseError("options.alternatives", "must be an integer from 0 to 10")
     explain = opt.get("explain", True)
     if not isinstance(explain, bool):
-        raise SelectError("options.explain", "must be true or false")
+        raise ChooseError("options.explain", "must be true or false")
+    effort = _effort(opt.get("reasoning_effort"), "options.reasoning_effort") or "auto"
+    max_effort = _effort(opt.get("max_reasoning_effort"), "options.max_reasoning_effort")
+    if max_effort in ("auto", "off"):
+        raise ChooseError("options.max_reasoning_effort", f"must be one of: {', '.join(EFFORTS)}")
 
     max_out = meta.get("max_output_tokens")
     exp_out = meta.get("expected_output_tokens")
@@ -185,7 +243,8 @@ def parse(body):
         req["_max_output_tokens"] = float(max_out)
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
-           "switch_gain": gain, "budget_remaining": remaining, "agent": agent,
+           "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile,
+           "reasoning_effort": effort, "max_reasoning_effort": max_effort,
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
 
@@ -294,10 +353,94 @@ def provider_view(snap, providers):
 
 
 def request_model(model_id, via):
-    """The id to put in the request body for this provider: market ids on routers, best-effort native ids at labs."""
-    if via in ROUTERS or "/" not in model_id:
+    """The id to put in the request body for this provider: market ids on aggregators, best-effort native ids at labs."""
+    if via in AGGREGATORS or "/" not in model_id:
         return model_id
     return model_id.split("/", 1)[1].split(":")[0]
+
+
+# ── reasoning level ─────────────────────────────────────────────────────────────────
+_index_cache = {}
+
+
+def _model_index(snap):
+    key = (id(snap), snap.get("generated_at"))
+    with _lock:
+        idx = _index_cache.get(key)
+        if idx is None:
+            _index_cache.clear()
+            idx = _index_cache[key] = {m["id"]: m for m in snap["models"]}
+    return idx
+
+
+def auto_effort(tri, mid_turn):
+    """The reasoning level this request needs: complexity first, raised for reasoning/maths, lowered for chit-chat
+    and inside a tool loop (digesting a tool result rarely needs deep thought). Returns (level, [why])."""
+    lvl = {"low": 1, "medium": 2, "high": 3}[tri["complexity"]]
+    why = [f"{tri['complexity']} complexity"]
+    top = tri["task_types"][0]["type"] if tri.get("task_types") else None
+    d = tri.get("dimensions") or {}
+    if d.get("reasoning", 0) + d.get("math", 0) >= 0.5 or top in ("math", "logic"):
+        lvl += 1
+        why.append("reasoning- or maths-heavy")
+    elif tri["complexity"] == "low" and top in ("conversation", "extraction", "translation", "classification"):
+        lvl -= 1
+        why.append("simple conversational task")
+    if mid_turn and tri["complexity"] != "high" and lvl > 1:
+        lvl -= 1
+        why.append("inside a tool loop")
+    return EFFORTS[max(0, min(3, lvl))], why
+
+
+def _nearest(effort, levels):
+    i = EFFORTS.index(effort)
+    return min(levels, key=lambda lv: (abs(EFFORTS.index(lv) - i), -EFFORTS.index(lv)))
+
+
+def reasoning_parameters(via, effort):
+    """Where the level goes in the provider's request body."""
+    if via in ("openai", "xai", "google"):
+        return {"reasoning_effort": effort}
+    if via == "anthropic":
+        return {"thinking": {"type": "enabled", "budget_tokens": THINKING_BUDGET[effort]}}
+    return {"reasoning": {"effort": effort}}  # OpenRouter, Nous Portal and most OpenAI-compatible routers
+
+
+def recommend_reasoning(model, via, tri, ctx, answer_tokens, out_price, decided=None):
+    """The reasoning level for `model` bought through `via`, with its estimated thinking tokens and cost.
+    `decided` reuses an effort already chosen for another model (so baselines are priced at the same level)."""
+    if not model or not model.get("reasoning"):
+        return {"supported": False, "effort": None, "reason": "This model has no adjustable reasoning."}
+    pref, levels = ctx["reasoning_effort"], PROVIDER_EFFORTS.get(via, DEFAULT_EFFORTS)
+    if pref == "off":
+        return {"supported": True, "effort": None, "levels": list(levels), "source": "off",
+                "reason": "Reasoning recommendations are off for this request; the provider default applies."}
+    if decided:
+        effort, why, source = decided["effort_requested"], [], decided["source"]
+    elif pref == "auto":
+        (effort, why), source = auto_effort(tri, ctx["mid_turn"]), "auto"
+    else:
+        effort, why, source = pref, ["set by the request"], "request"
+    requested = effort
+    if ctx["max_reasoning_effort"] and EFFORTS.index(effort) > EFFORTS.index(ctx["max_reasoning_effort"]):
+        effort = ctx["max_reasoning_effort"]
+        why.append(f"capped at {effort}")
+    fitted = _nearest(effort, levels)
+    if fitted != effort:
+        why.append(f"{via} offers {', '.join(levels)}")
+    tokens = int(min(THINKING_CAP, round((answer_tokens or 0) * THINKING_PER_ANSWER_TOKEN[fitted])))
+    usd = round(tokens * out_price / 1e6, 6) if out_price is not None else None
+    return {"supported": True, "effort": fitted, "effort_requested": requested, "levels": list(levels), "source": source,
+            "reason": "; ".join(why), "expected_tokens": tokens, "expected_usd": usd,
+            "parameters": reasoning_parameters(via, fitted)}
+
+
+def _add_reasoning(cost_req, cost_h, turns, r):
+    """Request and horizon cost with the thinking tokens priced in."""
+    extra = (r or {}).get("expected_usd") or 0.0
+    if cost_req is None:
+        return None, None
+    return round(cost_req + extra, 6), round(cost_h + extra * max(1, turns or 1), 6)
 
 
 # ── the decision ────────────────────────────────────────────────────────────────────
@@ -319,7 +462,7 @@ def _cost(item):
             "prices_per_m": c["prices_per_m"]}
 
 
-def select(snapshot, req, ctx):
+def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
     tri, cached = classify(req)
@@ -350,7 +493,7 @@ def select(snapshot, req, ctx):
         reason = ("No model passes the constraints for this request (" +
                   ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
     elif not inc_id:
-        decision, chosen = "select", results[0]
+        decision, chosen = "choose", results[0]
         reason = f"Best fit for this {task['label'] or task['category']} request."
     elif cur is None:
         decision, chosen = "switch", results[0]
@@ -367,7 +510,7 @@ def select(snapshot, req, ctx):
     if ctx["mid_turn"] and decision == "switch" and cur is not None:
         reason += f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)"
 
-    resp = {"object": "model.selection", "id": "sel_" + secrets.token_hex(8), "decision": decision,
+    resp = {"object": "model.choice", "id": "cho_" + secrets.token_hex(8), "decision": decision,
             "model": chosen["model"] if chosen else (inc_id or None),
             "name": chosen["name"] if chosen else None,
             "provider": chosen["cost"]["via"] if chosen else ctx["incumbent_provider"],
@@ -375,23 +518,43 @@ def select(snapshot, req, ctx):
             "request_model": request_model(chosen["model"], chosen["cost"]["via"]) if chosen else None,
             "score": chosen["score"] if chosen else None,
             "task": task, "reason": reason}
+    idx = _model_index(snapshot)
+    answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
+    turns = chosen["cost"]["horizon_turns"] if chosen else 1
+    reasoning = None
     if chosen:
         resp["cost"] = _cost(chosen)
-        req_usd, h_usd = chosen["cost"]["estimated_request_usd"], chosen["cost"]["horizon_usd"]
+        reasoning = recommend_reasoning(idx.get(chosen["model"]), chosen["cost"]["via"], tri, ctx, answer_tokens,
+                                        (chosen["cost"]["prices_per_m"] or {}).get("output"))
+        req_usd, h_usd = _add_reasoning(chosen["cost"]["estimated_request_usd"], chosen["cost"]["horizon_usd"], turns, reasoning)
+        r_usd = reasoning.get("expected_usd") or 0.0
+        resp["cost"].update(expected_request_usd=req_usd, expected_horizon_usd=h_usd, reasoning_usd=r_usd,
+                            breakdown={**resp["cost"]["breakdown"], "reasoning": r_usd})
     else:
         req_usd = h_usd = None
+    resp["reasoning"] = reasoning
+
+    def baseline(q, model_id):
+        """A quote for the incumbent or the default, priced at the same reasoning level when the model reasons."""
+        if not q:
+            return None, None, None
+        r = recommend_reasoning(idx.get(model_id), q["via"], tri, ctx, answer_tokens, (q["prices_per_m"] or {}).get("output"),
+                                decided=reasoning if reasoning and reasoning.get("effort") else None) if reasoning else None
+        b_req, b_h = _add_reasoning(q["estimated_request_usd"], q["horizon_usd"], turns, r)
+        return b_req, b_h, r
+    inc_req, inc_h, inc_r = baseline(inc_quote, inc_id)
     if inc_id:
         resp["incumbent"] = {"model": inc_id, "eligible": cur is not None, "excluded_reason": excluded_reason,
                              "score": cur["score"] if cur else None,
-                             "expected_request_usd": inc_quote["estimated_request_usd"] if inc_quote else None,
-                             "expected_horizon_usd": inc_quote["horizon_usd"] if inc_quote else None,
+                             "expected_request_usd": inc_req, "expected_horizon_usd": inc_h,
+                             "reasoning_effort": (inc_r or {}).get("effort"),
                              "provider": inc_quote["via"] if inc_quote else None,
                              "prices_per_m": inc_quote["prices_per_m"] if inc_quote else None,
                              "cache": {"warm": bool(sw and sw["cache"]["warm"]), "cached_tokens": sw["cache"]["cached_tokens"] if sw else 0,
                                        "expires_in_seconds": sw["cache"]["expires_in_seconds"] if sw else 0}}
     savings = {"vs_incumbent": None, "vs_default": None, "switching_cost_usd": 0.0, "breakeven_turn": None}
     if chosen and inc_quote:
-        savings["vs_incumbent"] = _savings(inc_quote["estimated_request_usd"], inc_quote["horizon_usd"], req_usd, h_usd)
+        savings["vs_incumbent"] = _savings(inc_req, inc_h, req_usd, h_usd)
     if decision == "switch" and sw and cur is not None:
         savings["switching_cost_usd"] = sw.get("switching_cost_usd", 0.0)
         savings["breakeven_turn"] = sw.get("breakeven_turn")
@@ -402,10 +565,11 @@ def select(snapshot, req, ctx):
         else:
             dq = ranker.quote(view, req, tri, default) or ranker.quote(snapshot, req, tri, default)
         if dq:
-            resp["default"] = {"model": default, "expected_request_usd": dq["estimated_request_usd"],
-                               "expected_horizon_usd": dq["horizon_usd"], "provider": dq["via"],
+            d_req, d_h, d_r = baseline(dq, default)
+            resp["default"] = {"model": default, "expected_request_usd": d_req, "expected_horizon_usd": d_h,
+                               "reasoning_effort": (d_r or {}).get("effort"), "provider": dq["via"],
                                "prices_per_m": dq["prices_per_m"]}
-            savings["vs_default"] = _savings(dq["estimated_request_usd"], dq["horizon_usd"], req_usd, h_usd)
+            savings["vs_default"] = _savings(d_req, d_h, req_usd, h_usd)
     resp["savings"] = savings
     resp["alternatives"] = [{"model": r["model"], "provider": r["cost"]["via"], "score": r["score"],
                              "expected_request_usd": r["cost"]["estimated_request_usd"]}
@@ -415,8 +579,10 @@ def select(snapshot, req, ctx):
     resp["constraints"] = {"providers": ctx["providers"], "candidates": out["candidates"], "excluded": out["excluded"],
                            "budget_remaining_usd": round(ctx["budget_remaining"], 6) if ctx["budget_remaining"] is not None else None,
                            "switch_gain_threshold": ctx["switch_gain"], "auto_quality_floor": out["assumptions"]["auto_quality_floor"]}
+    resp["profile"] = ctx["profile"]
     resp["weights"] = out["weights"]
-    resp["assumptions"] = out["assumptions"]
+    resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated from the expected answer length and the "
+                           "reasoning level; priced at the output rate and added after ranking"}
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

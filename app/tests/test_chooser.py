@@ -1,10 +1,11 @@
-"""Model Selection API (POST /v1/select): decisions, constraints, switching and savings, speed, and the endpoint."""
+"""The Chooser (POST /v1/choose): decisions, constraints, switching and savings, reasoning levels, profiles, speed,
+the endpoint and its audit log."""
 
 import copy
 import time
 import unittest
 
-from modelfit import selector
+from modelfit import chooser
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -12,7 +13,7 @@ DIMS = ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterpr
 
 
 def _model(mid, scores, price, via=("openrouter",), country="US", ctx=200_000, tools=True, vision=False, cache=None,
-           open_weights=False, age=60):
+           open_weights=False, age=60, reasoning=True):
     p_in, p_out = price
     cr, cw = cache if cache else (None, None)
     chan = {}
@@ -21,7 +22,7 @@ def _model(mid, scores, price, via=("openrouter",), country="US", ctx=200_000, t
              "note": None, "via": v, "cr": cr, "cw": cw, "long_tier": None}
         chan.setdefault("nous" if v == "nous" else "openrouter" if v == "openrouter" else "primary", []).append(c)
     return {"id": mid, "base": mid, "name": mid, "vendor": mid.split("/")[0], "released": "2026-10-01", "ctx": ctx,
-            "tools": tools, "reasoning": True, "vision": vision, "open_weights": open_weights, "country": country,
+            "tools": tools, "reasoning": reasoning, "vision": vision, "open_weights": open_weights, "country": country,
             "reliability": 95.0, "providers": len(via), "age_days": age,
             "latency": {"basis": "measured", "ttft_s": 0.5, "tokens_per_s": 80, "index": 60.0},
             "scores": {d: {"s": float(s)} for d, s in zip(DIMS, scores) if s is not None},
@@ -41,7 +42,7 @@ def market(extra=0):
         _model("chatty/lite", (45, 40, 55, 40, 86, 40, 60), (0.1, 0.4), country="CN", cache=(0.01, None)),
         _model("nous/hermes-5", (72, 75, 72, 65, 82, 50, 70), (0.3, 1.2), via=("nous",), open_weights=True),
         _model("mid/general", (74, 70, 74, 70, 78, 60, 72), (0.5, 2.0), country="FR", cache=(0.05, None)),
-        _model("tiny/notools", (30, 20, 35, 30, 60, 20, 40), (0.02, 0.05), tools=False, ctx=32_000),
+        _model("tiny/notools", (30, 20, 35, 30, 60, 20, 40), (0.02, 0.05), tools=False, ctx=32_000, reasoning=False),
     ]
     for i in range(extra):  # filler for the speed test: a market the size of the real one
         q = 40 + (i * 37) % 55
@@ -56,18 +57,18 @@ CODE = [{"role": "system", "content": "You are Hermes, a coding agent."},
 CHAT = [{"role": "user", "content": "hey, how was your weekend? any fun plans?"}]
 
 
-def run(snap, body):
-    req, ctx = selector.parse(body)
-    return selector.select(snap, req, ctx)
+def run(snap, body, profiles=None):
+    req, ctx = chooser.parse(body, profiles)
+    return chooser.choose(snap, req, ctx)
 
 
-class SelectTests(unittest.TestCase):
+class ChooseTests(unittest.TestCase):
     def setUp(self):
         self.snap = market()
 
-    def test_first_call_selects_a_task_fit_and_prices_it(self):
+    def test_first_call_chooses_a_task_fit_and_prices_it(self):
         r = run(self.snap, {"messages": CODE, "weights": {"performance": 0.7, "cost": 0.3}})
-        self.assertEqual((r["object"], r["decision"]), ("model.selection", "select"))
+        self.assertEqual((r["object"], r["decision"]), ("model.choice", "choose"))
         self.assertEqual(r["task"]["category"], "coding")
         self.assertEqual(r["model"], "coder/pro")  # near-frontier coding at a fifth of the price
         c = r["cost"]
@@ -173,9 +174,12 @@ class SelectTests(unittest.TestCase):
                             ({"constraints": {"color": "red"}}, "constraints.color"), ({"incumbent": "nomodel"}, "incumbent"),
                             ({"metadata": {"api_call_index": 0}}, "metadata.api_call_index"),
                             ({"options": {"alternatives": 99}}, "options.alternatives"), ({"weights": {"speedy": 1}}, "weights.speedy"),
-                            ({"constraints": {"session_budget_usd": -1}}, "constraints.session_budget_usd")]:
-            with self.assertRaises(selector.SelectError) as e:
-                selector.parse(body)
+                            ({"constraints": {"session_budget_usd": -1}}, "constraints.session_budget_usd"),
+                            ({"options": {"reasoning_effort": "max"}}, "options.reasoning_effort"),
+                            ({"options": {"max_reasoning_effort": "off"}}, "options.max_reasoning_effort"),
+                            ({"profile": "Nope"}, "profile"), ({"profile": 3}, "profile")]:
+            with self.assertRaises(chooser.ChooseError) as e:
+                chooser.parse(body)
             self.assertEqual(e.exception.field, field, body)
 
     def test_fast_on_a_full_size_market(self):
@@ -197,27 +201,157 @@ class SelectTests(unittest.TestCase):
         self.assertLess(sorted(times)[2], 150, times)  # median, generous for slow CI; ~20-40 ms on a laptop
 
 
-class SelectApiTests(ServerCase):
+class ReasoningTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = market()
+
+    def test_level_follows_the_task_and_is_priced_in(self):
+        hard = run(self.snap, {"messages": [{"role": "user", "content": "Prove that there are infinitely many primes p "
+                                                                        "such that p+2 is also prime is open; instead prove "
+                                                                        "rigorously that sqrt(2) is irrational, step by step."}],
+                               "constraints": {"providers": ["openrouter"]}})
+        easy = run(self.snap, {"messages": CHAT, "constraints": {"providers": ["openrouter"]}})
+        rh, re_ = hard["reasoning"], easy["reasoning"]
+        if rh["supported"] and re_["supported"]:
+            order = ("minimal", "low", "medium", "high", "xhigh")
+            self.assertGreater(order.index(rh["effort"]), order.index(re_["effort"]))
+            self.assertEqual(rh["parameters"], {"reasoning": {"effort": rh["effort"]}})   # OpenRouter's shape
+            self.assertEqual(rh["source"], "auto")
+            c = hard["cost"]
+            self.assertGreater(c["reasoning_usd"], 0)
+            self.assertEqual(c["breakdown"]["reasoning"], c["reasoning_usd"])
+            self.assertAlmostEqual(sum(c["breakdown"].values()), c["expected_request_usd"], places=6)
+
+    def test_fixed_capped_and_off(self):
+        body = {"messages": CODE, "constraints": {"providers": ["openrouter"]}}
+        fixed = run(self.snap, {**body, "options": {"reasoning_effort": "high"}})["reasoning"]
+        self.assertEqual((fixed["effort"], fixed["source"]), ("high", "request"))
+        capped = run(self.snap, {**body, "options": {"reasoning_effort": "high", "max_reasoning_effort": "low"}})["reasoning"]
+        self.assertEqual(capped["effort"], "low")
+        off = run(self.snap, {**body, "options": {"reasoning_effort": "off"}})
+        self.assertIsNone(off["reasoning"]["effort"])
+        self.assertEqual(off["cost"]["reasoning_usd"], 0.0)
+
+    def test_provider_levels_and_parameters(self):
+        self.assertEqual(chooser.reasoning_parameters("openai", "low"), {"reasoning_effort": "low"})
+        self.assertEqual(chooser.reasoning_parameters("anthropic", "high")["thinking"]["budget_tokens"], 24576)
+        self.assertEqual(chooser.reasoning_parameters("nous", "medium"), {"reasoning": {"effort": "medium"}})
+        self.assertEqual(chooser._nearest("medium", ("low", "high")), "high")   # xAI: low or high, ties go up
+        self.assertEqual(chooser._nearest("minimal", ("low", "high")), "low")
+
+    def test_models_without_reasoning_get_none(self):
+        r = run(self.snap, {"messages": CHAT, "constraints": {"models": ["tiny/notools"]}})
+        self.assertEqual(r["model"], "tiny/notools")
+        self.assertEqual((r["reasoning"]["supported"], r["reasoning"]["effort"]), (False, None))
+        self.assertEqual(r["cost"]["reasoning_usd"], 0.0)
+
+
+PICKS = {"Cheap": {"max_cost": 0.1, "weights": {"chat": 0.4, "agentic": 0.3, "reasoning": 0.15, "coding": 0.15}},
+         "Coding": {"max_cost": None, "require": ["tools"], "min_context": 128000, "weights": {"coding": 0.75, "agentic": 0.25}},
+         "Thinking": {"max_cost": None, "require": ["reasoning"], "weights": {"reasoning": 0.55, "math": 0.15}}}
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = market()
+
+    def test_a_picks_alias_supplies_mix_cap_and_requirements(self):
+        r = run(self.snap, {"messages": CODE, "profile": "cheap"}, PICKS)   # any case
+        self.assertEqual(r["profile"]["name"], "Cheap")
+        self.assertEqual(r["profile"]["applied"]["max_blended_cost"], 0.1)
+        self.assertEqual(r["model"], "tiny/notools")                       # the only model under $0.10/M blended
+        coding = run(self.snap, {"messages": CODE, "profile": "Coding"}, PICKS)
+        self.assertEqual(coding["profile"]["applied"]["require_tools"], True)
+        self.assertEqual(coding["profile"]["applied"]["performance"], {"coding": 0.75, "agentic": 0.25})
+        self.assertNotEqual(coding["model"], "tiny/notools")
+
+    def test_the_request_wins_over_the_profile(self):
+        r = run(self.snap, {"messages": CODE, "profile": "Cheap", "constraints": {"max_blended_cost": 50}}, PICKS)
+        self.assertNotIn("max_blended_cost", r["profile"]["applied"])
+        self.assertNotEqual(r["model"], "tiny/notools")
+
+    def test_default_and_unknown(self):
+        self.assertEqual(run(self.snap, {"messages": CODE, "profile": "default"}, PICKS)["profile"]["source"], "default")
+        self.assertIsNone(run(self.snap, {"messages": CODE})["profile"])
+        with self.assertRaises(chooser.ChooseError) as e:
+            chooser.parse({"profile": "Jumbo"}, PICKS)
+        self.assertIn("Cheap", str(e.exception))
+
+
+class ChooseApiTests(ServerCase):
     MODE = "cloud"
 
     def test_endpoint_with_the_beta_key(self):
         hdrs = {"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""}
-        st, out, _ = Client(self.port).call("POST", "/v1/select", {"prompt": "write a sorting function in python"}, headers=hdrs)
-        self.assertEqual(st, 200, out)
-        self.assertEqual(out["object"], "model.selection")
-        self.assertIn(out["decision"], ("select", "none"))
-        st, out, _ = Client(self.port).call("POST", "/v1/select", {"incumbent": 3}, headers=hdrs)
+        for path in ("/v1/choose", "/v1/select"):                       # the original name still answers
+            st, out, _ = Client(self.port).call("POST", path, {"prompt": "write a sorting function in python"}, headers=hdrs)
+            self.assertEqual(st, 200, out)
+            self.assertEqual(out["object"], "model.choice")
+            self.assertIn(out["decision"], ("choose", "none"))
+        st, out, _ = Client(self.port).call("POST", "/v1/choose", {"incumbent": 3}, headers=hdrs)
         self.assertEqual((st, out.get("field")), (400, "incumbent"))
-        self.assertEqual(Client(self.port).call("POST", "/v1/select", {}, headers={"X-Requested-With": ""})[0], 401)
+        self.assertEqual(Client(self.port).call("POST", "/v1/choose", {}, headers={"X-Requested-With": ""})[0], 401)
+        st, out, _ = Client(self.port).call("GET", "/v1/choose/profiles", headers=hdrs)   # beta: the preset aliases
+        self.assertEqual(out["data"][0]["name"], "default")
+        self.assertIn("Cheap", [p["name"] for p in out["data"]])
+
+    def test_every_request_is_logged_for_the_workspace(self):
+        self.c.call("POST", "/api/auth/signup", {"email": f"c{time.time_ns()}@example.com", "password": "correcthorse"})
+        key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
+        agent = Client(self.port)
+        hdrs = {"Authorization": f"Bearer {key}", "X-Requested-With": ""}
+        body = {"messages": [{"role": "user", "content": "write a python function to merge two sorted lists"}],
+                "metadata": {"session_id": "sess-1"}, "agent": {"name": "hermes", "version": "0.19.0"},
+                "default_model": "acme/alpha-1"}
+        st, out, _ = agent.call("POST", "/v1/choose", body, headers=hdrs)
+        self.assertEqual(st, 200, out)
+        names = [p["name"] for p in agent.call("GET", "/v1/choose/profiles", headers=hdrs)[1]["data"]]
+        st, out2, _ = agent.call("POST", "/v1/choose", {**body, "profile": names[1]}, headers=hdrs)
+        self.assertEqual(out2["profile"]["name"], names[1])
+        self.assertEqual(agent.call("POST", "/v1/choose", {**body, "profile": "NoSuchAlias"}, headers=hdrs)[0], 400)
+
+        log = self.c.call("GET", "/api/chooser/log")[1]
+        self.assertEqual(len(log["items"]), 3)
+        bad, second, first = log["items"]
+        self.assertEqual((bad["status"], bad["decision"]), (400, None))
+        self.assertIn("profile", bad["error"])
+        self.assertEqual((first["agent"], first["session_id"], first["decision"], first["model"]),
+                         ("hermes", "sess-1", out["decision"], out["model"]))
+        self.assertEqual(second["profile"], names[1])
+        self.assertEqual(log["stats"]["last_24h"]["requests"], 3)
+        self.assertEqual(log["stats"]["sessions"][0]["session_id"], "sess-1")
+        entry = self.c.call("GET", f"/api/chooser/log/{first['id']}")[1]
+        self.assertEqual(entry["request"]["messages"], body["messages"])     # the payload as received
+        self.assertEqual(entry["response"]["model"], out["model"])           # and the full answer
+        self.assertEqual(self.c.call("GET", "/api/chooser/log?session=nope")[1]["items"], [])
+        self.assertEqual(len(self.c.call("GET", "/api/chooser/log?decision=error")[1]["items"]), 1)
+        self.assertEqual(self.c.call("GET", "/api/chooser/log/999999")[0], 404)
+        # another workspace sees none of it
+        other = Client(self.port)
+        other.call("POST", "/api/auth/signup", {"email": f"o{time.time_ns()}@example.com", "password": "correcthorse"})
+        self.assertEqual(other.call("GET", "/api/chooser/log")[1]["items"], [])
+        self.assertEqual(other.call("GET", f"/api/chooser/log/{first['id']}")[0], 404)
+        self.assertEqual(self.c.call("DELETE", "/api/chooser/log")[0], 200)
+        self.assertEqual(self.c.call("GET", "/api/chooser/log")[1]["items"], [])
+
+    def test_large_payloads_are_trimmed_for_storage(self):
+        from modelfit import chooserlog
+        msgs = [{"role": "user" if i % 2 else "assistant", "content": "x" * 20_000} for i in range(30)]
+        text, size, cut = chooserlog._stored_request({"messages": msgs})
+        self.assertTrue(cut)
+        self.assertGreater(size, chooserlog.MAX_STORED)
+        self.assertLessEqual(len(text.encode()), chooserlog.MAX_STORED)
 
 
-class SelectSelfhostTests(ServerCase):
+class ChooseSelfhostTests(ServerCase):
     MODE = "selfhost"
 
-    def test_any_key_works_self_hosted(self):
+    def test_any_key_works_self_hosted_and_is_logged(self):
         hdrs = {"Authorization": "Bearer anything", "X-Requested-With": ""}
-        st, out, r = Client(self.port).call("POST", "/v1/select", {"prompt": "write a sorting function"}, headers=hdrs)
-        self.assertEqual((st, out["object"], r.getheader("X-RateLimit-Limit")), (200, "model.selection", "unlimited"))
+        st, out, r = Client(self.port).call("POST", "/v1/choose", {"prompt": "write a sorting function"}, headers=hdrs)
+        self.assertEqual((st, out["object"], r.getheader("X-RateLimit-Limit")), (200, "model.choice", "unlimited"))
+        items = Client(self.port).call("GET", "/api/chooser/log")[1]["items"]
+        self.assertEqual(items[0]["model"], out["model"])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@
         <span class="ws-name" id="wsName" hidden></span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
             <a href="#picks" data-nav="picks"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Picks</span></a>
-            <a href="#routing" data-nav="routing"><svg class="i"><use href="/assets/icons.svg#route"/></svg><span>Routing</span></a>
+            <a href="#chooser" data-nav="chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
             <a href="#deals" data-nav="deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
             <a href="#matrix" data-nav="matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
             <a href="#leaderboard" data-nav="leaderboard"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
@@ -43,6 +43,7 @@
                     <div class="menu-head"><b id="menuName"></b><span id="menuEmail"></span><span class="pill" id="menuPlan"></span></div>
                     <a href="#settings" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#settings"/></svg>Settings &amp; billing</a>
                     <a href="#settings/api" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#key"/></svg>API keys</a>
+                    <a href="/developers" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#code"/></svg>Developers</a>
                     <a href="/docs" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#book"/></svg>API docs</a>
                     <button id="logoutBtn" data-cloud-only><svg class="i"><use href="/assets/icons.svg#logout"/></svg>Sign out</button>
                 </div>
@@ -84,15 +85,15 @@
             <datalist id="modelList"></datalist>
         </section>
 
-        <!-- Routing -->
-        <section class="view" data-section="routing">
+        <!-- Chooser -->
+        <section class="view" data-section="chooser">
             <div class="view-head">
                 <div>
-                    <h1>Routing <span class="pill">OpenAI-compatible</span></h1>
-                    <p>Point any agent or OpenAI SDK at League of Models and use an alias as the model name. Each alias resolves to a <b>stable route</b> that only switches when a better model is clearly better, with automatic failover down its fallbacks.</p>
+                    <h1>Chooser <span class="pill">Agents</span></h1>
+                    <p>Before each LLM call, your agent asks the Chooser which model, provider and reasoning level fit that call, within your constraints and budget. The Chooser recommends and the agent makes the call with its own keys. Every request and answer is logged here for audit.</p>
                 </div>
             </div>
-            <div id="routingBody"><div class="spinner" style="margin:60px auto"></div></div>
+            <div id="chooserBody"><div class="spinner" style="margin:60px auto"></div></div>
         </section>
 
         <!-- Deals -->

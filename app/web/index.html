@@ -102,31 +102,28 @@
     <section class="section" style="padding-top:0">
         <div class="wrap split">
             <div>
-                <span class="eyebrow">Model routing</span>
-                <h2>Change one line. Every agent gets the best model.</h2>
-                <p>Swap your base URL for ours and use your aliases as model names. Each request goes to the slot's current route, and to the next fallback if a provider errors or the model can't serve it.</p>
+                <span class="eyebrow">The Chooser</span>
+                <h2>Before every model call, ask which model should take it.</h2>
+                <p>Your agent sends a compact summary of the call it is about to make. The Chooser classifies the task locally, weighs your constraints, weights and the prompt cache, and answers with a model, a provider and a reasoning level. It also returns the expected cost and the saving. Your agent then makes the call itself.</p>
                 <ul class="ticks">
-                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>OpenAI-compatible, streaming included: works with any SDK or agent framework</li>
-                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Sticky routes with a switch threshold, or pin a model outright</li>
-                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Fallbacks that respect tool calls and context length</li>
-                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Bring your own OpenRouter key: provider prices, zero markup</li>
+                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>A drop-in plugin for Hermes Agent: one decision per LLM call, in milliseconds</li>
+                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Cache- and switching-cost-aware: it only switches when switching pays</li>
+                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Profiles from your Picks, or session-only preferences</li>
+                    <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Never holds your provider keys and never sees your traffic; every decision is in your audit log</li>
                 </ul>
-                <p style="margin-top:22px"><a class="btn" href="/docs#gateway">Read the routing docs <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a></p>
+                <p style="margin-top:22px"><a class="btn" href="/developers#chooser">Read the Chooser docs <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a></p>
             </div>
             <div class="code">
-                <div class="code-head"><i></i><i></i><i></i><span>agent.py</span></div>
-<pre><span class="k">from</span> openai <span class="k">import</span> OpenAI
+                <div class="code-head"><i></i><i></i><i></i><span>choose.sh</span></div>
+<pre>curl https://modelfit.ai/v1/choose \
+  -H <span class="s">"Authorization: Bearer mf_live_…"</span> \
+  -d <span class="s">'{"prompt": "Fix the failing test",
+       "profile": "Coding",
+       "constraints": {"providers": ["openrouter"]}}'</span>
 
-client = OpenAI(
-    base_url=<span class="s">"https://modelfit.ai/v1"</span>,  <span class="c"># the only change</span>
-    api_key=<span class="s">"mf_live_…"</span>,
-)
-reply = client.chat.completions.create(
-    model=<span class="s">"Coding"</span>,   <span class="c"># an alias, not a model id</span>
-    messages=[{<span class="s">"role"</span>: <span class="s">"user"</span>, <span class="s">"content"</span>: <span class="s">"Fix the failing test"</span>}],
-    tools=tools,
-)
-<span class="c"># reply.model == </span><span class="s" id="apiModel">"anthropic/claude-opus-5.5"</span><span class="c"> (today's route)</span></pre>
+<span class="c"># {"decision": "choose",</span>
+<span class="c">#  "model": </span><span class="s" id="apiModel">"anthropic/claude-opus-5.5"</span><span class="c">,</span>
+<span class="c">#  "reasoning": {"effort": "medium"}, "cost": {...}}</span></pre>
             </div>
         </div>
     </section>
@@ -135,8 +132,8 @@ reply = client.chat.completions.create(
         <div class="wrap">
             <div class="section-head">
                 <span class="eyebrow">Pricing</span>
-                <h2>Free to start. Pay when it routes real traffic.</h2>
-                <p>Everyone gets the live matrix, picks and the routing gateway. Upgrade for route controls, more traffic, custom weights and webhooks.</p>
+                <h2>Free to start. Pay when your agents scale.</h2>
+                <p>Everyone gets the live matrix, picks and the Chooser. Upgrade for route controls, more API traffic, custom weights and webhooks.</p>
             </div>
             <div class="plans" id="plans" data-interval="month"></div>
             <p style="text-align:center;margin-top:22px"><a href="/pricing">Compare every feature →</a></p>
@@ -150,7 +147,7 @@ reply = client.chat.completions.create(
                 <details class="card"><summary>Where does the data come from?</summary><p>Prices come from each lab's own endpoint, every provider endpoint on OpenRouter, Nous Portal and LiteLLM's price table. Benchmarks come from Artificial Analysis, the Epoch AI Benchmarking Hub, LMArena, LiveBench, the Hugging Face Open LLM Leaderboard, BenchLM (verified results only), the Vellum leaderboard and Stanford HELM. All sources are cited and refreshed on their own schedules.</p></details>
                 <details class="card"><summary>How is “fit” calculated?</summary><p>Each benchmark is rescaled to 0–100 against today's purchasable models, averaged into four use-case scores, then weighted per alias. A missing benchmark is never counted as zero, and the app shows the full arithmetic for every number.</p></details>
                 <details class="card"><summary>Is per-token price the whole story?</summary><p>No — reasoning models spend more output tokens, so treat picks as a shortlist and check real task cost. League of Models flags reasoning support and lets you switch the cost basis to input-only or output-only.</p></details>
-                <details class="card"><summary>Do you proxy my traffic or mark up tokens?</summary><p>The gateway forwards each request to the routed model with your own OpenRouter key, so you pay provider prices directly — we never add a margin. Prefer to keep traffic in your own gateway? Call <code>/v1/routes/{alias}</code> and route it yourself.</p></details>
+                <details class="card"><summary>Do you proxy my traffic or hold my provider keys?</summary><p>No. League of Models only recommends a model. Your agent calls the provider itself with its own keys, so you pay provider prices directly and we never see the response. We store no provider or router keys. Each Chooser request and its answer go into your workspace's audit log (kept 30 days), which you can review or clear in the app.</p></details>
                 <details class="card"><summary>Can I self-host?</summary><p>Yes. The same codebase runs as a single-user, self-hosted instance with every feature enabled — Python standard library only, no API keys required.</p></details>
             </div>
         </div>

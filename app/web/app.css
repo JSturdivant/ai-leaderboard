@@ -400,6 +400,21 @@ td.num { font-variant-numeric: tabular-nums; }
 .route-pitch .ticks-sm { list-style: none; display: grid; gap: 8px; font-size: 0.9rem; color: var(--text-secondary); }
 .route-pitch .ticks-sm li { display: flex; gap: 8px; } .route-pitch .ticks-sm svg.i { color: var(--good); margin-top: 3px; }
 @media (max-width: 960px) { .gw-grid { grid-template-columns: 1fr; } }
+/* chooser log */
+.pill.bad { background: var(--bad-soft, rgba(220, 60, 60, 0.12)); color: var(--bad); }
+.cl-filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 14px; }
+.cl-filters select { width: auto; min-width: 150px; }
+.cl-table tr.cl-row { cursor: pointer; }
+.cl-table tr.cl-row:hover td, .cl-table tr.cl-row.open td { background: var(--accent-soft); }
+.cl-table td small { display: block; color: var(--text-muted); font-size: 0.72rem; margin-top: 2px; }
+.cl-table tr.cl-detail td { background: var(--bg-input); padding: 14px; }
+.cl-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.cl-pane-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 0.82rem; }
+.cl-pane-head .btn { margin-left: auto; }
+.cl-json { max-height: 460px; overflow: auto; margin: 0; white-space: pre; }
+.cl-why { display: flex; gap: 8px; font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 12px; }
+.cl-why svg.i { flex: none; margin-top: 2px; }
+@media (max-width: 960px) { .cl-panes { grid-template-columns: 1fr; } }
 @media (max-width: 680px) { .route-grid { grid-template-columns: 1fr; } }
 
 /* approved providers (Settings) */

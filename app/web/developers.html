@@ -98,7 +98,7 @@
   </section>
 
   <div class="wrap docs dev-docs">
-    <nav aria-label="Developer docs"><a href="#quickstart">Quickstart</a><a href="#request">Request</a><a href="#weights">Weights &amp; scoring</a><a href="#triage">Triage (NLP)</a><a href="#caching">Conversations &amp; caching</a><a href="#filters">Filters &amp; limits</a><a href="#response">Response</a><a href="#select">Agents: /v1/select</a><a href="#endpoints">Other endpoints</a><a href="#errors">Errors &amp; limits</a><a href="/docs">Routing &amp; gateway →</a></nav>
+    <nav aria-label="Developer docs"><a href="#quickstart">Quickstart</a><a href="#request">Request</a><a href="#weights">Weights &amp; scoring</a><a href="#triage">Triage (NLP)</a><a href="#caching">Conversations &amp; caching</a><a href="#filters">Filters &amp; limits</a><a href="#response">Response</a><a href="#chooser">Agents: the Chooser</a><a href="#endpoints">Other endpoints</a><a href="#errors">Errors &amp; limits</a><a href="/docs">Routing &amp; gateway →</a></nav>
     <article>
       <h2 id="quickstart">Quickstart</h2>
       <p>One endpoint, JSON in, JSON out. Every field is optional: with an empty body you get the best all-round models for a generic request.</p>
@@ -201,18 +201,19 @@
         <tr><td><code>generated_at</code></td><td>When the underlying price and benchmark snapshot was built (refreshed every 30 min to 24 h per source).</td></tr>
       </table>
 
-      <h2 id="select">Agents: one decision per call (<code>/v1/select</code>)</h2>
-      <div class="endpoint"><span class="verb post">POST</span>/v1/select</div>
-      <p>Built for agent runtimes (Hermes Agent today, OpenClaw next): send what the agent is about to send (<code>messages</code>, <code>tools</code>), the model the session is on (<code>incumbent</code>), the configured <code>default_model</code>, <code>constraints</code> (providers it can call, countries, model allow/deny lists, cost caps, a session budget) and <code>weights</code>. You get back one <code>model</code> + <code>provider</code>, a <code>decision</code> (<code>select</code>, <code>stay</code>, <code>switch</code> or <code>none</code>), the expected cost of the request with its breakdown (input, cached input, cache write, output), and <code>savings</code> against the incumbent and the default model, net of the switching cost of a cold prompt cache. It runs locally on the server, with no LLM call: typically 5–20 ms.</p>
-      <div class="code-snip">curl -X POST https://modelfit.ai/v1/select -H "Authorization: Bearer $MODELFIT_API_KEY" \
+      <h2 id="chooser">Agents: the Chooser, one decision per call (<code>/v1/choose</code>)</h2>
+      <div class="endpoint"><span class="verb post">POST</span>/v1/choose</div>
+      <p>Built for agent runtimes (Hermes Agent today, OpenClaw next). Send what the agent is about to send (<code>messages</code>, <code>tools</code>), the model the session is on (<code>incumbent</code>), the configured <code>default_model</code>, <code>constraints</code> (providers it can call, countries, model allow/deny lists, cost caps, a session budget), <code>weights</code>, and optionally a <code>profile</code> (<code>default</code> or one of your Picks aliases). You get back one <code>model</code> + <code>provider</code> and a <code>decision</code> (<code>choose</code>, <code>stay</code>, <code>switch</code> or <code>none</code>). You also get a <code>reasoning</code> level with the exact provider parameters when the model supports one, the expected cost of the request with its breakdown (input, cached input, cache write, output, thinking), and <code>savings</code> against the incumbent and the default model, net of the switching cost of a cold prompt cache. It runs locally on the server with no LLM call, typically in 5–20 ms. The Chooser only recommends: your agent makes the call with its own keys. Every request and answer is kept in the app's <b>Chooser</b> log for 30 days. (<code>/v1/select</code> is the original name and still works.)</p>
+      <div class="code-snip">curl -X POST https://modelfit.ai/v1/choose -H "Authorization: Bearer $MODELFIT_API_KEY" \
   -d '{"messages":[{"role":"user","content":"Fix the failing test in parser.py"}],
-       "default_model":"anthropic/claude-opus-5.5","constraints":{"providers":["openrouter"],"exclude_countries":["CN"]}}'</div>
-      <p>The <b>Hermes Agent plugin</b> (<code>integrations/hermes/modelfit-router</code>) calls this before every model call and swaps the model in place on OpenRouter and Nous Portal. It fails open. Full reference: <code>docs/HERMES.md</code>.</p>
+       "default_model":"anthropic/claude-opus-5.5","profile":"Coding",
+       "constraints":{"providers":["openrouter"],"exclude_countries":["CN"]}}'</div>
+      <p>The <b>Hermes Agent plugin</b> (<code>integrations/hermes/modelfit-chooser</code>) calls this before every model call. On OpenRouter and Nous Portal it swaps the model and reasoning level in place. It fails open. In a session, <code>/chooser profile Cheap</code> or <code>/chooser set weights.cost=0.6</code> changes preferences for that session only. Full reference: <code>docs/HERMES.md</code>.</p>
 
       <h2 id="endpoints">Other endpoints</h2>
       <div class="endpoint"><span class="verb post">POST</span>/v1/triage</div><p>Same body as <code>/v1/rank</code>; returns only the classification.</p>
       <div class="endpoint"><span class="verb">GET</span>/v1/rank/options</div><p>Factors, dimensions, task types, and the countries and vendors present in today's data with model counts: handy for building forms.</p>
-      <p>Want League of Models to also <i>serve</i> the request? See <a href="/docs#gateway">the routing gateway</a>: an OpenAI-compatible endpoint where <code>model</code> is one of your aliases.</p>
+      <div class="endpoint"><span class="verb">GET</span>/v1/choose/profiles</div><p>The profiles a Chooser request can name: <code>default</code> and your Picks aliases.</p>
 
       <h2 id="errors">Errors &amp; limits</h2>
       <table>

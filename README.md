@@ -3,13 +3,13 @@
 > Public brand: **League of Models**. Code, package, env vars, headers and API identifiers keep the internal name `modelfit`.
 
 **The right LLM for every job, at the right price.** League of Models joins live prices from every major provider with
-forty independent benchmarks from nine evaluators, picks the best model for each model slot ("alias") in your product, and routes
-your agents' requests to it through one OpenAI-compatible endpoint, keeping the answer current as the market moves.
+forty independent benchmarks from nine evaluators, picks the best model for each model slot ("alias") in your product, and tells
+your agents which model to call, keeping the answer current as the market moves. It never proxies model traffic and
+never holds your provider keys.
 
-* **Routing:** point any OpenAI SDK at `/v1` and use an alias as `model`. Each alias has a stable route (switches
-  only when a model is clearly better, or pin one), ordered fallbacks that respect tool calls and context length,
-  and a request log. Bring your own OpenRouter key: provider prices, no markup. Or resolve routes yourself with
-  `GET /v1/routes/{alias}`.
+* **Stable alias routes:** each alias has a stable route (switches only when a model is clearly better) with ordered
+  fallbacks that respect tool calls and context length. Resolve it with `GET /v1/routes/{alias}`, download every
+  route with `GET /v1/aliases/config`, or read it over MCP, then call the model with your own provider.
 * **Model Ranking API (beta):** `POST /v1/rank` with an optional prompt, conversation or task description, weights
   (performance per dimension, savings, latency, reliability, context, recency), cost limits and filters (country, open
   weights, tools, vision, context…) returns every purchasable model ranked, scored and explained. Requests are
@@ -17,13 +17,15 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
   turns with prompt caching priced per provider (warm cache on the current model, cold elsewhere), and a
   `switching` block says stay or switch, with break-even turn. Free public beta key `mf_beta_public`; docs and
   playground at `/developers`.
-* **Agent router (Hermes Agent):** `POST /v1/select` returns one model + provider for each LLM call. Its inputs are
-  the call's prompt and conversation, token counts, constraints (providers, countries, allow/deny lists, cost caps, a
-  session budget), weights, and the session's incumbent model. The answer includes the expected cost and the savings
-  against the incumbent and the default model, with prompt-cache switching costs priced in. It is decided locally
-  (NLP triage plus a cost model, no LLM) in a few ms. The `modelfit-router` plugin for Hermes Agent 0.19+
-  (`integrations/hermes/`) calls it before every model call and switches models in place on OpenRouter and Nous
-  Portal. Docs: [docs/HERMES.md](docs/HERMES.md).
+* **The Chooser (Hermes Agent):** `POST /v1/choose` returns one model, provider and reasoning level for each LLM call.
+  Its inputs are the call's prompt and conversation, token counts, constraints (providers, countries, allow/deny
+  lists, cost caps, a session budget), weights or a profile (any Picks alias), and the session's incumbent model. The
+  answer includes the expected cost (thinking tokens included) and the savings against the incumbent and the default
+  model, with prompt-cache switching costs priced in. It is decided locally (NLP triage plus a cost model, no LLM) in
+  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. The `modelfit-chooser`
+  plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before every model call, applies the choice in
+  place on OpenRouter and Nous Portal, and takes per-session preferences (`/chooser profile Coding`,
+  `/chooser set weights.cost=0.7`). Docs: [docs/HERMES.md](docs/HERMES.md).
 * **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
@@ -39,7 +41,7 @@ your agents' requests to it through one OpenAI-compatible endpoint, keeping the 
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** pick the routers and lab APIs a workspace may buy through (OpenRouter, Nous Portal,
   Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…) under Settings → Approved providers (owners and admins).
-  Only their prices count, and only models sold through them are ranked, picked or routed for that workspace.
+  Only their prices count, and only models sold through them are ranked, picked or chosen for that workspace.
   `approved_providers` in `app/config.json` sets which providers the deployment offers at all.
 * **Alias config & MCP:** `GET /v1/aliases/config` downloads every alias's current model and fallbacks (JSON, or
   dotenv with `?format=env`; ETag for cheap polling). Agents can get the same through MCP: the hosted endpoint
@@ -86,19 +88,20 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 | `app/modelfit/providers.py`, `view.py` | the provider catalogue, and a workspace's slice of the market by approved provider |
 | `app/modelfit/deals.py` | deals: promos, price cuts (price history), announced offers, and the picks they change |
 | `app/modelfit/ranker.py`, `triage.py` | the ranking API and the request classifier |
-| `app/modelfit/selector.py` | the Model Selection API for agents (`POST /v1/select`) |
-| `integrations/hermes/modelfit-router/` | Hermes Agent plugin: routes every LLM call through `/v1/select` ([docs](docs/HERMES.md)) |
+| `app/modelfit/chooser.py` | the Chooser API for agents (`POST /v1/choose`, alias `/v1/select`): model, provider, reasoning level |
+| `app/modelfit/chooserlog.py` | the Chooser log (every request and answer, per workspace) |
+| `integrations/hermes/modelfit-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
 | `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes router](docs/HERMES.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md) |
 
 Public API reference: `/docs` on any running instance.
 
 ## Plans
 
-Free (4 aliases, 100 gateway requests/day, 1 fallback, preview tuning) · Pro $19/mo (25 aliases, 25k gateway
+Free (unlimited aliases and API requests during the beta, 5 fallbacks) · Pro $19/mo (25 aliases, 10k API and Chooser
 requests/day, pinning and switch thresholds, 3 fallbacks, custom weights, webhooks, CSV) · Team $79/mo (shared
-workspace, 5 seats, 250k gateway requests/day, 5 fallbacks). Limits live in
+workspace, 5 seats, 100 aliases, 100k requests/day, 5 fallbacks). Limits live in
 `app/modelfit/plans.py`. Rationale and funnel: [docs/GTM.md](docs/GTM.md).
 
 ## Upgrading from the single-user leaderboard
@@ -107,7 +110,9 @@ workspace, 5 seats, 250k gateway requests/day, 5 fallbacks). Limits live in
 * Your tuning is imported automatically on first run: a `weights.json` in `app/`, `local/` or the repository root is
   read into the self-hosted workspace (stored in `app/var/modelfit.db`). Recommendations are now served at
   `http://localhost:8787/v1/recommendations` (no key needed locally) instead of being written into `weights.json`.
-  Self-hosted agents can route through `http://localhost:8787/v1/chat/completions` with `OPENROUTER_API_KEY` set.
+  Self-hosted agents can ask `http://localhost:8787/v1/choose` which model to call. The OpenAI-compatible gateway
+  (`/v1/chat/completions` with `OPENROUTER_API_KEY`) has been retired: it answers 410, and stored provider keys are
+  deleted on upgrade.
 * The webhook token is no longer stored in `config.json`. Set `MODELFIT_WEBHOOK_URL` and `MODELFIT_WEBHOOK_SECRET`
   (your old token) before the first run, or set the URL under *Settings → Webhook*. Self-hosted deliveries still
   send `X-Sync-Token` when seeded from a token, plus the new `X-Modelfit-Signature`.

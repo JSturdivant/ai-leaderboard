@@ -1,0 +1,57 @@
+---
+name: model-chooser
+description: Explains the League of Models Chooser plugin that picks the model and reasoning level for each of your LLM calls, and how the user can check savings or change its preferences. Load when the user asks which model is answering, why the model changed, how much it saved, or wants cheaper/faster/smarter models, a different profile, or to restrict models, providers, countries or cost.
+---
+
+# League of Models Chooser
+
+A plugin (`modelfit-chooser`) chooses the model for every LLM call this agent makes. Before each call it sends a
+compact summary of the request (trimmed conversation, tool names, token counts, the session's current model) to the
+League of Models Chooser API. The API classifies the task locally (no LLM involved) and scores every model the
+current provider sells against benchmarks, live prices and the user's preferences. It returns one model and, for
+models that support it, a reasoning level. When the provider can serve that model (OpenRouter, Nous Portal), the
+plugin swaps the model and reasoning level into the request. Otherwise it only logs the advice. The Chooser only
+recommends: requests still go from this agent to the provider with the agent's own keys.
+
+It is sticky by design. A model holding a warm prompt cache is kept unless a switch clearly pays off, and the bar is
+higher in the middle of a tool loop. If the API is slow or unreachable, the request goes out unchanged.
+
+## What to tell the user
+
+- **Which model answered / why it changed:** run `/chooser explain`. It shows the last decision, the task category
+  and complexity it detected, the reasoning level, the expected cost and the reason.
+- **Savings:** `/chooser` shows calls, switches, realized spend, and savings against the configured default model
+  (the same token counts priced at the default model's rates). Every request and answer is also in the Chooser
+  log in the League of Models app.
+- **Preferences for this session only:** `/chooser profile Cheap` uses one of the workspace's Picks aliases
+  (`/chooser profiles` lists them), `/chooser set weights.cost=0.7 options.reasoning_effort=low` changes single
+  settings, `/chooser show` shows what applies, and `/chooser clear` drops the session's overrides. They end with
+  the session.
+- **When the user asks you in plain words** ("use cheaper models for the rest of this chat", "only European
+  models", "think harder"), call the `chooser_preferences` tool, for example with
+  `{"action": "set", "settings": {"weights.cost": 0.7}}`, `{"action": "profile", "profile": "Coding"}` or
+  `{"action": "set", "settings": {"options.reasoning_effort": "high"}}`. It changes this session only and cannot
+  loosen the caps and exclusions in config.yaml. Only use it when the user asks.
+- **Turn it off or advisory-only:** `/chooser off`, `/chooser advise` (recommend, never switch), `/chooser apply`.
+  These last for the running process. For a permanent change, set `mode` in config.
+- **Permanent defaults:** `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml`:
+
+```yaml
+plugins:
+  enabled: [modelfit-chooser]
+  entries:
+    modelfit-chooser:
+      mode: apply                 # apply | advise | off
+      profile: default            # default, a Picks alias (e.g. Cheap), or a name under profiles:
+      providers: [openrouter]     # providers the agent may use
+      weights: {performance: 0.6, cost: 0.3, latency: 0.1}
+      constraints:
+        exclude_countries: [CN]
+        max_cost_per_request: 0.05
+        session_budget_usd: 2.00
+      options: {reasoning_effort: auto, max_reasoning_effort: high}
+      profiles:
+        frugal: {weights: {cost: 0.8, performance: 0.2}, options: {max_reasoning_effort: low}}
+```
+
+Do not edit the user's config unless they ask. Never print the value of `MODELFIT_API_KEY`.
