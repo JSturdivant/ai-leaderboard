@@ -99,11 +99,10 @@ class WorkspaceTests(unittest.TestCase):
         recs = tenants.recompute(self.ws)
         self.assertEqual([p["model"] for p in recs["aliases"]["Cheap"]["picks"]], self.env.snap["alias_picks"]["Cheap"]["shortlist"])
 
-    def test_free_plan_cannot_save_custom_weights_but_can_save_caps(self):
+    def test_free_plan_saves_custom_weights_and_caps(self):
         db.run("UPDATE workspaces SET plan='free' WHERE id='ws_a'")
         ws = db.one("SELECT * FROM workspaces WHERE id='ws_a'")
-        with self.assertRaises(plans.Upgrade):
-            tenants.save_tuning(ws, {"Cheap": {"cats": {"coding": 1}}})
+        tenants.save_tuning(ws, {"Cheap": {"cats": {"coding": 1}}})
         tenants.save_tuning(ws, {}, {"Cheap": 0.2})
         self.assertEqual(tenants.get_settings("ws_a")[0]["caps"], {"Cheap": 0.2})
 
@@ -118,7 +117,8 @@ class WorkspaceTests(unittest.TestCase):
         db.run("UPDATE workspaces SET plan='free' WHERE id='ws_a'")
         ws = db.one("SELECT * FROM workspaces WHERE id='ws_a'")
         tenants.add_alias(ws, "Two", {"weights": {"coding": 1}})
-        tenants.add_alias(ws, "Three", {"weights": {"coding": 1}})  # 4 = the Free limit
+        tenants.add_alias(ws, "Three", {"weights": {"coding": 1}})
+        tenants.add_alias(ws, "Four", {"weights": {"coding": 1}})  # 5 = the Free limit
         with self.assertRaises(plans.Upgrade):
             tenants.add_alias(ws, "Five", {"weights": {"coding": 1}})
 

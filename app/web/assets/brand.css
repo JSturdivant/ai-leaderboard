@@ -128,7 +128,7 @@ input:hover, select:hover { border-color: var(--accent-ring); }
 input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 input::placeholder { color: var(--text-muted); }
 .field { display: flex; flex-direction: column; gap: 6px; }
-.field > label, .lbl { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.field > label, .field .label-row label, .lbl { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 15px; height: 15px; }
 input[type="range"] { accent-color: var(--accent); }
@@ -161,3 +161,4 @@ input[type="range"] { accent-color: var(--accent); }
     color: var(--bg-primary); padding: 11px 16px; border-radius: 11px; font-size: 0.86rem; font-weight: 500; box-shadow: var(--shadow-lg); animation: pop .2s var(--ease); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

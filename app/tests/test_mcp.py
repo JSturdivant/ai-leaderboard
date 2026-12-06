@@ -207,7 +207,7 @@ class CloudHttpTests(ServerCase):
     def test_key_access_and_metering(self):
         h = {"Authorization": f"Bearer {self.key}"}
         st, cfg, r = self.agent.call("GET", "/v1/aliases/config", headers=h)
-        self.assertEqual((st, r.getheader("X-RateLimit-Remaining")), (200, "199"))
+        self.assertEqual((st, r.getheader("X-RateLimit-Remaining")), (200, "999"))
         self.assertIn("Cheap", cfg["aliases"])
         mcp_call(self.agent, "initialize", {"protocolVersion": "2025-06-18"}, headers=h)
         mcp_call(self.agent, "tools/list", headers=h)
@@ -215,7 +215,7 @@ class CloudHttpTests(ServerCase):
         out = mcp_call(self.agent, "tools/call", {"name": "list_aliases", "arguments": {}}, headers=h)[1]["result"]
         self.assertFalse(out["isError"])
         self.assertEqual(db.usage_today(self.ws, "api"), 2)
-        db.run("UPDATE usage SET count=200 WHERE workspace_id=?", self.ws)
+        db.run("UPDATE usage SET count=1000 WHERE workspace_id=?", self.ws)
         out = mcp_call(self.agent, "tools/call", {"name": "list_aliases", "arguments": {}}, headers=h)[1]["result"]
         self.assertTrue(out["isError"])
         self.assertIn("daily limit", out["content"][0]["text"])

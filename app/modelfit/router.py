@@ -156,7 +156,7 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
     if changed and notify and plans.allows(ws, "webhooks") and hook.get("url"):
         from .tenants import deal_notes, send_webhook  # late import: tenants imports this module
         threading.Thread(target=send_webhook, args=(hook, ws["id"], changed, snap.get("generated_at")),
-                         kwargs={"event": "route.changed", "notes": deal_notes(deal_impact, changed)}, daemon=True).start()
+                         kwargs={"event": "route.changed", "notes": deal_notes(deal_impact, changed), "retries": 2}, daemon=True).start()
     return changed
 
 

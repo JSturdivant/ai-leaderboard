@@ -16,6 +16,7 @@ import inspect
 import io
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -31,7 +32,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -45,7 +46,12 @@ mimetypes.add_type("image/svg+xml", ".svg")
 log = logging.getLogger("server")
 
 PAGES = {"/": "index.html", "/pricing": "pricing.html", "/login": "auth.html", "/signup": "auth.html",
+         "/forgot": "auth.html", "/reset": "auth.html", "/verify": "auth.html", "/invite": "auth.html",
          "/app": "app.html", "/docs": "docs.html", "/developers": "developers.html"}
+# paths a read-only viewer may still POST/PUT/DELETE: their own account, sessions and workspace membership
+VIEWER_WRITABLE = ("/api/auth/", "/api/me/", "/api/invites/accept", "/api/workspaces")
+QUOTA_WARN = 0.8  # share of the daily API quota that triggers the warning email and banner
+AUDIT_HIDDEN = ("rank", "choose", "webhook.sent", "webhook.failed")  # high-volume events with their own logs
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
@@ -59,12 +65,16 @@ class ApiError(Exception):
 class Ctx:
     """Who is calling: user (None for guests), workspace, role, and how they authenticated."""
 
-    def __init__(self, user=None, ws=None, role=None, via=None, token=None):
-        self.user, self.ws, self.role, self.via, self.token = user, ws, role, via, token
+    def __init__(self, user=None, ws=None, role=None, via=None, token=None, key=None):
+        self.user, self.ws, self.role, self.via, self.token, self.key = user, ws, role, via, token, key
 
     @property
     def admin(self):
         return self.role in ("owner", "admin")
+
+    @property
+    def viewer(self):
+        return self.role == "viewer"
 
 
 ROUTES = []
@@ -99,7 +109,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         framed = getattr(self, "_framed_csp", None)  # a sandboxed Showdown app, framed by our own pages
         self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
-        self.send_header("Content-Security-Policy", framed or CSP)
+        self.send_header("Content-Security-Policy", framed or tracking.csp(CSP))
         if settings.get().secure_cookies:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         path = urlparse(self.path).path
@@ -137,6 +147,14 @@ class Handler(SimpleHTTPRequestHandler):
     def _origin_ok(self):
         origin = self.headers.get("Origin")
         return origin is None or urlparse(origin).netloc.lower() in self.allowed_hosts
+
+    def base_url(self):
+        """Our public URL for links in email: MODELFIT_BASE_URL, else the request's own host."""
+        s = settings.get()
+        if s.base_url:
+            return s.base_url
+        proto = "https" if (self.headers.get("X-Forwarded-Proto") == "https" and s.cloud) else "http"
+        return f"{proto}://{self.headers.get('Host') or 'localhost'}"
 
     def client_ip(self):
         # behind a proxy, trust its X-Forwarded-For only in cloud mode (where we deploy behind one)
@@ -186,13 +204,20 @@ class Handler(SimpleHTTPRequestHandler):
             return Ctx(user, ws, role, "session", token)
         return Ctx()
 
+    def api_key(self, token, hint=""):
+        """Ctx for a workspace API key, or a 401 that says why it was refused."""
+        try:
+            found = auth.find_key(token, self.client_ip())
+        except auth.KeyRejected as e:
+            raise ApiError(HTTPStatus.UNAUTHORIZED, str(e)) from None
+        if not found:
+            raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key" + hint)
+        return Ctx(None, found[0], "api", "key", key=found[1])
+
     def key_context(self):
         hdr = self.headers.get("Authorization") or ""
         if hdr.lower().startswith("bearer "):
-            ws = auth.key_workspace(hdr[7:].strip())
-            if not ws:
-                raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key")
-            return Ctx(None, ws, "api", "key")
+            return self.api_key(hdr[7:].strip())
         ctx = self.context()
         if ctx.ws is None:
             raise ApiError(HTTPStatus.UNAUTHORIZED, "send your API key as 'Authorization: Bearer mf_live_...'")
@@ -208,10 +233,7 @@ class Handler(SimpleHTTPRequestHandler):
             token = hdr[7:].strip()
             if s.beta_enabled and s.beta_key and token == s.beta_key:
                 return Ctx(None, None, "beta", "beta")
-            ws = auth.key_workspace(token)
-            if not ws:
-                raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key" + (f"; the public beta key is {s.beta_key}" if s.beta_enabled else ""))
-            return Ctx(None, ws, "api", "key")
+            return self.api_key(token, f"; the public beta key is {s.beta_key}" if s.beta_enabled else "")
         ctx = self.context()
         if ctx.ws is None:
             hint = f" (free beta: 'Authorization: Bearer {s.beta_key}')" if s.beta_enabled else ""
@@ -259,16 +281,21 @@ class Handler(SimpleHTTPRequestHandler):
                 api_json = auth_ in ("key", "rank") and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json"
                 if writes and not is_webhook and not api_json and (self.headers.get("X-Requested-With") != CSRF_HEADER or not self._origin_ok()):
                     raise ApiError(HTTPStatus.FORBIDDEN, "forbidden")
-                if auth_ == "key":
-                    ctx = self.key_context()
-                elif auth_ == "rank":
-                    ctx = self.rank_context()
+                if auth_ in ("key", "rank"):
+                    ctx = self.key_context() if auth_ == "key" else self.rank_context()
+                    need = "choose" if auth_ == "rank" else "read"
+                    if ctx.key and need not in ctx.key["scopes"]:
+                        raise ApiError(HTTPStatus.FORBIDDEN, f"this API key lacks the '{need}' scope", scope=need)
                 elif is_webhook:
                     ctx = Ctx()
                 else:
                     ctx = self.context()
                     if auth_ == "user" and ctx.user is None:
                         raise ApiError(HTTPStatus.UNAUTHORIZED, "sign in first", signin="/login")
+                    if writes and ctx.viewer and not path.startswith(VIEWER_WRITABLE):
+                        raise ApiError(HTTPStatus.FORBIDDEN, "Viewers have read-only access to this workspace")
+                if ctx.user and ctx.via == "session":
+                    db.set_actor(ctx.user["id"], self.client_ip())
                 out = fn(self, ctx, **{k: unquote(v) for k, v in hit.groupdict().items()})
                 if out is None:  # the handler wrote the response itself
                     return
@@ -339,12 +366,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self._redirect("/app")
         if path in ("/login", "/signup") and s.cloud and self.context().user:
             return self._redirect("/app")
-        if path in ("/login", "/signup", "/pricing") and not s.cloud:
+        if path in ("/login", "/signup", "/pricing", "/forgot", "/reset", "/verify", "/invite") and not s.cloud:
             return self._redirect("/app")
         if path == "/blog" or path.startswith("/blog/"):  # the blog moved under League of Models
             return self._redirect(league.BLOG + path[len("/blog"):].rstrip("/"), HTTPStatus.MOVED_PERMANENTLY)
         if path == league.BASE or path.startswith(league.BASE + "/"):
             return self._league(path[len(league.BASE):].strip("/").split("/"))
+        if path.rstrip("/") in trust.PAGES:
+            return self._bytes(trust.PAGES[path.rstrip("/")]().encode(), "text/html; charset=utf-8")
         page = PAGES.get(path.rstrip("/") or "/")
         if page:
             return self._bytes((WEB / page).read_bytes(), "text/html; charset=utf-8")
@@ -379,6 +408,30 @@ def guest_workspace():
     return {"alias_defs": defs, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "version": 0, "webhook": {"url": ""}}
 
 
+def needs_verification():
+    """Unverified accounts may not create keys or invite people, once the deployment can actually send mail."""
+    return settings.get().cloud and bool(settings.get().smtp_host)
+
+
+def need_verified(ctx):
+    if needs_verification() and ctx.user and not ctx.user.get("email_verified_at"):
+        raise ApiError(HTTPStatus.FORBIDDEN, "Confirm your email address first: check your inbox, or resend the link from the banner.",
+                       verify=True)
+
+
+def need_owner(ctx):
+    if ctx.role != "owner":
+        raise ApiError(HTTPStatus.FORBIDDEN, "only the workspace owner can do that")
+
+
+def audit_coalesced(ctx, type_, window=600, **data):
+    """One audit entry per person per window for changes that autosave on every keystroke (weights, caps)."""
+    uid = ctx.user["id"] if ctx.user else None
+    last = db.one("SELECT at FROM events WHERE workspace_id=? AND type=? AND user_id IS ? ORDER BY id DESC LIMIT 1", ctx.ws["id"], type_, uid)
+    if not last or time.time() - last["at"] > window:
+        db.event(type_, ctx.ws["id"], **data)
+
+
 def need_admin(ctx):
     if not ctx.admin:
         raise ApiError(HTTPStatus.FORBIDDEN, "only workspace owners and admins can do that")
@@ -403,11 +456,21 @@ def healthz(h, ctx):
     return {"ok": True, "snapshot": LATEST.exists()}
 
 
+@route("GET", "/assets/analytics.js")
+def analytics_js(h, ctx):
+    h._bytes(tracking.script().encode(), "application/javascript; charset=utf-8")
+
+
+@route("GET", "/api/public/status")
+def api_public_status(h, ctx):
+    return trust.status_data()
+
+
 @route("GET", "/api/config")
 def api_config(h, ctx):
     s = settings.get()
     return {"mode": s.mode, "dev_billing": s.dev_billing, "billing_live": s.billing_live, "presets": list(load_config()["aliases"]),
-            "beta_key": s.beta_key if s.beta_enabled else None, "beta_daily": s.beta_daily}
+            "beta_key": s.beta_key if s.beta_enabled else None, "beta_daily": s.beta_daily, "contact_email": s.contact_email}
 
 
 @route("GET", "/api/plans")
@@ -418,7 +481,7 @@ def api_plans(h, ctx):
 @route("GET", "/data/latest.json")
 @route("GET", "/api/snapshot")
 def api_snapshot(h, ctx):
-    body = tenants.snapshot_json_for(ctx.ws) if LATEST.exists() else None
+    body = tenants.snapshot_json_for(ctx.ws)
     if body is None:
         raise ApiError(HTTPStatus.NOT_FOUND, "no data yet")
     h._bytes(body, "application/json")
@@ -507,8 +570,21 @@ def api_signup(h, ctx):
         raise ApiError(HTTPStatus.NOT_FOUND, "accounts are a cloud feature")
     _auth_limit(h)
     b = h.body()
-    uid, wsid = auth.signup(b.get("email"), b.get("password"), b.get("name"))
-    token = auth.create_session(uid, wsid)
+    inv = auth.find_token("invite", b.get("invite")) if b.get("invite") else None
+    if b.get("invite") and not inv:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "This invitation has expired, was revoked or was already used. Ask for a new one.")
+    if inv and auth.normalise_email(b.get("email")) != inv["email"]:
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"This invitation is for {inv['email']}. Sign up with that address.")
+    uid, wsid = auth.signup(b.get("email"), b.get("password"), b.get("name"), own_workspace=not inv)
+    user = db.one("SELECT id, email, name FROM users WHERE id=?", uid)
+    if inv:
+        t = auth.accept_invite(b.get("invite"), user)
+        wsid = t["workspace_id"]
+        db.event("member.joined", wsid, uid, role=t["role"], via="invite")
+    else:
+        db.run("UPDATE users SET email_verified_at=NULL WHERE id=?", uid)
+        auth.send_verification(user, h.base_url())
+    token = auth.create_session(uid, wsid, h.client_ip(), h.headers.get("User-Agent"))
     return HTTPStatus.CREATED, {"ok": True, "next": "/app?welcome=1"}, {"Set-Cookie": auth.cookie_header(token)}
 
 
@@ -522,9 +598,109 @@ def api_login(h, ctx):
     wsid = auth.default_workspace(u["id"])
     if not wsid:
         raise ApiError(HTTPStatus.FORBIDDEN, "this account has no workspace")
-    token = auth.create_session(u["id"], wsid)
+    token = auth.create_session(u["id"], wsid, h.client_ip(), h.headers.get("User-Agent"))
     db.event("login", wsid, u["id"])
     return HTTPStatus.OK, {"ok": True, "next": "/app"}, {"Set-Cookie": auth.cookie_header(token)}
+
+
+@route("POST", "/api/auth/forgot")
+def api_forgot(h, ctx):
+    if not settings.get().cloud:
+        raise ApiError(HTTPStatus.NOT_FOUND, "accounts are a cloud feature")
+    _auth_limit(h)
+    auth.request_password_reset(h.body().get("email"), h.base_url())
+    return {"ok": True}  # the same answer whether or not the account exists
+
+
+@route("POST", "/api/auth/reset")
+def api_reset(h, ctx):
+    if not settings.get().cloud:
+        raise ApiError(HTTPStatus.NOT_FOUND, "accounts are a cloud feature")
+    _auth_limit(h)
+    b = h.body()
+    u = auth.reset_password(b.get("token"), b.get("password"))
+    wsid = auth.default_workspace(u["id"])
+    if not wsid:
+        return {"ok": True, "next": "/login"}
+    token = auth.create_session(u["id"], wsid, h.client_ip(), h.headers.get("User-Agent"))
+    return HTTPStatus.OK, {"ok": True, "next": "/app"}, {"Set-Cookie": auth.cookie_header(token)}
+
+
+@route("POST", "/api/auth/verify")
+def api_verify(h, ctx):
+    _auth_limit(h)
+    uid = auth.verify_email(h.body().get("token"))
+    db.event("email.verified", None, uid)
+    return {"ok": True, "next": "/app" if ctx.user else "/login"}
+
+
+@route("POST", "/api/auth/verify/resend", "user")
+def api_verify_resend(h, ctx):
+    _auth_limit(h)
+    if auth.is_verified(ctx.user["id"]):
+        return {"ok": True, "already": True}
+    auth.send_verification(ctx.user, h.base_url())
+    return {"ok": True}
+
+
+@route("PUT", "/api/me/profile", "user")
+def api_profile(h, ctx):
+    name = str(h.body().get("name") or "").strip()[:80]
+    db.run("UPDATE users SET name=? WHERE id=?", name, ctx.user["id"])
+    db.event("profile.updated", ctx.ws["id"])
+    return {"ok": True, "name": name}
+
+
+@route("PUT", "/api/me/password", "user")
+def api_password(h, ctx):
+    if not settings.get().cloud:
+        raise ApiError(HTTPStatus.NOT_FOUND, "accounts are a cloud feature")
+    _auth_limit(h)
+    b = h.body()
+    auth.change_password(ctx.user["id"], b.get("current"), b.get("password"), keep_token=ctx.token)
+    db.event("password.changed", ctx.ws["id"])
+    return {"ok": True}
+
+
+@route("GET", "/api/workspaces", "user")
+def api_workspaces(h, ctx):
+    return {"workspaces": auth.workspaces_of(ctx.user["id"]) if settings.get().cloud else [ws_summary(ctx.ws) | {"role": ctx.role}],
+            "current": ctx.ws["id"]}
+
+
+@route("POST", "/api/workspaces", "user")
+def api_workspace_create(h, ctx):
+    if not settings.get().cloud:
+        raise ApiError(HTTPStatus.NOT_FOUND, "workspaces are a cloud feature")
+    write_limit(ctx)
+    wsid = auth.create_workspace(ctx.user["id"], h.body().get("name"))
+    db.event("workspace.created", wsid)
+    auth.switch_session_workspace(ctx.token, ctx.user["id"], wsid)
+    return HTTPStatus.CREATED, {"ok": True, "id": wsid}
+
+
+@route("POST", "/api/workspaces/switch", "user")
+def api_workspace_switch(h, ctx):
+    if not settings.get().cloud:
+        raise ApiError(HTTPStatus.NOT_FOUND, "workspaces are a cloud feature")
+    auth.switch_session_workspace(ctx.token, ctx.user["id"], str(h.body().get("id") or ""))
+    return {"ok": True}
+
+
+@route("GET", "/api/invites/lookup")
+def api_invite_lookup(h, ctx):
+    info = auth.invite_info(h.query.get("token"))
+    if not info:
+        raise ApiError(HTTPStatus.NOT_FOUND, "This invitation has expired, was revoked or was already used. Ask for a new one.")
+    return {**info, "signed_in_as": ctx.user["email"] if ctx.user else None}
+
+
+@route("POST", "/api/invites/accept", "user")
+def api_invite_accept(h, ctx):
+    t = auth.accept_invite(h.body().get("token"), ctx.user)
+    auth.switch_session_workspace(ctx.token, ctx.user["id"], t["workspace_id"])
+    db.event("member.joined", t["workspace_id"], role=t["role"], via="invite")
+    return {"ok": True, "next": "/app"}
 
 
 @route("POST", "/api/auth/logout")
@@ -539,7 +715,23 @@ def api_me(h, ctx):
     if ctx.ws is None:
         return {"authenticated": False, "mode": s.mode, "dev_billing": s.dev_billing}
     return {"authenticated": True, "mode": s.mode, "dev_billing": s.dev_billing, "user": ctx.user, "role": ctx.role,
-            "workspace": ws_summary(ctx.ws), "usage": usage(ctx.ws)}
+            "verified": (not s.cloud) or bool(ctx.user.get("email_verified_at")), "verification_required": needs_verification(),
+            "workspaces": len(auth.workspaces_of(ctx.user["id"])) if s.cloud else 1,
+            "workspace": ws_summary(ctx.ws), "usage": usage(ctx.ws), "onboarding": onboarding(ctx) if s.cloud else None}
+
+
+def onboarding(ctx):
+    """Setup steps a new workspace has done, for the getting-started checklist."""
+    wsid = ctx.ws["id"]
+    data, ver, _ = tenants.get_settings(wsid)
+    has = lambda sql, *a: db.one(sql, *a) is not None  # noqa: E731
+    return {"verified": bool(ctx.user.get("email_verified_at")) or not needs_verification(),
+            "tuned": ver > 1 or bool(data.get("weights") or data.get("caps")),
+            "key": has("SELECT 1 FROM api_keys WHERE workspace_id=? LIMIT 1", wsid),
+            "call": has("SELECT 1 FROM usage WHERE workspace_id=? AND metric='api' AND count>0 LIMIT 1", wsid),
+            "webhook": bool((data.get("webhook") or {}).get("url")),
+            "invite": has("SELECT 1 FROM members WHERE workspace_id=? AND user_id<>? LIMIT 1", wsid, ctx.user["id"])
+                      or has("SELECT 1 FROM auth_tokens WHERE workspace_id=? AND kind='invite' LIMIT 1", wsid)}
 
 
 # ── workspace ───────────────────────────────────────────────────────────────────────────
@@ -562,6 +754,7 @@ def api_tuning(h, ctx):
     if not isinstance(b, dict) or "weights" not in b:
         raise ApiError(HTTPStatus.BAD_REQUEST, 'expected {"weights": {...}, "caps": {...}, "floors": {...}}')
     _, ver = tenants.save_tuning(ctx.ws, b["weights"], b.get("caps"), b.get("floors"))
+    audit_coalesced(ctx, "tuning.saved")
     return workspace_payload(ctx)
 
 
@@ -577,6 +770,7 @@ def api_add_alias(h, ctx):
 def api_remove_alias(h, ctx, name):
     write_limit(ctx)
     tenants.remove_alias(ctx.ws, name)
+    db.event("alias.removed", ctx.ws["id"], alias=name)
     return workspace_payload(ctx)
 
 
@@ -620,7 +814,27 @@ def api_webhook_test(h, ctx):
     if not hook.get("url"):
         raise ApiError(HTTPStatus.BAD_REQUEST, "set a webhook URL first")
     ok, err = tenants.send_webhook(hook, ctx.ws["id"], {"Example": ("old/model", "new/model")}, None, event="test")
+    db.event("webhook.tested", ctx.ws["id"], ok=ok)
     return {"ok": ok, "error": err}
+
+
+@route("GET", "/api/workspace/webhook/deliveries", "user")
+def api_webhook_deliveries(h, ctx):
+    need_admin(ctx)
+    return {"deliveries": tenants.deliveries(ctx.ws["id"])}
+
+
+@route("POST", "/api/workspace/webhook/deliveries/<did>/redeliver", "user")
+def api_webhook_redeliver(h, ctx, did):
+    need_admin(ctx)
+    try:
+        out = tenants.redeliver(ctx.ws, int(did))
+    except ValueError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, str(e)) from None
+    if out is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such delivery")
+    db.event("webhook.redelivered", ctx.ws["id"], ctx.user["id"], delivery=int(did), ok=out[0])
+    return {"ok": out[0], "error": out[1]}
 
 
 @route("GET", "/api/workspace/history", "user")
@@ -635,21 +849,25 @@ def api_ws_name(h, ctx):
     if not name:
         raise ApiError(HTTPStatus.BAD_REQUEST, "name required")
     db.run("UPDATE workspaces SET name=? WHERE id=?", name, ctx.ws["id"])
+    db.event("workspace.renamed", ctx.ws["id"], name=name, was=ctx.ws["name"])
     return {"ok": True, "name": name}
 
 
 # ── API keys ────────────────────────────────────────────────────────────────────────────
 @route("GET", "/api/keys", "user")
 def api_keys(h, ctx):
-    return {"keys": auth.list_keys(ctx.ws["id"]), "limit": plans.limit(ctx.ws, "api_keys")}
+    return {"keys": auth.list_keys(ctx.ws["id"]), "limit": plans.limit(ctx.ws, "api_keys"), "scopes": list(auth.SCOPES)}
 
 
 @route("POST", "/api/keys", "user")
 def api_key_create(h, ctx):
+    need_verified(ctx)
     need_admin(ctx)
     plans.check_limit(ctx.ws, "api_keys", len(auth.list_keys(ctx.ws["id"])))
-    k = auth.create_key(ctx.ws["id"], h.body().get("name"))
-    db.event("key.created", ctx.ws["id"], ctx.user["id"], key=k["id"])
+    b = h.body()
+    k = auth.create_key(ctx.ws["id"], b.get("name"), b.get("scopes"), b.get("expires_days"), ctx.user["id"])
+    db.event("key.created", ctx.ws["id"], ctx.user["id"], key=k["id"], name=k["name"], scopes=k["scopes"],
+             expires_at=k["expires_at"])
     return HTTPStatus.CREATED, k
 
 
@@ -662,41 +880,199 @@ def api_key_revoke(h, ctx, kid):
     return {"ok": True}
 
 
+# ── usage ───────────────────────────────────────────────────────────────────────────────
+@route("GET", "/api/usage", "user")
+def api_usage(h, ctx):
+    """Daily API requests for the last N days (per workspace and per key), against the plan's quota."""
+    try:
+        days = max(7, min(90, int(h.query.get("days") or 30)))
+    except ValueError:
+        days = 30
+    wsid = ctx.ws["id"]
+    series = db.usage_series(wsid, "api", days)
+    keys = auth.list_keys(wsid)
+    per_key = []
+    for k in keys:
+        total = sum(c for _, c in db.usage_series(wsid, "api:" + k["id"], days))
+        per_key.append({"id": k["id"], "name": k["name"], "prefix": k["prefix"], "requests": total, "last_used_at": k["last_used_at"]})
+    per_key.sort(key=lambda r: -r["requests"])
+    lim = plans.limit(ctx.ws, "api_requests_per_day")
+    total = sum(c for _, c in series)
+    return {"days": days, "series": [{"day": d, "requests": c} for d, c in series], "per_key": per_key,
+            "limit": lim, "today": series[-1][1] if series else 0, "total": total,
+            "peak": max((c for _, c in series), default=0), "warn_at": QUOTA_WARN}
+
+
+# ── sessions ────────────────────────────────────────────────────────────────────────────
+@route("GET", "/api/me/sessions", "user")
+def api_sessions(h, ctx):
+    if ctx.via != "session":
+        return {"sessions": []}
+    return {"sessions": auth.list_sessions(ctx.user["id"], ctx.token)}
+
+
+@route("DELETE", "/api/me/sessions/<sid>", "user")
+def api_session_end(h, ctx, sid):
+    if ctx.via != "session" or not auth.end_sessions(ctx.user["id"], ctx.token, session_id=sid):
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such session (to end this one, sign out)")
+    db.event("session.revoked", ctx.ws["id"], ctx.user["id"])
+    return {"ok": True}
+
+
+@route("POST", "/api/me/sessions/revoke-others", "user")
+def api_sessions_end_others(h, ctx):
+    n = auth.end_sessions(ctx.user["id"], ctx.token) if ctx.via == "session" else 0
+    db.event("session.revoked", ctx.ws["id"], ctx.user["id"], count=n)
+    return {"ok": True, "ended": n}
+
+
 # ── team ────────────────────────────────────────────────────────────────────────────────
 @route("GET", "/api/members", "user")
 def api_members(h, ctx):
-    rows = db.all_("SELECT u.id, u.email, u.name, m.role, m.created_at FROM members m JOIN users u ON u.id=m.user_id "
+    rows = db.all_("SELECT u.id, u.email, u.name, m.role, m.created_at, u.last_login_at FROM members m JOIN users u ON u.id=m.user_id "
                    "WHERE m.workspace_id=? ORDER BY m.created_at", ctx.ws["id"])
-    return {"members": rows, "limit": plans.limit(ctx.ws, "members")}
+    invites = auth.pending_invites(ctx.ws["id"]) if ctx.admin else []
+    return {"members": rows, "invites": invites, "limit": plans.limit(ctx.ws, "members"), "roles": list(auth.ROLES)}
 
 
 @route("POST", "/api/members", "user")
 def api_member_add(h, ctx):
-    """Add an existing Modelfit user to a Team workspace (email invitations: see the roadmap)."""
+    """Invite someone by email (Team plan). They join when they accept the emailed link."""
     need_admin(ctx)
     plans.require(ctx.ws, "team")
+    need_verified(ctx)
+    write_limit(ctx)
     b = h.body()
-    n = db.one("SELECT COUNT(*) AS n FROM members WHERE workspace_id=?", ctx.ws["id"])["n"]
+    n = db.one("SELECT COUNT(*) AS n FROM members WHERE workspace_id=?", ctx.ws["id"])["n"] + len(auth.pending_invites(ctx.ws["id"]))
     plans.check_limit(ctx.ws, "members", n)
-    u = db.one("SELECT id FROM users WHERE email=?", auth.normalise_email(b.get("email")))
-    if not u:
-        raise ApiError(HTTPStatus.NOT_FOUND, "No account with that email yet. Ask them to sign up first.")
-    role = b.get("role") if b.get("role") in ("admin", "member") else "member"
-    db.run("INSERT OR IGNORE INTO members (workspace_id, user_id, role, created_at) VALUES (?,?,?,?)", ctx.ws["id"], u["id"], role, time.time())
-    db.event("member.added", ctx.ws["id"], ctx.user["id"], member=u["id"])
-    return HTTPStatus.CREATED, {"ok": True}
+    role = b.get("role") if b.get("role") in auth.INVITE_ROLES else "member"
+    if role == "admin" and ctx.role != "owner" and ctx.role != "admin":
+        role = "member"
+    tid = auth.invite(ctx.ws, ctx.user, b.get("email"), role, h.base_url())
+    db.event("member.invited", ctx.ws["id"], email=auth.normalise_email(b.get("email")), role=role)
+    return HTTPStatus.CREATED, {"ok": True, "invited": True, "id": tid}
 
 
-@route("DELETE", "/api/members/<uid>", "user")
-def api_member_remove(h, ctx, uid):
+@route("DELETE", "/api/invites/<tid>", "user")
+def api_invite_revoke(h, ctx, tid):
     need_admin(ctx)
+    t = db.one("SELECT email FROM auth_tokens WHERE id=? AND workspace_id=? AND kind='invite' AND used_at IS NULL", tid, ctx.ws["id"])
+    if not t:
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such invitation")
+    auth.use_token(tid)
+    db.event("member.invite_revoked", ctx.ws["id"], email=t["email"])
+    return {"ok": True}
+
+
+@route("PUT", "/api/members/<uid>", "user")
+def api_member_role(h, ctx, uid):
+    need_admin(ctx)
+    role = h.body().get("role")
+    if role not in auth.INVITE_ROLES:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "role must be admin, member or viewer (use transfer ownership for owner)")
     m = db.one("SELECT role FROM members WHERE workspace_id=? AND user_id=?", ctx.ws["id"], uid)
     if not m:
         raise ApiError(HTTPStatus.NOT_FOUND, "not a member")
     if m["role"] == "owner":
-        raise ApiError(HTTPStatus.BAD_REQUEST, "the owner cannot be removed")
-    db.run("DELETE FROM members WHERE workspace_id=? AND user_id=?", ctx.ws["id"], uid)
+        raise ApiError(HTTPStatus.BAD_REQUEST, "the owner's role changes only by transferring ownership")
+    if uid == ctx.user["id"]:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "you can't change your own role")
+    db.run("UPDATE members SET role=? WHERE workspace_id=? AND user_id=?", role, ctx.ws["id"], uid)
+    db.event("member.role_changed", ctx.ws["id"], member=uid, role=role, was=m["role"])
     return {"ok": True}
+
+
+@route("POST", "/api/members/<uid>/owner", "user")
+def api_member_owner(h, ctx, uid):
+    need_owner(ctx)
+    if uid == ctx.user["id"] or not db.one("SELECT 1 AS ok FROM members WHERE workspace_id=? AND user_id=?", ctx.ws["id"], uid):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "choose another member of this workspace")
+    with db.tx() as c:
+        c.execute("UPDATE members SET role='admin' WHERE workspace_id=? AND user_id=?", (ctx.ws["id"], ctx.user["id"]))
+        c.execute("UPDATE members SET role='owner' WHERE workspace_id=? AND user_id=?", (ctx.ws["id"], uid))
+    db.event("workspace.ownership_transferred", ctx.ws["id"], member=uid)
+    return {"ok": True}
+
+
+@route("DELETE", "/api/members/<uid>", "user")
+def api_member_remove(h, ctx, uid):
+    leaving = uid == ctx.user["id"]
+    if not leaving:
+        need_admin(ctx)
+    m = db.one("SELECT role FROM members WHERE workspace_id=? AND user_id=?", ctx.ws["id"], uid)
+    if not m:
+        raise ApiError(HTTPStatus.NOT_FOUND, "not a member")
+    if m["role"] == "owner":
+        raise ApiError(HTTPStatus.BAD_REQUEST, "the owner cannot leave or be removed; transfer ownership first")
+    db.run("DELETE FROM members WHERE workspace_id=? AND user_id=?", ctx.ws["id"], uid)
+    db.run("DELETE FROM sessions WHERE user_id=? AND workspace_id=?", uid, ctx.ws["id"]) if not leaving else None
+    db.event("member.left" if leaving else "member.removed", ctx.ws["id"], member=uid)
+    return {"ok": True}
+
+
+# ── audit log ───────────────────────────────────────────────────────────────────────────
+def audit_rows(ctx, q, limit=100):
+    days = plans.limit(ctx.ws, "history_days")
+    since = max(float(q.get("since") or 0), time.time() - days * 86400 if days else 0)
+    sql = ["SELECT e.id, e.type, e.data, e.at, e.user_id, u.email AS actor_email, u.name AS actor_name FROM events e "
+           "LEFT JOIN users u ON u.id=e.user_id WHERE e.workspace_id=? AND e.at>=?"]
+    args = [ctx.ws["id"], since]
+    sql.append("AND e.type NOT IN (%s)" % ",".join("?" * len(AUDIT_HIDDEN)))
+    args += list(AUDIT_HIDDEN)
+    if q.get("type"):
+        sql.append("AND (e.type=? OR e.type LIKE ?)")
+        args += [q["type"], q["type"].rstrip(".") + ".%"]
+    if q.get("actor"):
+        sql.append("AND (e.user_id=? OR u.email=?)")
+        args += [q["actor"], q["actor"]]
+    if q.get("until"):
+        sql.append("AND e.at<=?")
+        args.append(float(q["until"]))
+    if q.get("before"):
+        sql.append("AND e.id<?")
+        args.append(int(q["before"]))
+    sql.append("ORDER BY e.id DESC LIMIT ?")
+    args.append(limit)
+    rows = db.all_(" ".join(sql), *args)
+    for r in rows:
+        r["data"] = json.loads(r["data"]) if r["data"] else {}
+    return rows, days
+
+
+@route("GET", "/api/audit", "user")
+def api_audit(h, ctx):
+    need_admin(ctx)
+    rows, days = audit_rows(ctx, h.query, min(int(h.query.get("limit") or 100), 500))
+    return {"events": rows, "retention_days": days, "can_export": plans.allows(ctx.ws, "audit_export"),
+            "next": rows[-1]["id"] if len(rows) >= min(int(h.query.get("limit") or 100), 500) else None}
+
+
+@route("GET", "/api/audit/export", "user")
+def api_audit_export(h, ctx):
+    need_admin(ctx)
+    plans.require(ctx.ws, "audit_export")
+    rows, _ = audit_rows(ctx, h.query, 50_000)
+    db.event("audit.exported", ctx.ws["id"], rows=len(rows), format=h.query.get("format") or "csv")
+    stamp = time.strftime("%Y%m%d", time.gmtime())
+    if h.query.get("format") == "json":
+        body = json.dumps({"workspace": ctx.ws["id"], "events": rows}, indent=1).encode()
+        ctype, ext = "application/json", "json"
+    else:
+        import csv, io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["id", "time_utc", "type", "actor_email", "ip", "details"])
+        for r in rows:
+            d = dict(r["data"])
+            ip = d.pop("ip", "")
+            w.writerow([r["id"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])), r["type"], r["actor_email"] or "", ip, json.dumps(d)])
+        body, ctype, ext = buf.getvalue().encode(), "text/csv; charset=utf-8", "csv"
+    h.send_response(HTTPStatus.OK)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Disposition", f'attachment; filename="audit-{ctx.ws["id"]}-{stamp}.{ext}"')
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
 
 
 # ── billing ─────────────────────────────────────────────────────────────────────────────
@@ -733,10 +1109,30 @@ def metered(h, ctx):
     if not ratelimit.API.allow(ctx.ws["id"]):
         raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, "too many requests per minute")
     used = db.bump_usage(ctx.ws["id"], "api")
+    if ctx.key:
+        db.bump_usage(ctx.ws["id"], "api:" + ctx.key["id"])
+    if lim is not None:
+        quota_alert(h, ctx.ws, used, lim)
     if lim is not None and used > lim:
         raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, f"daily limit of {lim} requests reached", upgrade="pro")
     return {"X-RateLimit-Limit": str(lim) if lim is not None else "unlimited",
             "X-RateLimit-Remaining": str(max(0, lim - used)) if lim is not None else "unlimited"}
+
+
+def quota_alert(h, ws, used, lim):
+    """Email the workspace's owners and admins once a day when the API quota passes 80%, and again at 100%."""
+    level = "reached" if used == lim + 1 else "warning" if used == math.ceil(lim * QUOTA_WARN) else None
+    if not level or not settings.get().cloud:
+        return
+    db.event("quota." + level, ws["id"], used=used, limit=lim)
+    pct = "100%" if level == "reached" else f"{int(QUOTA_WARN * 100)}%"
+    what = (f"has used its daily limit of {lim:,} API requests. Further requests are refused with 429 until midnight UTC."
+            if level == "reached" else f"has used {pct} of its daily limit of {lim:,} API requests ({used:,} so far today, UTC).")
+    for r in db.all_("SELECT u.email FROM members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin')",
+                     ws["id"]):
+        mail.send(r["email"], f"{ws['name']}: API quota {pct} used",
+                  f"Your workspace {ws['name']} {what}\n\nSee usage, or upgrade for a higher limit:\n"
+                  f"{h.base_url()}/app#settings/usage" + mail.footer())
 
 
 @route("GET", "/v1/recommendations", "key")

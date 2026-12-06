@@ -1,12 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-P7Z494ZR"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
+    <script src="/assets/analytics.js" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Pricing — League of Models</title>
@@ -40,7 +35,7 @@
     </section>
     <section class="wrap" style="padding-bottom:30px">
         <div class="plans" id="plans" data-interval="month"></div>
-        <div class="card enterprise"><div><h3>Enterprise</h3><p>SSO / SAML, audit export, private data sources, custom benchmarks, SLA and invoicing.</p></div><a class="btn" href="mailto:sales@modelfit.ai">Talk to sales</a></div>
+        <div class="card enterprise"><div><h3>Enterprise</h3><p>SSO / SAML, audit export, private data sources, custom benchmarks, SLA and invoicing.</p></div><a class="btn" data-contact href="mailto:sales@modelfit.ai">Talk to sales</a></div>
     </section>
     <section class="section" style="padding-top:50px">
         <div class="wrap">
@@ -52,8 +47,8 @@
         <div class="wrap">
             <div class="section-head"><h2>Billing questions</h2></div>
             <div class="faq">
-                <details class="card"><summary>Can I try Pro features before paying?</summary><p>Yes. On Free you can drag every weight slider and preview how the ranking changes; saving custom weights is what needs Pro.</p></details>
-                <details class="card"><summary>What happens if I downgrade?</summary><p>Nothing is deleted. Paid features lock (custom weights stop applying, webhooks pause) until you upgrade again, and extra aliases become read-only.</p></details>
+                <details class="card"><summary>Can I try Pro features before paying?</summary><p>Yes. Free includes custom weights, the Chooser and stable routes for up to 5 aliases. Route pinning, switch thresholds and route-change webhooks are what need Pro.</p></details>
+                <details class="card"><summary>What happens if I downgrade?</summary><p>Nothing is deleted. Paid features lock (pinned routes go back to automatic, webhooks pause) until you upgrade again, and aliases over the Free limit become read-only.</p></details>
                 <details class="card"><summary>How do API limits work?</summary><p>Requests are counted per workspace per UTC day. Responses carry <code>X-RateLimit-Remaining</code>; past the limit the API returns 429 until midnight UTC.</p></details>
                 <details class="card"><summary>Do you offer discounts?</summary><p>Yearly billing saves about 17%. Startups, open-source maintainers and researchers can ask us for a discount.</p></details>
             </div>
@@ -69,6 +64,7 @@
         <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
+        <div><h4>Company</h4><ul><li><a href="/security">Security</a></li><li><a href="/status">Status</a></li><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a data-contact href="mailto:sales@modelfit.ai">Contact</a></li></ul></div>
     </div>
 </footer>
 <script src="/assets/site.js"></script>

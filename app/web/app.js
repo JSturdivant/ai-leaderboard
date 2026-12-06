@@ -364,7 +364,8 @@
         else if (st.generated_ts) {
             const stale = Object.entries(sources).some(([n, m]) => ["err", "stale"].includes(sourceState(n, live[n] || m, m.interval_minutes)));
             pill.className = "dot " + (stale ? "stale" : "ok");
-            text.textContent = "Live · " + ago(st.now - st.generated_ts);
+            text.innerHTML = `Live<span class="st-age"> · ${esc(ago(st.now - st.generated_ts))}</span>`;
+            $("statusPill").title = `Market data built ${ago(st.now - st.generated_ts)} · click for every source`;
         } else { pill.className = "dot"; text.textContent = st.scheduler ? "Waiting for first data…" : "No data (refresh disabled)"; }
         $("refreshBtn").hidden = !st.can_refresh;
         $("refreshBtn").disabled = !!st.running;
@@ -396,6 +397,7 @@
         DATA = snap;
         PRESETS = DATA.config.aliases;
         if (!weightsReady) await initWeights(); else applyWorkspace(WS);
+        if (pendingViewQs) { applyViewState(pendingViewQs); pendingViewQs = null; }
         prepare();
         $("emptyState").hidden = true; $("mainContent").hidden = false;
         renderAll();
@@ -951,11 +953,11 @@
         const [first, ...rest] = picks, m = byId[first.id];
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
         const hero = `<div class="hero-pick"><div class="hp-label"><span>Top pick</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
-            <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.id)}">${esc(shortName(m))}</div>
+            <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
             <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
-            return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.id)}">${esc(shortName(mm))}</span>
+            return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.name)} · ${esc(mm.id)} (click for details)" tabindex="0" role="button">${esc(shortName(mm))}</span>
                 <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="How was this fit calculated?">${num1(c.fit)}</a></div>`;
         }).join("");
         return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "");
@@ -1286,7 +1288,11 @@
         { key: "score", label: "Score", num: true },
         { key: "usd", label: "$ / 100 pts", num: true },
     ];
-    const catCols = () => Object.entries(DATA.config.categories).map(([c, v]) => ({ key: "cat:" + c, label: v.short, num: true }));
+    const COL_HINT = { name: "Sort by name", age: "Release date", cost: "Lowest blended price per million tokens across approved providers",
+        score: "Score on the selected use case or alias (0–100)", usd: "Cost per 100 score points: lower is better value" };
+    // the category being ranked on is already the Score column, so it isn't repeated
+    const tableCats = () => Object.keys(DATA.config.categories).filter((c) => P.dim !== "cat:" + c);
+    const catCols = () => tableCats().map((c) => ({ key: "cat:" + c, label: DATA.config.categories[c].short, num: true, title: DATA.config.categories[c].label + " score (0–100)" }));
     function tableRows() {
         const vis = visibleModels();
         const rows = vis.map((m) => ({ m, di: dimInfo(m) })).filter((r) => r.di);
@@ -1306,21 +1312,21 @@
         return out;
     }
     function renderTable() {
-        $("tableHead").innerHTML = [...COLS, ...catCols()].map((c) => `<th class="${c.num ? "num" : ""} ${P.sort.key === c.key ? "sorted" : ""}" data-sort="${c.sortable === false ? "" : c.key}">${esc(c.key === "score" ? dimShort() + " score" : c.label)}${P.sort.key === c.key ? (P.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
+        $("tableHead").innerHTML = [...COLS, ...catCols()].map((c) => `<th class="${c.num ? "num" : ""} ${P.sort.key === c.key ? "sorted" : ""}" data-sort="${c.sortable === false ? "" : c.key}" ${P.sort.key === c.key ? `aria-sort="${P.sort.dir > 0 ? "ascending" : "descending"}"` : ""} title="${esc(c.title || COL_HINT[c.key] || "")}" ${c.sortable === false ? "" : 'tabindex="0" role="columnheader button"'}>${esc(c.key === "score" ? dimShort() + " score" : c.label)}${P.sort.key === c.key ? (P.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
         const rows = tableRows();
         const shown = showAllRows ? rows : rows.slice(0, 100);
         $("dataTableBody").innerHTML = shown.map((r, i) => {
             const m = r.m, g = labGroup(m), c = m._cand;
             const cell = (cat) => { const x = m.scores[cat]; return x ? `<td class="num" title="${Math.round(x.cov * 100)}% coverage">${num1(x.s)}</td>` : `<td class="num muted">—</td>`; };
-            return `<tr data-model="${esc(m.id)}" class="${selectedId === m.id ? "sel" : ""}" style="opacity:${Math.max(0.55, fadeOf(m)).toFixed(2)}">
+            return `<tr data-model="${esc(m.id)}" tabindex="0" aria-label="${esc(m.name)}: details" class="${selectedId === m.id ? "sel" : ""}" style="opacity:${Math.max(0.55, fadeOf(m)).toFixed(2)}">
                 <td class="muted">${i + 1}</td>
                 <td><span class="mname"><i style="background:${labColor(g)}"></i>${esc(m.name.replace(/^[^:]+: /, ""))}</span>${m._cost === 0 ? '<span class="tag free">free</span>' : ""}${r.front ? '<span class="tag front">efficient</span>' : ""}${r.di.conf ? "" : '<span class="tag fam" title="Thin benchmark coverage">thin</span>'}<span class="ch">${esc(m.vendor)}</span></td>
                 <td class="muted">${esc(m.released || "—")}</td>
                 <td class="num">${usd(m._cost)}<span class="ch">${esc(CHANNEL_NAME[m._ch])}</span></td>
                 <td class="num"><span class="scorebar"><b style="width:${r.di.s}%"></b></span>${num1(r.di.s)}</td>
                 <td class="num"><b>${usd(r.usd)}</b></td>
-                ${Object.keys(DATA.config.categories).map(cell).join("")}</tr>`;
-        }).join("") || `<tr><td colspan="${COLS.length + 4}" class="muted" style="padding:24px;text-align:center">No models match these filters.</td></tr>`;
+                ${tableCats().map(cell).join("")}</tr>`;
+        }).join("") || `<tr><td colspan="${COLS.length + tableCats().length}" class="muted" style="padding:24px;text-align:center">No models match these filters.</td></tr>`;
         $("rowCount").textContent = `${shown.length} of ${rows.length} models`;
         $("showAll").hidden = showAllRows || rows.length <= 100;
     }
@@ -1603,25 +1609,100 @@
         renderSettings(); renderChooser(); updateFooter();
     }
     function rerenderViews() { renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); }
-    function updateFooter() { $("footerText").innerHTML = `${DATA.models.length} models · market data built ${esc(new Date(DATA.generated_at).toLocaleString())} · benchmarks: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM`; }
+    const ATTRIBUTION = "Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, data from BenchLM.ai (CC BY-NC 4.0), Vellum and Stanford HELM";
+    function updateFooter() {
+        const built = new Date(DATA.generated_at);
+        $("footerText").innerHTML = `<span>${DATA.models.length} models · data as of <time datetime="${esc(DATA.generated_at)}" title="${esc(built.toLocaleString())}">${esc(relTime(built.getTime() / 1000))}</time> · <a href="#methodology/sources">Sources &amp; licences</a></span>
+            <nav aria-label="Footer"><a href="/docs" target="_blank" rel="noopener">API docs</a><a href="/status" target="_blank" rel="noopener">Status</a><a href="/security" target="_blank" rel="noopener">Security</a><a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a></nav>`;
+        const attr = $("attribution");
+        if (attr) attr.innerHTML = `Benchmark data from ${esc(ATTRIBUTION)}. Each source's licence applies to its data; non-commercial (NC) data is shown for reference.`;
+    }
 
     // ── views (hash routing) ─────────────────────────────────────────────────────────
     function showView(v, sub) {
         if (v === "picks") v = "modes";  // the tab was called Picks; old links and saved prefs still work
         P.view = VIEWS.includes(v) ? v : "modes"; savePrefs();
         document.querySelectorAll(".view").forEach((el) => el.classList.toggle("on", el.dataset.section === P.view));
-        document.querySelectorAll("#viewNav [data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === P.view));
+        document.querySelectorAll("#viewNav [data-nav]").forEach((a) => { const on = a.dataset.nav === P.view; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
         if (P.view === "matrix" && DATA && chartsStale) requestAnimationFrame(drawCharts);
         if (P.view === "chooser") renderChooser();
         if (P.view === "deals") renderDeals();
-        if (P.view === "settings") { renderSettings(); if (sub) requestAnimationFrame(() => { const el = document.getElementById("set-" + sub); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }); }
-        window.scrollTo({ top: 0 });
+        if (P.view === "settings") { settingsPage = SETTINGS_ALIAS[sub] || (SETTINGS_PAGES.some(([k]) => k === sub) ? sub : "general"); renderSettings(); }
+        const anchor = sub && P.view === "methodology" && document.getElementById(sub);
+        if (anchor) requestAnimationFrame(() => anchor.scrollIntoView({ block: "start" })); else window.scrollTo({ top: 0 });
+    }
+    // shareable views: the leaderboard and matrix filters travel in the hash, e.g. #leaderboard?dim=cat:math&min=60&f=free,tools
+    const VIEW_FILTERS = [["fEfficient", "efficient"], ["fFree", "free"], ["fTools", "tools"], ["fConfident", "covered"]];
+    let pendingViewQs = null;
+    function viewState() {
+        const q = new URLSearchParams();
+        q.set("dim", P.dim);
+        if (P.q) q.set("q", P.q);
+        if (P.minScore !== DEFAULTS.minScore) q.set("min", String(P.minScore));
+        if (P.blend !== DEFAULTS.blend) q.set("blend", P.blend);
+        if (P.sort.key !== DEFAULTS.sort.key || P.sort.dir !== DEFAULTS.sort.dir) q.set("sort", `${P.sort.key}:${P.sort.dir > 0 ? "asc" : "desc"}`);
+        const f = VIEW_FILTERS.filter(([k]) => P[k]).map(([, n]) => n);
+        if (f.length) q.set("f", f.join(","));
+        if (P.labsOff.length) q.set("hide", P.labsOff.join(","));
+        return q.toString().replace(/%3A/g, ":").replace(/%2C/g, ",");
+    }
+    function applyViewState(qs) {
+        const q = new URLSearchParams(qs);
+        const dim = q.get("dim");
+        if (dim && DATA && ((dim.startsWith("cat:") && DATA.config.categories[dim.slice(4)]) || (dim.startsWith("alias:") && (WS.alias_defs || {})[dim.slice(6)]))) P.dim = dim;
+        P.q = (q.get("q") || "").slice(0, 80);
+        P.minScore = q.has("min") ? clamp(Number(q.get("min")) || 0, 0, 100) : DEFAULTS.minScore;
+        if (["3:1", "1:1", "1:0", "0:1"].includes(q.get("blend"))) P.blend = q.get("blend");
+        const [sk, sd] = (q.get("sort") || "").split(":");
+        P.sort = sk ? { key: sk, dir: sd === "desc" ? -1 : 1 } : { ...DEFAULTS.sort };
+        const f = (q.get("f") || "").split(",");
+        for (const [k, n] of VIEW_FILTERS) P[k] = f.includes(n);
+        P.labsOff = (q.get("hide") || "").split(",").filter(Boolean);
+        savePrefs();
+    }
+    function shareView() {
+        const url = `${location.origin}/app#${P.view}?${viewState()}`;
+        history.replaceState(null, "", `#${P.view}?${viewState()}`);
+        (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast("Link copied: it opens this view with the same filters"), () => prompt("Copy this link", url));
     }
     function route() {
-        const [v, sub] = location.hash.replace(/^#/, "").split("/");
+        const [path, qs] = location.hash.replace(/^#/, "").split("?");
+        const [v, sub] = path.split("/");
+        if (qs && !DATA) pendingViewQs = qs;  // applied once the first snapshot has loaded
+        if (qs && DATA && (v === "leaderboard" || v === "matrix")) {
+            applyViewState(qs);
+            prepare(); rerenderViews();
+        }
         if (v === "glossary") { showView("methodology"); return; }
         if (v === "routing") { location.replace("#chooser"); return; }  // the retired gateway's tab
         showView(v || P.view || "modes", sub);
+    }
+
+    // ── getting started checklist (new workspaces, owners and admins) ─────────────────────
+    function renderOnboarding() {
+        const box = $("onboarding"), o = ME.onboarding;
+        if (!box) return;
+        const key = "mf_onb_done_" + ((ME.workspace || {}).id || "");
+        let dismissed = false;
+        try { dismissed = localStorage.getItem(key) === "1"; } catch (e) { /* private mode */ }
+        if (!o || isGuest() || !isAdmin() || dismissed) { box.hidden = true; return; }
+        const steps = [
+            ME.verification_required && ["verified", "Confirm your email", "Needed before you create keys or invite people.", `<button class="btn btn-sm" data-resend-verify-top>Resend link</button>`],
+            ["tuned", "Tune a mode", "Set the tradeoff, weights or constraints on a card below, or add your own mode.", ""],
+            ["key", "Create an API key", "Each agent or service gets its own key, scoped to what it needs.", `<a class="btn btn-sm" href="#settings/api">Create key</a>`],
+            ["call", "Make your first API call", "Read a route, or ask the Chooser before an LLM call.", `<a class="btn btn-sm" href="/docs#auth" target="_blank" rel="noopener">API docs</a>`],
+            ["webhook", "Get notified when a pick changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
+            ["invite", "Invite your team", can("team") ? "Share aliases, weights and keys with teammates." : "Shared workspaces come with Team.", `<a class="btn btn-sm" href="#settings/members">${can("team") ? "Invite" : "See Team"}</a>`],
+        ].filter(Boolean);
+        const done = steps.filter(([k]) => o[k]).length;
+        if (done === steps.length) { box.hidden = true; return; }
+        box.hidden = false;
+        box.innerHTML = `<div class="onb-head"><div><h2 id="onbTitle">Get set up</h2><p>${done} of ${steps.length} done</p></div><div class="onb-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}" aria-label="Setup progress"><i style="width:${(done / steps.length) * 100}%"></i></div>
+            <button class="btn btn-ghost btn-sm" data-onb-dismiss aria-label="Hide the setup checklist">Hide</button></div>
+            <ol class="onb-steps">${steps.map(([k, title, text, action]) => `<li class="${o[k] ? "done" : ""}"><span class="onb-dot" aria-hidden="true">${o[k] ? icon("check") : ""}</span><div class="grow"><b>${esc(title)}</b>${o[k] ? '<span class="sr-only"> (done)</span>' : ""}<span>${esc(text)}</span></div>${o[k] ? "" : action}</li>`).join("")}</ol>`;
+        box.querySelector("[data-onb-dismiss]").onclick = () => { try { localStorage.setItem(key, "1"); } catch (e) { /* ignore */ } box.hidden = true; };
+        const rv = box.querySelector("[data-resend-verify-top]");
+        if (rv) rv.onclick = async () => { try { await api("POST", "/api/auth/verify/resend"); toast("Confirmation link sent to " + ME.user.email); } catch (err) { apiFail(err); } };
     }
 
     // ── chrome: account menu, plan badge, guest bar ──────────────────────────────────
@@ -1630,8 +1711,18 @@
         $("guestBar").hidden = !guest || !cloud();
         $("signupBtn").hidden = !guest || !cloud(); $("signinBtn").hidden = !guest || !cloud();
         $("accountMenu").hidden = guest;
-        $("wsName").hidden = guest || !cloud();
-        $("addAliasBtn").hidden = guest;
+        $("wsSwitch").hidden = guest || !cloud();
+        $("addAliasBtn").hidden = guest || ME.role === "viewer";
+        $("viewOnly").hidden = guest || ME.role !== "viewer";
+        document.body.classList.toggle("read-only", !guest && ME.role === "viewer");
+        $("verifyBar").hidden = guest || !cloud() || ME.verified !== false || !ME.verification_required;
+        renderOnboarding();
+        const qLim = !guest && ME.workspace ? ME.workspace.entitlements.limits.api_requests_per_day : null, qUsed = (ME.usage || {}).api_requests_today || 0;
+        const qShow = cloud() && qLim && qUsed >= qLim * 0.8 && $("verifyBar").hidden;
+        $("quotaBar").hidden = !qShow;
+        if (qShow) $("quotaText").innerHTML = qUsed >= qLim ? `<b>Daily API limit reached.</b> Requests get 429 until midnight UTC. ${isAdmin() ? "Upgrade for a higher limit." : "Ask an admin to upgrade."}`
+            : `<b>${Math.round((qUsed / qLim) * 100)}% of today's API quota used</b> (${qUsed.toLocaleString()} of ${qLim.toLocaleString()} requests).`;
+        if (ME.user) $("verifyEmail").textContent = ME.user.email || "";
         if (ws) {
             $("wsName").textContent = ws.name;
             const plan = ws.effective_plan;
@@ -1644,17 +1735,48 @@
         } else $("upgradeBtn").hidden = true;
         document.title = guest ? "Live LLM matrix — League of Models" : `${ws ? ws.name + " — " : ""}League of Models`;
     }
+    async function openWsMenu() {
+        const pop = $("wsPop"), btn = $("wsName");
+        if (!pop.hidden) { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); return; }
+        pop.innerHTML = '<div class="lbl">Workspaces</div><div class="spinner" style="margin:10px auto;width:18px;height:18px"></div>';
+        pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+        try {
+            const r = await getJSON("/api/workspaces");
+            pop.innerHTML = `<div class="lbl">Workspaces</div>${r.workspaces.map((w) => `<button data-ws-pick="${esc(w.id)}" class="${w.id === r.current ? "cur" : ""}" ${w.id === r.current ? 'aria-current="true"' : ""}>${icon("layers")}<span>${esc(w.name)}</span>${w.id === r.current ? "" : `<span class="ws-role">${esc(w.role)}</span>`}</button>`).join("")}
+                <hr><a href="#settings/general" data-ws-close>${icon("plus")}Create workspace</a><a href="#settings/members" data-ws-close>${icon("users")}Members</a><a href="#settings/general" data-ws-close>${icon("settings")}Workspace settings</a>`;
+        } catch (e) { pop.innerHTML = `<div class="lbl">Couldn't load workspaces</div>`; }
+    }
     async function refreshMe() {
         try { ME = await getJSON("/api/me"); renderChrome(); } catch (e) { /* keep the last copy */ }
     }
 
     // ── dialogs ──────────────────────────────────────────────────────────────────────
+    let dialogReturn = null;
     function openDialog(html) {
+        if ($("dialog").hidden) dialogReturn = document.activeElement;
         $("dialogBody").innerHTML = html; $("dialog").hidden = false; document.body.style.overflow = "hidden";
+        const h = $("dialogBody").querySelector("h2, h3");
+        if (h) h.id = "dialogTitle";
         const f = $("dialogBody").querySelector("input:not([type=hidden]), button.btn-primary");
-        if (f) setTimeout(() => f.focus(), 30);
+        setTimeout(() => (f || $("dialog").querySelector(".modal-x")).focus(), 30);
     }
-    function closeDialog() { $("dialog").hidden = true; document.body.style.overflow = ""; }
+    function closeDialog() {
+        $("dialog").hidden = true; document.body.style.overflow = "";
+        if (dialogReturn && document.contains(dialogReturn)) dialogReturn.focus();
+        dialogReturn = null;
+    }
+    // keep keyboard focus inside an open dialog; Escape closes it
+    document.addEventListener("keydown", (e) => {
+        const dlg = $("dialog");
+        if (!dlg || dlg.hidden) return;
+        if (e.key !== "Tab") return;
+        const items = [...dlg.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')].filter((x) => !x.disabled && x.offsetParent);
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        else if (!dlg.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    });
     let PLANS = null;
     async function plansData() { if (!PLANS) PLANS = await getJSON("/api/plans"); return PLANS; }
     async function openUpgrade(feature, reason) {
@@ -1756,7 +1878,7 @@
         });
     }
     async function removeAlias(name) {
-        if (!confirm(`Remove the ${name} alias? Its weights, cap and current model are removed too.`)) return;
+        if (!await confirmDialog(`Remove the ${name} alias?`, "Its weights, cap, route and current model are removed too. Agents asking for it will get an error.", "Remove alias", true)) return;
         try { const ws = await api("DELETE", "/api/workspace/aliases/" + encodeURIComponent(name)); adoptWorkspace(ws); delete CH[name]; await loadModes(); invalidateFit(); if (P.dim === "alias:" + name) P.dim = "cat:coding"; rerenderViews(); refreshMe(); toast(`Removed ${name}`); }
         catch (e) { apiFail(e); }
     }
@@ -1768,9 +1890,36 @@
 
     // ── settings view ────────────────────────────────────────────────────────────────
     const fmtDate = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "never");
+    // ── settings: sub-pages with a left nav (#settings/<page>) ──────────────────────
+    const SETTINGS_PAGES = [
+        ["general", "General", "settings"], ["members", "Members", "users"], ["providers", "Approved providers", "shield"],
+        ["security", "Security", "lock"], ["api", "API keys", "key"], ["webhooks", "Webhooks", "zap"],
+        ["usage", "Usage", "chart"], ["billing", "Plan & billing", "credit"], ["audit", "Audit log", "book"], ["history", "Pick history", "history"],
+    ];
+    const SETTINGS_ALIAS = { plan: "billing", team: "members", webhook: "webhooks", keys: "api" };
+    let settingsPage = "general";
+    const ROLE_INFO = { owner: "Full control, billing and ownership", admin: "Manage members, keys, providers and webhooks", member: "Edit aliases, weights and routes", viewer: "Read-only access" };
+    const AUDIT_LABELS = {
+        "signup": "Created the account", "login": "Signed in", "plan.changed": "Plan changed", "checkout.started": "Started checkout",
+        "key.created": "Created an API key", "key.revoked": "Revoked an API key", "member.invited": "Invited a member", "member.invite_revoked": "Revoked an invitation",
+        "member.joined": "Joined the workspace", "member.removed": "Removed a member", "member.left": "Left the workspace", "member.role_changed": "Changed a member's role",
+        "member.added": "Added a member", "workspace.ownership_transferred": "Transferred ownership", "workspace.created": "Created the workspace", "workspace.renamed": "Renamed the workspace",
+        "providers.updated": "Changed approved providers", "webhook.updated": "Changed the webhook", "webhook.tested": "Sent a test webhook", "alias.added": "Added an alias", "alias.removed": "Removed an alias",
+        "tuning.saved": "Changed weights or caps", "route.configured": "Changed a route", "chooser_log.clear": "Cleared the Chooser log", "password.changed": "Changed their password",
+        "password.reset": "Reset their password", "password.reset_requested": "Asked for a password reset", "email.verified": "Confirmed their email", "profile.updated": "Updated their profile",
+        "audit.exported": "Exported the audit log", "session.revoked": "Signed out other sessions", "webhook.redelivered": "Redelivered a webhook",
+        "quota.warning": "API quota 80% used", "quota.reached": "API quota reached",
+    };
     function meter(label, used, lim) {
         const pct = lim ? Math.min(100, (used / lim) * 100) : 4;
-        return `<div class="meter"><span class="lbl">${esc(label)}</span><b>${used.toLocaleString()} <small>/ ${lim == null ? "unlimited" : lim.toLocaleString()}</small></b><div class="bar"><i style="width:${pct}%"></i></div></div>`;
+        const warn = lim && used / lim >= 0.8 ? (used >= lim ? " full" : " warn") : "";
+        return `<div class="meter${warn}"><span class="lbl">${esc(label)}</span><b>${used.toLocaleString()} <small>/ ${lim == null ? "unlimited" : lim.toLocaleString()}</small></b><div class="bar"><i style="width:${pct}%"></i></div></div>`;
+    }
+    const lockNote = (feature, text) => `<div class="lock-note">${icon("lock")}<span>${esc(text)}</span><button class="btn btn-sm btn-primary" data-upgrade="${feature}">Upgrade</button></div>`;
+    const isAdmin = () => ["owner", "admin"].includes(ME.role);
+    function settingsNav() {
+        const pages = SETTINGS_PAGES.filter(([k]) => cloud() || !["members", "billing", "security", "usage"].includes(k));
+        return `<nav class="set-nav" aria-label="Settings">${pages.map(([k, label, ic]) => `<a href="#settings/${k}" class="${k === settingsPage ? "on" : ""}" ${k === settingsPage ? 'aria-current="page"' : ""}>${icon(ic)}<span>${esc(label)}</span></a>`).join("")}</nav>`;
     }
     async function renderSettings() {
         const box = $("settingsBody");
@@ -1779,37 +1928,201 @@
             box.innerHTML = `<div class="card set-card full"><h2>${icon("sparkle")}Create a free workspace</h2><p>Settings, API keys and webhooks belong to a workspace.</p><a class="btn btn-primary" href="/signup">Start free</a> <a class="btn" href="/login">Sign in</a></div>`;
             return;
         }
-        const ws = ME.workspace, e = ws.entitlements, u = ME.usage || {}, admin = ["owner", "admin"].includes(ME.role);
-        let keys = { keys: [] }, members = { members: [] }, hist = { history: [] };
-        try { [keys, members, hist] = await Promise.all([getJSON("/api/keys"), getJSON("/api/members"), getJSON("/api/workspace/history")]); } catch (err) { /* partial */ }
-        const keepDraft = PROV && provDirty() ? provDraft : null;  // unsaved ticks survive a re-render
-        try { PROV = await getJSON("/api/providers"); provDraft = keepDraft || new Set(PROV.approved); } catch (err) { PROV = null; }
-        const lock = (feature, text) => `<div class="lock-note">${icon("lock")}<span>${esc(text)}</span><button class="btn btn-sm btn-primary" data-upgrade="${feature}">Upgrade</button></div>`;
-        const planCard = `<div class="card set-card full" id="set-plan"><h2>${icon("credit")}Plan &amp; usage</h2><p>${cloud() ? "Billing is per workspace." : "A self-hosted instance has every feature enabled."}</p>
-            <div class="plan-line"><span class="big">${esc(e.label)}</span>${ws.plan_status !== "active" ? `<span class="pill warn">${esc(ws.plan_status)}</span>` : '<span class="pill good">active</span>'}
-                ${ws.current_period_end ? `<span class="muted" style="font-size:.84rem">renews ${fmtDate(ws.current_period_end)}</span>` : ""}
-                <span style="flex:1"></span>${cloud() && admin ? (ws.effective_plan === "free" ? `<button class="btn btn-grad" data-upgrade="">${icon("sparkle")}Upgrade</button>` : `<button class="btn" id="portalBtn">${ME.dev_billing ? "Downgrade to Free (dev)" : "Manage billing"}</button>`) : ""}</div>
-            <div class="meters">${meter("Aliases", u.aliases || 0, e.limits.aliases)}${meter("API requests today", u.api_requests_today || 0, e.limits.api_requests_per_day)}${meter("API keys", u.api_keys || 0, e.limits.api_keys)}${cloud() ? meter("Seats", u.members || 1, e.limits.members) : ""}</div></div>`;
-        const base = location.origin;
-        const keyRows = keys.keys.map((k) => `<div class="list-row">${icon("key")}<div class="grow"><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code><div class="meta">created ${fmtDate(k.created_at)} · last used ${fmtDate(k.last_used_at)}</div></div>${admin ? `<button class="btn btn-sm btn-danger" data-revoke="${esc(k.id)}">Revoke</button>` : ""}</div>`).join("");
-        const apiCard = `<div class="card set-card" id="set-api"><h2>${icon("key")}API keys</h2><p>Your router reads picks from <code>/v1/recommendations</code>. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
-            ${cloud() ? `<div class="list">${keyRows || '<div class="list-empty">No keys yet.</div>'}</div>
-            ${admin ? `<form class="inline-form" id="keyForm"><input type="text" id="keyName" placeholder="Key name, e.g. production router" maxlength="60"><button class="btn btn-primary" type="submit">${icon("plus")}Create key</button></form>` : ""}`
-            : `<p class="muted" style="font-size:.84rem">Self-hosted: requests from this machine need no key.</p>`}
-            <div class="code-snip" style="margin-top:14px">curl ${esc(base)}/v1/recommendations${cloud() ? ` \\\n  -H "Authorization: Bearer mf_live_…"` : ""}</div></div>`;
-        const hook = WS.webhook || {};
-        const hookCard = `<div class="card set-card" id="set-webhook"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick changes.</p>
-            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"}><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
+        box.innerHTML = `<div class="set-layout">${settingsNav()}<div class="set-main" id="setMain"><div class="spinner" style="margin:40px auto"></div></div></div>`;
+        const page = SETTINGS_PAGE_RENDER[settingsPage] || SETTINGS_PAGE_RENDER.general;
+        let html;
+        try { html = await page(); } catch (err) { html = `<div class="card set-card">${esc(err.message || "Couldn't load this page.")}</div>`; }
+        if (P.view !== "settings" || !$("setMain")) return;
+        $("setMain").innerHTML = html;
+        if (settingsPage === "providers") updateProvCard();
+        const title = (SETTINGS_PAGES.find(([k]) => k === settingsPage) || [, "Settings"])[1];
+        document.title = `${title} · Settings — ${ME.workspace ? ME.workspace.name + " — " : ""}League of Models`;
+    }
+    const SETTINGS_PAGE_RENDER = {
+        async general() {
+            const ws = ME.workspace, admin = isAdmin();
+            const wsCard = `<div class="card set-card"><h2>${icon("settings")}Workspace</h2><p>The workspace holds your aliases, weights, caps, keys and members.</p>
+                <form class="stack-form" id="wsNameForm"><label class="field"><span class="lbl">Workspace name</span><input type="text" id="wsNameInput" maxlength="60" value="${esc(ws.name)}" ${admin ? "" : "disabled"}></label>
+                ${admin ? `<div><button class="btn btn-primary" type="submit">Save name</button></div>` : `<p class="muted small">Only owners and admins can rename the workspace.</p>`}</form>
+                <dl class="kv"><dt>Workspace ID</dt><dd><code>${esc(ws.id)}</code></dd><dt>Your role</dt><dd><span class="pill muted">${esc(ME.role)}</span> <span class="muted small">${esc(ROLE_INFO[ME.role] || "")}</span></dd></dl></div>`;
+            if (!cloud()) return wsCard;
+            const u = ME.user;
+            const profile = `<div class="card set-card"><h2>${icon("users")}Your profile</h2><p>How you appear to teammates and in the audit log.</p>
+                <form class="stack-form" id="profileForm"><label class="field"><span class="lbl">Name</span><input type="text" id="profileName" maxlength="80" value="${esc(u.name || "")}" autocomplete="name"></label>
+                <label class="field"><span class="lbl">Email</span><input type="email" value="${esc(u.email)}" disabled></label>
+                <div class="row-gap">${ME.verified ? '<span class="pill good">email confirmed</span>' : '<span class="pill warn">email not confirmed</span> <button class="btn btn-sm" type="button" data-resend-verify>Resend link</button>'}<span style="flex:1"></span><button class="btn btn-primary" type="submit">Save profile</button></div></form></div>`;
+            let list = { workspaces: [] };
+            try { list = await getJSON("/api/workspaces"); } catch (e) { /* optional */ }
+            const wsRows = list.workspaces.map((w) => `<div class="list-row">${icon("layers")}<div class="grow"><b>${esc(w.name)}</b><div class="meta">${esc(w.role)} · ${esc(w.plan)} plan</div></div>${w.id === ws.id ? '<span class="pill good">current</span>' : `<button class="btn btn-sm" data-switch-ws="${esc(w.id)}">Switch</button>`}</div>`).join("");
+            const wsList = `<div class="card set-card"><h2>${icon("layers")}Your workspaces</h2><p>Keep separate products, teams or environments apart. Each workspace has its own plan.</p>
+                <div class="list">${wsRows}</div><form class="inline-form" id="newWsForm" style="margin-top:12px"><input type="text" id="newWsName" maxlength="60" placeholder="New workspace name" required><button class="btn" type="submit">${icon("plus")}Create</button></form></div>`;
+            const leave = ME.role !== "owner" ? `<div class="card set-card danger-zone"><h2>${icon("logout")}Leave workspace</h2><p>You lose access to ${esc(ws.name)} until someone invites you again.</p><button class="btn btn-danger" data-leave-ws>Leave ${esc(ws.name)}</button></div>` : "";
+            return `<div class="set-cols">${wsCard}${profile}${wsList}${leave}</div>`;
+        },
+        async members() {
+            const admin = isAdmin(), owner = ME.role === "owner";
+            const m = await getJSON("/api/members");
+            const roleSel = (x) => `<select class="role-select" data-role-for="${esc(x.id)}" aria-label="Role for ${esc(x.name || x.email)}">${["admin", "member", "viewer"].map((r) => `<option value="${r}" ${x.role === r ? "selected" : ""}>${r}</option>`).join("")}</select>`;
+            const rows = m.members.map((x) => {
+                const self = x.id === ME.user.id, editable = admin && x.role !== "owner" && !self;
+                return `<div class="list-row"><span class="avatar sm">${esc((x.name || x.email)[0].toUpperCase())}</span><div class="grow"><b>${esc(x.name || x.email)}${self ? ' <span class="muted">(you)</span>' : ""}</b><div class="meta">${esc(x.email)} · joined ${fmtDate(x.created_at)}${x.last_login_at ? ` · last sign-in ${fmtDate(x.last_login_at)}` : ""}</div></div>
+                    ${editable ? roleSel(x) : `<span class="pill ${x.role === "owner" ? "grad" : "muted"}" title="${esc(ROLE_INFO[x.role] || "")}">${esc(x.role)}</span>`}
+                    ${owner && !self ? `<button class="btn btn-sm btn-ghost" data-make-owner="${esc(x.id)}" title="Transfer ownership">Make owner</button>` : ""}
+                    ${editable ? `<button class="btn btn-sm btn-ghost" data-unmember="${esc(x.id)}" aria-label="Remove ${esc(x.name || x.email)}">${icon("x")}</button>` : ""}</div>`;
+            }).join("");
+            const inv = (m.invites || []).map((i) => `<div class="list-row pending">${icon("users")}<div class="grow"><b>${esc(i.email)}</b><div class="meta">invited ${fmtDate(i.created_at)} · expires ${fmtDate(i.expires_at)}</div></div><span class="pill warn">${esc(i.role)} · pending</span>
+                ${admin ? `<button class="btn btn-sm btn-ghost" data-reinvite="${esc(i.email)}" data-reinvite-role="${esc(i.role)}">Resend</button><button class="btn btn-sm btn-ghost" data-uninvite="${esc(i.id)}" aria-label="Revoke invitation">${icon("x")}</button>` : ""}</div>`).join("");
+            const used = m.members.length + (m.invites || []).length;
+            const form = can("team") ? (admin ? `<form class="inline-form" id="memberForm"><input type="email" id="memberEmail" placeholder="teammate@company.com" required aria-label="Email to invite">
+                <select id="memberRole" aria-label="Role"><option value="member">Member</option><option value="viewer">Viewer</option><option value="admin">Admin</option></select>
+                <button class="btn btn-primary" type="submit">${icon("plus")}Invite</button></form><p class="muted small" style="margin-top:8px">${used} of ${m.limit == null ? "unlimited" : m.limit} seats used, pending invitations included. They get an email with a link that works for 7 days.</p>` : "")
+                : lockNote("team", "Shared workspaces are part of Team.");
+            const roles = `<div class="card set-card"><h2>${icon("info")}Roles</h2><dl class="kv roles">${Object.entries(ROLE_INFO).map(([r, d]) => `<dt><span class="pill muted">${r}</span></dt><dd>${esc(d)}</dd>`).join("")}</dl></div>`;
+            return `<div class="card set-card"><h2>${icon("users")}Members</h2><p>Everyone in the workspace shares its aliases, weights, caps and keys.</p>
+                <div class="list">${rows}${inv}</div><div style="margin-top:14px">${form}</div></div>${roles}`;
+        },
+        async providers() {
+            const keepDraft = PROV && provDirty() ? provDraft : null;
+            PROV = await getJSON("/api/providers"); provDraft = keepDraft || new Set(PROV.approved);
+            return providersCard();
+        },
+        async security() { return securityPage(); },
+        async usage() { return usagePage(); },
+        async api() { return apiKeysPage(); },
+        async webhooks() { return webhooksPage(); },
+        async billing() { return billingPage(); },
+        async audit() { return auditPage(); },
+        async history() {
+            const hist = await getJSON("/api/workspace/history");
+            const rows = hist.history.slice(0, 200).map((h) => `<div class="list-row">${icon("history")}<div class="grow"><b>${esc(h.alias)}</b>: ${esc(h.from_model ? bareName((byId[h.from_model] || {}).name || h.from_model) : "—")} → <b>${esc(h.to_model ? bareName((byId[h.to_model] || {}).name || h.to_model) : "—")}</b>${h.kind === "route" ? ' <span class="pill muted">route</span>' : ""}</div><span class="meta">${new Date(h.at * 1000).toLocaleString()}</span></div>`).join("");
+            return `<div class="card set-card"><h2>${icon("history")}Pick history</h2><p>Every change to an alias's #1 pick and route${hist.days ? `, last ${hist.days} days` : ""}.</p><div class="list">${rows || '<div class="list-empty">No changes yet. They appear here when new data or your tuning moves a top pick.</div>'}</div></div>`;
+        },
+    };
+
+    async function securityPage() {
+        const pw = `<div class="card set-card"><h2>${icon("lock")}Password</h2><p>Changing it signs you out of every other session.</p>
+            <form class="stack-form" id="pwForm"><label class="field"><span class="lbl">Current password</span><input type="password" id="pwCurrent" autocomplete="current-password" required></label>
+            <label class="field"><span class="lbl">New password</span><input type="password" id="pwNew" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+            <div><button class="btn btn-primary" type="submit">Change password</button></div></form></div>`;
+        const ss = (await getJSON("/api/me/sessions")).sessions;
+        const contact = (await getJSON("/api/config").catch(() => ({}))).contact_email || "sales@modelfit.ai";
+        const rows = ss.map((x) => `<div class="list-row">${icon(x.current ? "check" : "terminal")}<div class="grow"><b>${esc(x.device)}</b>${x.current ? ' <span class="pill good">this session</span>' : ""}
+            <div class="meta">${x.ip ? esc(x.ip) + " · " : ""}signed in ${fmtDate(x.created_at)} · active ${relTime(x.last_seen_at)}</div></div>
+            ${x.current ? "" : `<button class="btn btn-sm btn-ghost" data-end-session="${esc(x.id)}">Sign out</button>`}</div>`).join("");
+        const sessions = `<div class="card set-card"><h2>${icon("shield")}Active sessions</h2><p>Where your account is signed in. Sign out anything you don't recognise, then change your password.</p>
+            <div class="list">${rows || '<div class="list-empty">No other sessions.</div>'}</div>
+            ${ss.length > 1 ? `<div style="margin-top:12px"><button class="btn" id="endOthers">${icon("logout")}Sign out all other sessions</button></div>` : ""}</div>`;
+        const sso = `<div class="card set-card"><h2>${icon("users")}Single sign-on and provisioning</h2><p>SAML 2.0 / OIDC single sign-on with your identity provider (Okta, Entra ID, Google Workspace), enforced SSO, and SCIM user provisioning are available on Enterprise agreements.</p>
+            <dl class="kv"><dt>SAML / OIDC SSO</dt><dd><span class="pill muted">Enterprise</span></dd><dt>SCIM provisioning</dt><dd><span class="pill muted">Enterprise</span></dd><dt>Audit log export</dt><dd>${can("audit_export") ? '<span class="pill good">included</span>' : '<span class="pill muted">Team</span>'}</dd></dl>
+            <div style="margin-top:12px"><a class="btn" href="mailto:${esc(contact)}?subject=Enterprise%20SSO">Talk to us about Enterprise</a> <a class="btn btn-ghost" href="/security" target="_blank" rel="noopener">Security overview</a></div></div>`;
+        return `<div class="set-cols">${pw}${sessions}${sso}</div>`;
+    }
+    const SCOPE_INFO = { read: "Routes, picks, market data and MCP (GET /v1/…)", choose: "The Chooser: /v1/choose, /v1/rank, /v1/triage" };
+    async function apiKeysPage() {
+        const admin = isAdmin(), base = location.origin;
+        if (!cloud()) return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Self-hosted: requests from this machine need no key.</p><div class="code-snip">curl ${esc(base)}/v1/recommendations</div></div>`;
+        const keys = await getJSON("/api/keys");
+        const keyRows = keys.keys.map((k) => {
+            const exp = k.expired ? '<span class="pill bad">expired</span>' : k.expires_at ? `<span class="pill ${k.expires_at - Date.now() / 1000 < 7 * 86400 ? "warn" : "muted"}" title="${esc(new Date(k.expires_at * 1000).toLocaleString())}">expires ${fmtDate(k.expires_at)}</span>` : "";
+            return `<div class="list-row${k.expired ? " pending" : ""}">${icon("key")}<div class="grow"><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code> ${k.scopes.map((x) => `<span class="tag" title="${esc(SCOPE_INFO[x] || "")}">${esc(x)}</span>`).join(" ")} ${exp}
+                <div class="meta">created ${fmtDate(k.created_at)}${k.created_by ? ` by ${esc(k.created_by)}` : ""} · last used ${k.last_used_at ? `<span title="${esc(new Date(k.last_used_at * 1000).toLocaleString())}">${relTime(k.last_used_at)}</span>${k.last_used_ip ? ` from ${esc(k.last_used_ip)}` : ""}` : "never"}</div></div>
+                ${admin ? `<button class="btn btn-sm btn-danger" data-revoke="${esc(k.id)}">Revoke</button>` : ""}</div>`;
+        }).join("");
+        const full = keys.limit != null && keys.keys.length >= keys.limit;
+        const form = admin ? `<form class="key-form" id="keyForm"><label class="field"><span class="lbl">Name</span><input type="text" id="keyName" placeholder="e.g. production router" maxlength="60" required></label>
+            <fieldset class="field"><legend class="lbl">Scopes</legend>${Object.entries(SCOPE_INFO).map(([x, d]) => `<label class="check"><input type="checkbox" name="keyScope" value="${x}" checked> <b>${x}</b> <span class="muted small">${esc(d)}</span></label>`).join("")}</fieldset>
+            <label class="field"><span class="lbl">Expires</span><select id="keyExpiry"><option value="">Never</option><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In 1 year</option></select></label>
+            <div>${full ? `<button class="btn btn-primary" type="button" data-upgrade="">${icon("lock")}Key limit reached · upgrade</button>` : `<button class="btn btn-primary" type="submit">${icon("plus")}Create key</button>`} <span class="muted small">${keys.keys.length} of ${keys.limit == null ? "unlimited" : keys.limit} keys</span></div></form>` : "";
+        return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Agents and services read routes from <code>/v1/routes</code> and ask the Chooser at <code>/v1/choose</code>. Give each service its own key with only the scopes it needs. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
+            <div class="list">${keyRows || '<div class="list-empty">No keys yet.</div>'}</div>
+            <div class="code-snip" style="margin-top:14px">curl ${esc(base)}/v1/routes \\\n  -H "Authorization: Bearer mf_live_…"</div></div>
+            ${admin ? `<div class="card set-card"><h2>${icon("plus")}Create a key</h2>${form}</div>` : ""}`;
+    }
+    async function webhooksPage() {
+        const admin = isAdmin(), hook = WS.webhook || {};
+        const head = `<div class="card set-card"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick or route changes, and retry twice (after 10 s and 60 s) if your endpoint fails. <a href="/docs#webhooks" target="_blank" rel="noopener">Verify signatures</a></p>
+            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
                 <div class="w-actions" style="margin-top:12px">${hook.has_secret ? `<span class="muted" style="font-size:.8rem">Signing secret ends in <code>${esc(hook.secret_hint)}</code></span>` : ""}<span style="flex:1"></span>
                 ${admin && hook.url ? `<button class="btn btn-sm" id="hookTest">Send test</button><button class="btn btn-sm" id="hookRotate">Rotate secret</button>` : ""}</div>`
-            : lock("webhooks", "Webhooks are part of Pro.")}</div>`;
-        const histRows = hist.history.slice(0, 12).map((h) => `<div class="list-row">${icon("history")}<div class="grow"><b>${esc(h.alias)}</b>: ${esc(h.from_model ? bareName((byId[h.from_model] || {}).name || h.from_model) : "—")} → <b>${esc(h.to_model ? bareName((byId[h.to_model] || {}).name || h.to_model) : "—")}</b></div><span class="meta">${new Date(h.at * 1000).toLocaleString()}</span></div>`).join("");
-        const histCard = `<div class="card set-card" id="set-history"><h2>${icon("history")}Pick history</h2><p>Every change to an alias's #1 pick${hist.days ? `, last ${hist.days} days` : ""}.</p><div class="list">${histRows || '<div class="list-empty">No changes yet. They appear here when new data or your tuning moves a top pick.</div>'}</div></div>`;
-        const memberRows = members.members.map((m) => `<div class="list-row"><span class="avatar" style="width:28px;height:28px;font-size:.7rem;display:grid;place-items:center">${esc((m.name || m.email)[0].toUpperCase())}</span><div class="grow"><b>${esc(m.name || m.email)}</b><div class="meta">${esc(m.email)}</div></div><span class="pill muted">${esc(m.role)}</span>${admin && m.role !== "owner" ? `<button class="btn btn-sm btn-ghost" data-unmember="${esc(m.id)}">${icon("x")}</button>` : ""}</div>`).join("");
-        const teamCard = cloud() ? `<div class="card set-card" id="set-team"><h2>${icon("users")}Team</h2><p>Everyone in the workspace shares its aliases, weights, caps and keys.</p><div class="list">${memberRows}</div>
-            ${can("team") ? (admin ? `<form class="inline-form" id="memberForm"><input type="email" id="memberEmail" placeholder="teammate@company.com"><button class="btn btn-primary" type="submit">Add</button></form>` : "") : lock("team", "Shared workspaces are part of Team.")}</div>` : "";
-        box.innerHTML = planCard + providersCard(admin) + apiCard + hookCard + teamCard + histCard;
-        updateProvCard();
+            : lockNote("webhooks", "Webhooks are part of Pro.")}</div>`;
+        if (!can("webhooks") || !admin) return head;
+        const log = (await getJSON("/api/workspace/webhook/deliveries")).deliveries;
+        const rows = log.map((d) => `<tr><td class="nowrap" title="${esc(new Date(d.at * 1000).toLocaleString())}">${relTime(d.at)}</td><td><code>${esc(d.event)}</code>${d.attempt > 1 ? ` <span class="meta">attempt ${d.attempt}</span>` : ""}</td>
+            <td>${d.ok ? `<span class="pill good">${d.status || "ok"}</span>` : `<span class="pill bad" title="${esc(d.error || "")}">${d.status || "failed"}</span>`}</td><td class="meta trunc" title="${esc(d.error || d.url)}">${esc(d.error || d.url)}</td>
+            <td class="num nowrap">${d.took_ms != null ? d.took_ms + " ms" : "—"}</td><td><button class="btn btn-sm btn-ghost" data-redeliver="${d.id}">Redeliver</button></td></tr>`).join("");
+        return head + `<div class="card set-card"><h2>${icon("history")}Recent deliveries</h2><p>The last 200 attempts, newest first. Redeliver sends the same payload, freshly signed, to the current URL.</p>
+            ${rows ? `<div class="table-wrap"><table class="audit-table"><thead><tr><th>When</th><th>Event</th><th>Status</th><th>Detail</th><th class="num">Time</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="list-empty">No deliveries yet. Send a test to check your endpoint.</div>'}</div>`;
+    }
+    async function usagePage() {
+        const u = await getJSON("/api/usage?days=30"), lim = u.limit;
+        const limOnScale = lim && u.peak >= lim * 0.25;  // otherwise a tiny workload would be a flat line under the limit
+        const max = Math.max(limOnScale ? lim : 0, Math.ceil(u.peak * 1.15), 10), W = 720, H = 180, pad = 32, bw = (W - pad) / u.series.length;
+        const y = (v) => H - 18 - (v / max) * (H - 30);
+        const bars = u.series.map((d, i) => {
+            const cls = lim && d.requests > lim ? "over" : lim && d.requests >= lim * u.warn_at ? "warn" : "";
+            return `<rect class="${cls}" x="${pad + i * bw + 1}" y="${y(d.requests)}" width="${Math.max(1, bw - 2)}" height="${Math.max(0, H - 18 - y(d.requests))}" rx="2"><title>${esc(d.day)}: ${d.requests.toLocaleString()} requests</title></rect>`;
+        }).join("");
+        const limLine = limOnScale ? `<line class="lim" x1="${pad}" x2="${W}" y1="${y(lim)}" y2="${y(lim)}"/><text class="lim-t" x="${W - 4}" y="${y(lim) - 4}" text-anchor="end">daily limit ${lim.toLocaleString()}</text>` : "";
+        const ticks = [0, Math.round(max / 2), max].map((v) => `<text x="${pad - 6}" y="${y(v) + 3}" text-anchor="end">${v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + "k" : v}</text>`).join("");
+        const xl = [0, Math.floor(u.series.length / 2), u.series.length - 1].map((i) => `<text x="${pad + i * bw + bw / 2}" y="${H - 3}" text-anchor="${i === 0 ? "start" : i === u.series.length - 1 ? "end" : "middle"}">${esc(u.series[i].day.slice(5))}</text>`).join("");
+        const chart = `<svg class="usage-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily API requests, last ${u.days} days">${ticks}${bars}${limLine}${xl}</svg>`;
+        const table = `<details class="chart-table"><summary>Show as a table</summary><div class="table-wrap"><table class="audit-table"><thead><tr><th>Day (UTC)</th><th class="num">Requests</th></tr></thead><tbody>${u.series.slice().reverse().map((d) => `<tr><td>${esc(d.day)}</td><td class="num">${d.requests.toLocaleString()}</td></tr>`).join("")}</tbody></table></div></details>`;
+        const tiles = `<div class="stat-tiles"><div><span class="lbl">Today</span><b>${u.today.toLocaleString()}</b><small>${lim ? `of ${lim.toLocaleString()} (${Math.round((u.today / lim) * 100)}%)` : "no daily limit"}</small></div>
+            <div><span class="lbl">Last ${u.days} days</span><b>${u.total.toLocaleString()}</b><small>requests</small></div><div><span class="lbl">Busiest day</span><b>${u.peak.toLocaleString()}</b><small>requests</small></div>
+            <div><span class="lbl">Daily average</span><b>${(u.total / u.days < 10 ? (u.total / u.days).toFixed(1) : Math.round(u.total / u.days).toLocaleString())}</b><small>requests</small></div></div>`;
+        const keyRows = u.per_key.map((k) => `<tr><td><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code></td><td class="num">${k.requests.toLocaleString()}</td><td class="num">${u.total ? Math.round((k.requests / u.total) * 100) + "%" : "—"}</td><td class="meta">${k.last_used_at ? relTime(k.last_used_at) : "never"}</td></tr>`).join("");
+        return `<div class="card set-card"><h2>${icon("chart")}API usage</h2><p>Requests to <code>/v1</code> and MCP, per UTC day. Owners and admins get an email at ${Math.round(u.warn_at * 100)}% and 100% of the daily limit.</p>
+            ${tiles}${chart}${lim && !limOnScale ? `<p class="muted small">Your daily limit of ${lim.toLocaleString()} is off the scale of this chart.</p>` : ""}${table}${ME.workspace.effective_plan !== "team" && lim ? `<p class="muted small" style="margin-top:10px">Need more? <button class="btn btn-sm" data-upgrade="">Compare plans</button></p>` : ""}</div>
+            <div class="card set-card"><h2>${icon("key")}By API key</h2><p>Requests per key over the last ${u.days} days (keys created before this release start counting now).</p>
+            ${keyRows ? `<div class="table-wrap"><table class="audit-table"><thead><tr><th>Key</th><th class="num">Requests</th><th class="num">Share</th><th>Last used</th></tr></thead><tbody>${keyRows}</tbody></table></div>` : '<div class="list-empty">No API keys yet.</div>'}</div>`;
+    }
+    async function billingPage() {
+        const ws = ME.workspace, e = ws.entitlements, u = ME.usage || {}, admin = isAdmin();
+        return `<div class="card set-card"><h2>${icon("credit")}Plan &amp; usage</h2><p>${cloud() ? "Billing is per workspace." : "A self-hosted instance has every feature enabled."}</p>
+            <div class="plan-line"><span class="big">${esc(e.label)}</span>${ws.plan_status !== "active" ? `<span class="pill warn">${esc(ws.plan_status)}</span>` : '<span class="pill good">active</span>'}
+                ${ws.current_period_end ? `<span class="muted" style="font-size:.84rem">renews ${fmtDate(ws.current_period_end)}</span>` : ""}
+                <span style="flex:1"></span>${cloud() && admin ? (ws.effective_plan === "free" ? `<button class="btn btn-grad" data-upgrade="">${icon("sparkle")}Upgrade</button>` : `<button class="btn" id="portalBtn">${ME.dev_billing ? "Downgrade to Free (dev)" : "Manage billing & invoices"}</button>`) : ""}</div>
+            <div class="meters">${meter("Aliases", u.aliases || 0, e.limits.aliases)}${meter("API requests today", u.api_requests_today || 0, e.limits.api_requests_per_day)}${meter("API keys", u.api_keys || 0, e.limits.api_keys)}${cloud() ? meter("Seats", u.members || 1, e.limits.members) : ""}</div></div>`;
+    }
+    let auditFilter = { type: "", actor: "" }, auditRows = [], auditNext = null;
+    function auditDesc(ev) {
+        const d = ev.data || {}, bits = [];
+        if (d.alias) bits.push(`alias <b>${esc(d.alias)}</b>`);
+        if (d.email) bits.push(esc(d.email));
+        if (d.role) bits.push(`role <b>${esc(d.role)}</b>${d.was ? ` (was ${esc(d.was)})` : ""}`);
+        if (d.plan) bits.push(`plan <b>${esc(d.plan)}</b>`);
+        if (d.name) bits.push(`“${esc(d.name)}”`);
+        if (d.approved) bits.push(`${d.approved.length} providers`);
+        if (d.mode) bits.push(`mode ${esc(d.mode)}`);
+        if (d.rows != null) bits.push(`${d.rows} rows`);
+        if (d.scopes) bits.push(`scopes ${d.scopes.map(esc).join(", ")}`);
+        if (d.expires_at) bits.push(`expires ${fmtDate(d.expires_at)}`);
+        if (d.used != null && d.limit != null) bits.push(`${d.used.toLocaleString()} of ${d.limit.toLocaleString()} requests`);
+        if (d.count != null) bits.push(`${d.count} sessions`);
+        return bits.join(" · ");
+    }
+    function auditRowHtml(ev) {
+        const who = ev.actor_name || ev.actor_email || (ev.user_id ? ev.user_id : "System");
+        return `<tr><td class="nowrap">${new Date(ev.at * 1000).toLocaleString()}</td><td>${esc(who)}${ev.actor_email && ev.actor_name ? `<div class="meta">${esc(ev.actor_email)}</div>` : ""}</td>
+            <td><b>${esc(AUDIT_LABELS[ev.type] || ev.type)}</b><div class="meta"><code>${esc(ev.type)}</code></div></td><td>${auditDesc(ev)}</td><td class="meta nowrap">${esc((ev.data || {}).ip || "")}</td></tr>`;
+    }
+    async function auditPage(append) {
+        if (!isAdmin()) return `<div class="card set-card"><h2>${icon("book")}Audit log</h2><div class="lock-note">${icon("lock")}<span>Only workspace owners and admins can see the audit log.</span></div></div>`;
+        const qs = new URLSearchParams({ limit: "100" });
+        if (auditFilter.type) qs.set("type", auditFilter.type);
+        if (auditFilter.actor) qs.set("actor", auditFilter.actor);
+        if (append && auditNext) qs.set("before", auditNext);
+        const r = await getJSON("/api/audit?" + qs);
+        auditRows = append ? auditRows.concat(r.events) : r.events; auditNext = r.next;
+        const types = [["", "All activity"], ["member", "Members"], ["key", "API keys"], ["providers", "Providers"], ["webhook", "Webhooks"], ["alias", "Aliases"], ["route", "Routes"], ["plan", "Billing"], ["password", "Security"], ["login", "Sign-ins"]];
+        const exportQs = new URLSearchParams(); if (auditFilter.type) exportQs.set("type", auditFilter.type); if (auditFilter.actor) exportQs.set("actor", auditFilter.actor);
+        return `<div class="card set-card"><h2>${icon("book")}Audit log</h2><p>Who changed what in this workspace${r.retention_days ? `, last ${r.retention_days} days` : ""}. Chooser requests have their own log under Chooser.</p>
+            <div class="audit-tools"><select id="auditType" aria-label="Filter by activity">${types.map(([v, l]) => `<option value="${v}" ${auditFilter.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+                <input type="search" id="auditActor" placeholder="Filter by email" value="${esc(auditFilter.actor)}" aria-label="Filter by email"><span style="flex:1"></span>
+                ${r.can_export ? `<a class="btn btn-sm" href="/api/audit/export?format=csv&${exportQs}" download>${icon("download")}CSV</a><a class="btn btn-sm" href="/api/audit/export?format=json&${exportQs}" download>${icon("download")}JSON</a>` : `<button class="btn btn-sm" data-upgrade="audit_export">${icon("lock")}Export</button>`}</div>
+            <div class="table-wrap"><table class="plain audit-table"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th><th>IP</th></tr></thead>
+            <tbody>${auditRows.map(auditRowHtml).join("") || '<tr><td colspan="5" class="list-empty">Nothing recorded yet.</td></tr>'}</tbody></table></div>
+            ${auditNext ? '<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" id="auditMore">Load older</button></div>' : ""}</div>`;
     }
 
     // ── approved providers (Settings) ────────────────────────────────────────────────
@@ -1827,7 +2140,7 @@
             return `<div class="prov-group"><div class="prov-title"><b>${esc(title)}</b><span class="muted">${esc(hint)}</span></div>
                 <div class="prov-grid">${items.map(([id, p]) => `<label class="check prov-opt" ${offered.has(id) ? "" : 'title="Not offered on this deployment"'}><input type="checkbox" data-prov="${esc(id)}" ${provDraft.has(id) ? "checked" : ""} ${edit && offered.has(id) ? "" : "disabled"}><span>${esc(p.label)}</span></label>`).join("")}</div></div>`;
         }).join("");
-        return `<div class="card set-card full" id="set-providers"><h2>${icon("shield")}Approved providers</h2>
+        return `<div class="card set-card" id="set-providers"><h2>${icon("shield")}Approved providers</h2>
             <p>Prices are taken only from the providers this workspace approves, and only models you can buy through them are picked, ranked, charted or routed. Everything else is left out.</p>
             ${edit ? "" : `<div class="lock-note">${icon("lock")}<span>Only workspace owners and admins can change the approved providers.</span></div>`}
             ${groups}
@@ -1867,23 +2180,38 @@
         const box = $("settingsBody");
         box.addEventListener("submit", async (e) => {
             e.preventDefault();
-            if (e.target.id === "keyForm") {
-                const k = await settingsAction(() => api("POST", "/api/keys", { name: $("keyName").value }));
+            const id = e.target.id;
+            if (id === "keyForm") {
+                const k = await settingsAction(() => api("POST", "/api/keys", keyFormBody()));
                 if (k && k.key) openDialog(`<div class="dlg"><h2>Your new API key</h2><p>Copy it now: for your security it won't be shown again.</p>
                     <div class="key-reveal"><code id="newKey">${esc(k.key)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
                     <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
-            } else if (e.target.id === "hookForm") {
+            } else if (id === "hookForm") {
                 const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: $("hookUrl").value }), "Webhook saved");
                 if (r && r.secret) showSecret(r.secret);
-            } else if (e.target.id === "memberForm") {
-                await settingsAction(() => api("POST", "/api/members", { email: $("memberEmail").value }), "Member added");
+            } else if (id === "memberForm") {
+                await settingsAction(() => api("POST", "/api/members", { email: $("memberEmail").value, role: $("memberRole").value }), `Invitation sent to ${$("memberEmail").value}`);
+            } else if (id === "wsNameForm") {
+                await settingsAction(() => api("PUT", "/api/workspace/name", { name: $("wsNameInput").value }), "Workspace renamed");
+            } else if (id === "profileForm") {
+                await settingsAction(() => api("PUT", "/api/me/profile", { name: $("profileName").value }), "Profile saved");
+            } else if (id === "pwForm") {
+                const ok = await settingsAction(() => api("PUT", "/api/me/password", { current: $("pwCurrent").value, password: $("pwNew").value }), "Password changed. Other sessions were signed out.");
+                if (ok) e.target.reset();
+            } else if (id === "newWsForm") {
+                const r = await settingsAction(() => api("POST", "/api/workspaces", { name: $("newWsName").value }));
+                if (r) location.reload();
             }
         });
-        box.addEventListener("change", (e) => {
-            const id = e.target.dataset && e.target.dataset.prov;
-            if (!id || !provDraft) return;
-            if (e.target.checked) provDraft.add(id); else provDraft.delete(id);
-            updateProvCard();
+        box.addEventListener("change", async (e) => {
+            const t = e.target;
+            if (t.dataset && t.dataset.prov && provDraft) {
+                if (t.checked) provDraft.add(t.dataset.prov); else provDraft.delete(t.dataset.prov);
+                return updateProvCard();
+            }
+            if (t.dataset && t.dataset.roleFor) return settingsAction(() => api("PUT", "/api/members/" + t.dataset.roleFor, { role: t.value }), "Role updated");
+            if (t.id === "auditType") { auditFilter.type = t.value; return renderSettings(); }
+            if (t.id === "auditActor") { auditFilter.actor = t.value.trim(); return renderSettings(); }
         });
         box.addEventListener("click", async (e) => {
             const t = e.target.closest("button");
@@ -1894,12 +2222,38 @@
                 updateProvCard();
             }
             else if (t.id === "provSave") await saveProviders({ approved: [...provDraft] });
-            else if (t.id === "provReset" && confirm("Approve every provider this deployment offers again?")) await saveProviders({ reset: true });
-            else if (t.dataset.revoke && confirm("Revoke this key? Anything using it stops working immediately.")) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
-            else if (t.dataset.unmember && confirm("Remove this member from the workspace?")) await settingsAction(() => api("DELETE", "/api/members/" + t.dataset.unmember), "Member removed");
+            else if (t.id === "provReset" && await confirmDialog("Approve every provider again?", "Every provider this deployment offers is approved again, and picks are recomputed.", "Reset")) await saveProviders({ reset: true });
+            else if (t.dataset.revoke && await confirmDialog("Revoke this API key?", "Anything using it stops working immediately. This can't be undone.", "Revoke key", true)) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
+            else if (t.dataset.unmember && await confirmDialog("Remove this member?", "They lose access to the workspace and are signed out of it.", "Remove", true)) await settingsAction(() => api("DELETE", "/api/members/" + t.dataset.unmember), "Member removed");
+            else if (t.dataset.uninvite && await confirmDialog("Revoke this invitation?", "The emailed link stops working.", "Revoke", true)) await settingsAction(() => api("DELETE", "/api/invites/" + t.dataset.uninvite), "Invitation revoked");
+            else if (t.dataset.reinvite) await settingsAction(() => api("POST", "/api/members", { email: t.dataset.reinvite, role: t.dataset.reinviteRole }), "Invitation sent again");
+            else if (t.dataset.makeOwner && await confirmDialog("Transfer ownership?", "They become the owner, with control of billing and the workspace. You become an admin.", "Transfer", true)) await settingsAction(() => api("POST", `/api/members/${t.dataset.makeOwner}/owner`), "Ownership transferred");
+            else if (t.dataset.switchWs) { try { await api("POST", "/api/workspaces/switch", { id: t.dataset.switchWs }); location.hash = "#modes"; location.reload(); } catch (err) { apiFail(err); } }
+            else if (t.dataset.leaveWs !== undefined && await confirmDialog(`Leave ${ME.workspace.name}?`, "You lose access until someone invites you again.", "Leave", true)) { try { await api("DELETE", "/api/members/" + ME.user.id); location.href = "/app"; } catch (err) { apiFail(err); } }
+            else if (t.dataset.resendVerify !== undefined) { try { await api("POST", "/api/auth/verify/resend"); toast("Confirmation link sent to " + ME.user.email); } catch (err) { apiFail(err); } }
+            else if (t.dataset.endSession) await settingsAction(() => api("DELETE", "/api/me/sessions/" + t.dataset.endSession), "Session signed out");
+            else if (t.id === "endOthers" && await confirmDialog("Sign out every other session?", "Every browser and device except this one is signed out.", "Sign out others", true)) await settingsAction(() => api("POST", "/api/me/sessions/revoke-others"), "Other sessions signed out");
+            else if (t.dataset.redeliver) { const r = await settingsAction(() => api("POST", `/api/workspace/webhook/deliveries/${t.dataset.redeliver}/redeliver`)); if (r) toast(r.ok ? "Delivered" : "Delivery failed: " + r.error); }
+            else if (t.id === "auditMore") { const html = await auditPage(true); $("setMain").innerHTML = html; }
             else if (t.id === "hookTest") { const r = await settingsAction(() => api("POST", "/api/workspace/webhook/test")); if (r) toast(r.ok ? "Test event delivered" : "Delivery failed: " + r.error); }
-            else if (t.id === "hookRotate" && confirm("Rotate the signing secret? Your receiver must use the new one.")) { const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: (WS.webhook || {}).url, rotate: true })); if (r) showSecret(r.secret); }
+            else if (t.id === "hookRotate" && await confirmDialog("Rotate the signing secret?", "Your receiver must switch to the new secret, or it will reject events.", "Rotate")) { const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: (WS.webhook || {}).url, rotate: true })); if (r) showSecret(r.secret); }
             else if (t.id === "portalBtn") { try { const r = await api("POST", "/api/billing/portal"); location.href = r.url; } catch (err) { apiFail(err); } }
+        });
+    }
+    function keyFormBody() {
+        return { name: $("keyName").value, scopes: [...document.querySelectorAll('input[name="keyScope"]:checked')].map((c) => c.value), expires_days: $("keyExpiry").value || null };
+    }
+    // a styled replacement for window.confirm(): resolves true when the action button is pressed
+    function confirmDialog(title, body, action = "Confirm", danger = false) {
+        return new Promise((resolve) => {
+            openDialog(`<div class="dlg"><h2>${esc(title)}</h2><p>${esc(body)}</p><div class="actions"><button class="btn" data-confirm="0">Cancel</button><button class="btn ${danger ? "btn-danger-solid" : "btn-primary"}" data-confirm="1">${esc(action)}</button></div></div>`);
+            const dlg = $("dialog");
+            const done = (v) => { dlg.removeEventListener("click", onClick, true); document.removeEventListener("keydown", onKey, true); obs.disconnect(); closeDialog(); resolve(v); };
+            const onClick = (ev) => { const b = ev.target.closest("[data-confirm],[data-close-dialog]"); if (b) { ev.stopPropagation(); done(b.dataset.confirm === "1"); } else if (ev.target === dlg) done(false); };
+            const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); done(false); } };
+            const obs = new MutationObserver(() => { if (dlg.hidden) done(false); });
+            dlg.addEventListener("click", onClick, true); document.addEventListener("keydown", onKey, true); obs.observe(dlg, { attributes: true, attributeFilter: ["hidden"] });
+            setTimeout(() => { const b = dlg.querySelector('[data-confirm="1"]'); if (b) b.focus(); }, 30);
         });
     }
     function showSecret(secret) {
@@ -2018,7 +2372,7 @@
                 if (b.dataset.copyinstall) { navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it")); }
                 else if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
                 else if (b.dataset.clmore) renderChooser(true);
-                else if (b.dataset.clclear && confirm("Delete every Chooser log entry in this workspace? This cannot be undone.")) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
+                else if (b.dataset.clclear && await confirmDialog("Clear the Chooser log?", "Every Chooser log entry in this workspace is deleted. This can't be undone.", "Clear log", true)) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
                 return;
             }
             const row = e.target.closest("tr.cl-row");
@@ -2098,7 +2452,14 @@
     }
 
     function bind() {
+        // keyboard access for clickable non-buttons (sortable headers, model rows, cards): Enter or Space activates them
+        document.addEventListener("keydown", (e) => {
+            if ((e.key !== "Enter" && e.key !== " ") || e.target.matches("button, a, input, select, textarea, summary")) return;
+            const t = e.target.closest('[tabindex="0"][data-sort], [tabindex="0"][data-model], [tabindex="0"][data-fit]');
+            if (t && t === e.target) { e.preventDefault(); t.click(); }
+        });
         document.addEventListener("click", (e) => {
+            if (e.target.closest("[data-share-view]")) { shareView(); return; }
             const t = e.target.closest("[data-dim],[data-lab],[data-model],[data-view],[data-sort],[data-capreset],[data-fit],[data-fitmode],[data-fitrows],[data-mine],[data-wreset],[data-wcat],[data-gloss],[data-tune],[data-remove],[data-addalias],[data-upgrade],[data-checkout],[data-close-dialog],#copyKey");
             if (!t) return;
             if (t.id === "copyKey") { navigator.clipboard.writeText($("newKey").textContent).then(() => toast("Copied")); return; }
@@ -2187,10 +2548,23 @@
         });
         on("logoutBtn", "click", async () => { try { await api("POST", "/api/auth/logout"); } finally { location.href = "/"; } });
         const pop = (btn, el) => {
-            on(btn, "click", (e) => { e.stopPropagation(); const open = $(el).hidden; document.querySelectorAll(".menu-pop,.sources-pop").forEach((x) => { x.hidden = true; }); $(el).hidden = !open; $(btn).setAttribute("aria-expanded", String(open)); });
+            on(btn, "click", (e) => { e.stopPropagation(); const open = $(el).hidden; document.querySelectorAll(".menu-pop,.sources-pop").forEach((x) => { x.hidden = true; }); $("wsName").setAttribute("aria-expanded", "false"); $(el).hidden = !open; $(btn).setAttribute("aria-expanded", String(open)); });
         };
         pop("avatarBtn", "menuPop"); pop("statusPill", "sourcesPop");
-        document.addEventListener("click", (e) => { if (!e.target.closest(".menu-pop,.sources-pop")) { $("menuPop").hidden = true; $("sourcesPop").hidden = true; } });
+        on("wsName", "click", (e) => { e.stopPropagation(); $("menuPop").hidden = true; $("sourcesPop").hidden = true; openWsMenu(); });
+        $("wsPop").addEventListener("click", async (e) => {
+            const pick = e.target.closest("[data-ws-pick]");
+            if (pick && !pick.classList.contains("cur")) {
+                try { await api("POST", "/api/workspaces/switch", { id: pick.dataset.wsPick }); location.hash = "#modes"; location.reload(); } catch (err) { apiFail(err); }
+            }
+            if (e.target.closest("a,[data-ws-pick]")) { $("wsPop").hidden = true; $("wsName").setAttribute("aria-expanded", "false"); }
+        });
+        on("verifyResend", "click", async () => {
+            try { await api("POST", "/api/auth/verify/resend"); toast("Confirmation link sent to " + ME.user.email); } catch (err) { apiFail(err); }
+        });
+        document.addEventListener("click", (e) => {
+            if (!e.target.closest(".menu-pop,.sources-pop")) { $("menuPop").hidden = true; $("sourcesPop").hidden = true; $("wsPop").hidden = true; $("wsName").setAttribute("aria-expanded", "false"); }
+        });
         $("menuPop").addEventListener("click", (e) => { if (e.target.closest("a")) $("menuPop").hidden = true; });
         on("drawerScrim", "click", closeDetail);
         on("fitClose", "click", closeFit);
@@ -2220,7 +2594,7 @@
         for (const ev of ["pointerup", "pointercancel"]) window.addEventListener(ev, () => { pointerDown = false; });
         const qs = new URLSearchParams(location.search);
         if (qs.get("upgraded")) setTimeout(() => toast(`Welcome to ${qs.get("upgraded")[0].toUpperCase() + qs.get("upgraded").slice(1)}! Every feature is unlocked.`), 600);
-        if (qs.get("welcome")) setTimeout(() => toast("Your workspace is ready. Tune an alias or add your own."), 600);
+        if (qs.get("welcome")) setTimeout(() => toast(ME.role === "viewer" ? `Welcome to ${ME.workspace.name}. You have view-only access.` : ME.workspaces > 1 || ME.role !== "owner" ? `Welcome to ${ME.workspace.name}.` : "Your workspace is ready. Tune a mode or add your own."), 600);
         if (qs.toString()) history.replaceState(null, "", location.pathname + location.hash);
         bind(); route(); poll();
     }

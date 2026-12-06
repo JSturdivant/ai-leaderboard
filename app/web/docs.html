@@ -1,12 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-P7Z494ZR"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
+    <script src="/assets/analytics.js" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>API reference — League of Models</title>
@@ -39,6 +34,7 @@
 
         <h2 id="auth">Authentication</h2>
         <p>Create a key under <b>Settings → API keys</b> in the app and send it as a bearer token. Keys belong to a workspace and are shown once; revoke them any time.</p>
+        <p>Each key has <b>scopes</b>: <code>read</code> for the GET <code>/v1</code> data endpoints and MCP, <code>choose</code> for <code>/v1/choose</code>, <code>/v1/rank</code> and <code>/v1/triage</code>. A call outside a key's scopes gets <code>403</code> with <code>{"scope": "…"}</code>. Keys can expire after 30, 90 or 365 days; an expired key gets <code>401</code> saying so. <b>Settings → Usage</b> shows requests per day and per key.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl https://modelfit.ai/v1/recommendations \
   -H <span class="s">"Authorization: Bearer mf_live_…"</span></pre></div>
 
@@ -157,7 +153,8 @@
         <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes League of Models POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>POST your-url</span></div><pre>{ <span class="k">"event"</span>: <span class="s">"picks.changed"</span>, <span class="k">"workspace"</span>: <span class="s">"ws_…"</span>, <span class="k">"generated_at"</span>: <span class="s">"…"</span>,
   <span class="k">"changed"</span>: { <span class="k">"Daily"</span>: { <span class="k">"from"</span>: <span class="s">"z-ai/glm-5.3-flash"</span>, <span class="k">"to"</span>: <span class="s">"deepseek/deepseek-v4.1-flash-1017"</span> } } }</pre></div>
-        <p>Verify it: <code>X-Modelfit-Signature</code> is <code>v1=</code> + hex HMAC-SHA256 of <code>"{X-Modelfit-Timestamp}.{raw body}"</code> with your webhook secret. Reject timestamps older than five minutes.</p>
+        <p>Verify it: <code>X-Modelfit-Signature</code> is <code>v1=</code> + hex HMAC-SHA256 of <code>"{X-Modelfit-Timestamp}.{raw body}"</code> with your webhook secret. Reject timestamps older than five minutes. <code>X-Modelfit-Event</code> names the event.</p>
+        <p>Answer with any 2xx within 5 seconds. A failed pick or route notification is retried twice, after 10 and 60 seconds. <b>Settings → Webhooks</b> lists the last 200 delivery attempts with status, latency and error, and can redeliver any of them.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>python</span></div><pre><span class="k">import</span> hmac, hashlib, time
 
 <span class="k">def</span> verify(secret, ts, body, header):
@@ -188,6 +185,7 @@
         <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
+        <div><h4>Company</h4><ul><li><a href="/security">Security</a></li><li><a href="/status">Status</a></li><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a data-contact href="mailto:sales@modelfit.ai">Contact</a></li></ul></div>
     </div>
 </footer>
 <script src="/assets/site.js"></script>

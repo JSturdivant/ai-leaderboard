@@ -1,12 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-P7Z494ZR"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
+    <script src="/assets/analytics.js" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>League of Models</title>
@@ -18,22 +13,27 @@
     <script src="/assets/theme.js"></script>
 </head>
 <body class="app">
+<a class="skip-link" href="#main">Skip to content</a>
 <header class="topbar">
     <div class="topbar-in">
         <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word">League of <b>Models</b></span></a>
-        <span class="ws-name" id="wsName" hidden></span>
+        <div class="ws-switch" id="wsSwitch" hidden>
+            <button class="ws-name" id="wsName" aria-haspopup="true" aria-expanded="false" title="Switch workspace"></button>
+            <div class="menu-pop ws-pop" id="wsPop" hidden></div>
+        </div>
+        <span class="pill muted view-only" id="viewOnly" hidden title="You have read-only access to this workspace">View only</span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
-            <a href="#modes" data-nav="modes"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Modes</span></a>
-            <a href="#chooser" data-nav="chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
-            <a href="#deals" data-nav="deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
-            <a href="#matrix" data-nav="matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
-            <a href="#leaderboard" data-nav="leaderboard"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
-            <a href="#methodology" data-nav="methodology"><svg class="i"><use href="/assets/icons.svg#book"/></svg><span>Methodology</span></a>
+            <a href="#modes" data-nav="modes" data-short="Modes"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Modes</span></a>
+            <a href="#chooser" data-nav="chooser" data-short="Chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
+            <a href="#deals" data-nav="deals" data-short="Deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
+            <a href="#matrix" data-nav="matrix" data-short="Matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
+            <a href="#leaderboard" data-nav="leaderboard" data-short="Ranking"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
+            <a href="#methodology" data-nav="methodology" data-short="Method"><svg class="i"><use href="/assets/icons.svg#book"/></svg><span>Methodology</span></a>
         </nav>
         <div class="topbar-right">
             <button class="status-pill" id="statusPill" title="Data freshness" aria-haspopup="true" aria-expanded="false"><span class="dot" id="statusDot"></span><span id="statusText">Loading…</span></button>
             <button class="btn btn-ghost btn-icon" id="refreshBtn" title="Fetch every source now" hidden><svg class="i"><use href="/assets/icons.svg#refresh"/></svg></button>
-            <button class="btn btn-sm btn-grad" id="upgradeBtn" hidden><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>Upgrade</button>
+            <button class="btn btn-sm btn-grad" id="upgradeBtn" hidden aria-label="Upgrade"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span class="lbl-txt">Upgrade</span></button>
             <a class="btn btn-sm btn-primary" id="signupBtn" href="/signup" hidden>Start free</a>
             <a class="btn btn-sm btn-ghost" id="signinBtn" href="/login" hidden>Sign in</a>
             <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
@@ -41,8 +41,11 @@
                 <button class="avatar" id="avatarBtn" aria-haspopup="true" aria-expanded="false" title="Account"></button>
                 <div class="menu-pop" id="menuPop" hidden>
                     <div class="menu-head"><b id="menuName"></b><span id="menuEmail"></span><span class="pill" id="menuPlan"></span></div>
-                    <a href="#settings" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#settings"/></svg>Settings &amp; billing</a>
+                    <a href="#settings/general" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#settings"/></svg>Settings</a>
+                    <a href="#settings/members" data-nav="settings" data-cloud-only><svg class="i"><use href="/assets/icons.svg#users"/></svg>Members</a>
                     <a href="#settings/api" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#key"/></svg>API keys</a>
+                    <a href="#settings/billing" data-nav="settings" data-cloud-only><svg class="i"><use href="/assets/icons.svg#credit"/></svg>Plan &amp; billing</a>
+                    <a href="#settings/audit" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#book"/></svg>Audit log</a>
                     <a href="/developers" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#code"/></svg>Developers</a>
                     <a href="/docs" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#book"/></svg>API docs</a>
                     <button id="logoutBtn" data-cloud-only><svg class="i"><use href="/assets/icons.svg#logout"/></svg>Sign out</button>
@@ -59,7 +62,19 @@
     <a class="btn btn-sm btn-primary" href="/signup">Start free</a>
 </div>
 
-<main class="app-main">
+<div class="guest-bar verify-bar" id="verifyBar" role="status" hidden>
+    <svg class="i"><use href="/assets/icons.svg#info"/></svg>
+    <span>Confirm your email: we sent a link to <b id="verifyEmail"></b>. <span class="muted">Creating API keys and inviting teammates needs a confirmed address.</span></span>
+    <button class="btn btn-sm" id="verifyResend">Resend link</button>
+</div>
+
+<div class="guest-bar verify-bar quota-bar" id="quotaBar" role="status" hidden>
+    <svg class="i"><use href="/assets/icons.svg#chart"/></svg>
+    <span id="quotaText"></span>
+    <a class="btn btn-sm" href="#settings/usage">See usage</a>
+</div>
+
+<main class="app-main" id="main" tabindex="-1">
     <div id="emptyState" class="empty-state" hidden>
         <div class="spinner"></div>
         <h2>Collecting market data…</h2>
@@ -81,6 +96,7 @@
                     <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add mode</button>
                 </div>
             </div>
+            <section class="card onboarding" id="onboarding" aria-labelledby="onbTitle" hidden></section>
             <div class="alias-grid" id="aliasGrid"></div>
             <datalist id="modelList"></datalist>
         </section>
@@ -114,6 +130,7 @@
                     <h1>Cost × capability</h1>
                     <p>Up and to the left is better. Faded dots are older models, hollow dots have thin benchmark coverage, the dashed line is the efficiency frontier.</p>
                 </div>
+                <div class="view-actions"><button class="btn" data-share-view title="Copy a link to this view with its filters"><svg class="i"><use href="/assets/icons.svg#copy"/></svg>Copy link</button></div>
             </div>
             <div class="toolbar card">
                 <div class="toolbar-row">
@@ -149,7 +166,7 @@
                     <h1>$ / intelligence leaderboard</h1>
                     <p><b>$/100 pts</b> = blended $/M tokens ÷ score × 100: the price of 100 points of capability at each model's efficiency. Lower is better.</p>
                 </div>
-                <div class="view-actions"><button class="btn" id="downloadCsv"><svg class="i"><use href="/assets/icons.svg#download"/></svg>CSV</button></div>
+                <div class="view-actions"><button class="btn" data-share-view title="Copy a link to this view with its filters"><svg class="i"><use href="/assets/icons.svg#copy"/></svg>Copy link</button><button class="btn" id="downloadCsv"><svg class="i"><use href="/assets/icons.svg#download"/></svg>CSV</button></div>
             </div>
             <div class="toolbar card">
                 <div class="toolbar-row">
@@ -164,8 +181,8 @@
                     </div>
                 </div>
             </div>
-            <div class="table-wrapper card">
-                <table id="dataTable"><thead><tr id="tableHead"></tr></thead><tbody id="dataTableBody"></tbody></table>
+            <div class="table-wrapper card" id="lbWrap">
+                <table id="dataTable" aria-describedby="rowCount"><thead><tr id="tableHead"></tr></thead><tbody id="dataTableBody"></tbody></table>
             </div>
             <div class="table-foot"><span id="rowCount"></span> <button class="btn btn-sm" id="showAll" hidden>Show all</button></div>
         </section>
@@ -175,7 +192,8 @@
             <div class="view-head"><div><h1>Methodology</h1><p>How every score is built, where the data comes from, and what each benchmark measures.</p></div></div>
             <h2 class="section-title">How scores are built</h2>
             <div class="method" id="methodology"></div>
-            <h2 class="section-title">Sources &amp; freshness</h2>
+            <h2 class="section-title" id="sources">Sources &amp; freshness</h2>
+            <p class="muted small" id="attribution"></p>
             <div class="table-wrapper card"><table class="plain" id="sourcesTable"></table></div>
             <details class="diag" id="diagnostics"></details>
             <div id="glossary">
@@ -210,7 +228,7 @@
     </div>
 </div>
 <div class="file-banner" id="fileBanner" role="status" aria-live="polite"></div>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="/vendor/chart.umd.js"></script>
 <script src="/vendor/chartjs-plugin-annotation.min.js"></script>

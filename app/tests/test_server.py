@@ -159,33 +159,115 @@ class CloudTests(ServerCase):
 
     def test_free_plan_gates_and_dev_upgrade(self):
         self.signup()
-        st, out, _ = self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})
-        self.assertEqual((st, out["upgrade"], out["feature"]), (402, "pro", "custom_weights"))
-        self.assertEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})[0], 402)
+        self.assertEqual(self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})[0], 200)  # Free tunes weights
+        st, out, _ = self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})
+        self.assertEqual((st, out["upgrade"], out["feature"]), (402, "pro", "webhooks"))
         st, out, _ = self.c.call("POST", "/api/billing/checkout", {"plan": "pro"})
         self.assertTrue(out["dev"])
         self.assertEqual(self.c.call("GET", "/api/me")[1]["workspace"]["plan"], "pro")
-        self.assertEqual(self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})[0], 200)
+        self.assertNotEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})[0], 402)  # no longer gated
 
     def test_api_keys_and_metering(self):
         self.signup()
         st, k, _ = self.c.call("POST", "/api/keys", {"name": "router"})
         self.assertEqual(st, 201)
         self.assertTrue(k["key"].startswith("mf_live_"))
-        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "second"})[0], 402)  # Free: 1 key
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "second"})[0], 201)
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "third"})[0], 402)  # Free: 2 keys
         listed = self.c.call("GET", "/api/keys")[1]["keys"]
         self.assertNotIn("key", listed[0])
         anon = Client(self.port)
         st, recs, r = anon.call("GET", "/v1/recommendations", headers={"Authorization": f"Bearer {k['key']}"})
-        self.assertEqual((st, r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), (200, "200", "199"))
+        self.assertEqual((st, r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), (200, "1000", "999"))
         self.assertIn("Cheap", recs["aliases"])
+        onb = self.c.call("GET", "/api/me")[1]["onboarding"]
+        self.assertEqual((onb["key"], onb["call"], onb["webhook"], onb["invite"]), (True, True, False, False))
         self.assertEqual(anon.call("GET", "/v1/recommendations", headers={"Authorization": "Bearer mf_live_wrong"})[0], 401)
         ws = self.c.call("GET", "/api/me")[1]["workspace"]["id"]
-        db.run("UPDATE usage SET count=200 WHERE workspace_id=?", ws)
+        db.run("UPDATE usage SET count=1000 WHERE workspace_id=?", ws)
         st, out, _ = anon.call("GET", "/v1/recommendations", headers={"Authorization": f"Bearer {k['key']}"})
         self.assertEqual(st, 429)
         self.c.call("DELETE", f"/api/keys/{k['id']}")
         self.assertEqual(anon.call("GET", "/v1/models", headers={"Authorization": f"Bearer {k['key']}"})[0], 401)
+
+    def test_key_scopes_expiry_and_usage(self):
+        from modelfit import mail
+        email = self.signup()
+        bad = self.c.call("POST", "/api/keys", {"name": "none", "scopes": []})
+        self.assertEqual(bad[0], 400)
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "x", "expires_days": 7})[0], 400)
+        st, k, _ = self.c.call("POST", "/api/keys", {"name": "reader", "scopes": ["read"], "expires_days": 30})
+        self.assertEqual((st, k["scopes"]), (201, ["read"]))
+        self.assertAlmostEqual(k["expires_at"] - time.time(), 30 * 86400, delta=60)
+        anon, hdr = Client(self.port), {"Authorization": f"Bearer {k['key']}"}
+        self.assertEqual(anon.call("GET", "/v1/models", headers=hdr)[0], 200)
+        st, out, _ = anon.call("POST", "/v1/rank", {"task": "write code"}, headers={**hdr, "Content-Type": "application/json"})
+        self.assertEqual((st, out.get("scope")), (403, "choose"))
+        listed = self.c.call("GET", "/api/keys")[1]["keys"][0]
+        self.assertEqual((listed["scopes"], listed["created_by"], listed["expired"]), (["read"], email, False))
+        self.assertTrue(listed["last_used_ip"])
+        usage = self.c.call("GET", "/api/usage")[1]
+        self.assertEqual((usage["days"], len(usage["series"]), usage["today"], usage["limit"]), (30, 30, 1, 1000))
+        self.assertEqual(usage["per_key"][0]["requests"], 1)
+        # quota warning at 80%: one email to the owner
+        ws = self.c.call("GET", "/api/me")[1]["workspace"]["id"]
+        db.run("UPDATE usage SET count=798 WHERE workspace_id=? AND metric='api'", ws)
+        before = len([m for m in mail.OUTBOX if m["to"] == email])
+        anon.call("GET", "/v1/models", headers=hdr)
+        anon.call("GET", "/v1/models", headers=hdr)
+        quota = [m for m in mail.OUTBOX if m["to"] == email][before:]
+        self.assertEqual(len(quota), 1)
+        self.assertIn("80%", quota[0]["subject"])
+        # an expired key says so
+        db.run("UPDATE api_keys SET expires_at=? WHERE id=?", time.time() - 1, k["id"])
+        st, out, _ = anon.call("GET", "/v1/models", headers=hdr)
+        self.assertEqual(st, 401)
+        self.assertIn("expired", out["error"])
+        self.assertTrue(self.c.call("GET", "/api/keys")[1]["keys"][0]["expired"])
+
+    def test_sessions_list_and_revoke(self):
+        email = self.signup()
+        other = Client(self.port)
+        self.assertEqual(other.call("POST", "/api/auth/login", {"email": email, "password": "correcthorse"})[0], 200)
+        sessions = self.c.call("GET", "/api/me/sessions")[1]["sessions"]
+        self.assertEqual(len(sessions), 2)
+        self.assertEqual(sum(s["current"] for s in sessions), 1)
+        theirs = next(s for s in sessions if not s["current"])
+        self.assertEqual(self.c.call("DELETE", f"/api/me/sessions/{theirs['id']}")[0], 200)
+        self.assertFalse(other.call("GET", "/api/me")[1]["authenticated"])
+        self.assertTrue(self.c.call("GET", "/api/me")[1]["authenticated"])
+        mine = next(s for s in sessions if s["current"])
+        self.assertEqual(self.c.call("DELETE", f"/api/me/sessions/{mine['id']}")[0], 404)  # sign out instead
+        third = Client(self.port)
+        third.call("POST", "/api/auth/login", {"email": email, "password": "correcthorse"})
+        self.assertEqual(self.c.call("POST", "/api/me/sessions/revoke-others")[1]["ended"], 1)
+        self.assertFalse(third.call("GET", "/api/me")[1]["authenticated"])
+
+    def test_webhook_delivery_log_and_redeliver(self):
+        from modelfit import tenants
+        self.signup()
+        self.c.call("POST", "/api/billing/checkout", {"plan": "pro"})
+        guard = mock.patch.object(tenants, "check_webhook_url")  # no DNS in tests
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.assertEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/hook"})[0], 200)
+        with mock.patch.object(tenants.urllib.request, "urlopen", side_effect=OSError("connection refused")):
+            out = self.c.call("POST", "/api/workspace/webhook/test")[1]
+        self.assertFalse(out["ok"])
+        log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
+        self.assertEqual((len(log), log[0]["event"], log[0]["ok"]), (1, "test", False))
+        self.assertIn("connection refused", log[0]["error"])
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.status = 200
+        with mock.patch.object(tenants.urllib.request, "urlopen", return_value=resp) as op:
+            out = self.c.call("POST", f"/api/workspace/webhook/deliveries/{log[0]['id']}/redeliver")[1]
+        self.assertTrue(out["ok"])
+        req = op.call_args[0][0]
+        self.assertTrue(req.get_header("X-modelfit-signature").startswith("v1="))
+        log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
+        self.assertEqual([d["ok"] for d in log], [True, False])
+        self.assertEqual(log[0]["status"], 200)
+        self.assertEqual(self.c.call("POST", "/api/workspace/webhook/deliveries/999999/redeliver")[0], 404)
 
     def test_workspaces_are_isolated(self):
         self.signup()
@@ -224,9 +306,88 @@ class CloudTests(ServerCase):
         self.signup()
         self.assertEqual(owner.call("POST", "/api/members", {"email": teammate})[0], 402)
         owner.call("POST", "/api/billing/checkout", {"plan": "team"})
-        self.assertEqual(owner.call("POST", "/api/members", {"email": teammate})[0], 201)
+        self.assertEqual(owner.call("POST", "/api/members", {"email": teammate, "role": "viewer"})[0], 201)
+        listed = owner.call("GET", "/api/members")[1]
+        self.assertEqual((len(listed["members"]), [i["email"] for i in listed["invites"]]), (1, [teammate]))
+        token = self.invite_token(teammate)
+        # the invited account signs in and accepts: it joins as a viewer and its session moves to the workspace
+        mate = Client(self.port)
+        mate.call("POST", "/api/auth/login", {"email": teammate, "password": "correcthorse"})
+        self.assertEqual(mate.call("GET", f"/api/invites/lookup?token={token}")[1]["role"], "viewer")
+        self.assertEqual(mate.call("POST", "/api/invites/accept", {"token": token})[0], 200)
         self.assertEqual(len(owner.call("GET", "/api/members")[1]["members"]), 2)
-        self.assertEqual(owner.call("POST", "/api/members", {"email": "nobody@example.com"})[0], 404)
+        me = mate.call("GET", "/api/me")[1]
+        self.assertEqual((me["role"], me["workspaces"]), ("viewer", 2))
+        self.assertEqual(mate.call("POST", "/api/invites/accept", {"token": token})[0], 400)  # single use
+        # viewers read but cannot change the workspace
+        self.assertEqual(mate.call("GET", "/api/workspace")[0], 200)
+        self.assertEqual(mate.call("PUT", "/api/workspace/tuning", {"weights": {}, "caps": {"Cheap": 0.2}})[0], 403)
+        # role changes and ownership transfer
+        mate_id = mate.call("GET", "/api/me")[1]["user"]["id"]
+        self.assertEqual(owner.call("PUT", f"/api/members/{mate_id}", {"role": "admin"})[0], 200)
+        self.assertEqual(mate.call("PUT", "/api/workspace/tuning", {"weights": {}, "caps": {"Cheap": 0.2}})[0], 200)
+        self.assertEqual(owner.call("POST", f"/api/members/{mate_id}/owner")[0], 200)
+        self.assertEqual(owner.call("GET", "/api/me")[1]["role"], "admin")
+        # a new address gets an invitation it can use to sign up straight into the workspace
+        self.assertEqual(owner.call("POST", "/api/members", {"email": "new.person@example.com"})[0], 201)
+        tok2 = self.invite_token("new.person@example.com")
+        newbie = Client(self.port)
+        st, out, _ = newbie.call("POST", "/api/auth/signup", {"email": "other@example.com", "password": "correcthorse", "invite": tok2})
+        self.assertEqual(st, 400)  # must sign up with the invited address
+        self.assertEqual(newbie.call("POST", "/api/auth/signup", {"email": "new.person@example.com", "password": "correcthorse", "invite": tok2})[0], 201)
+        me = newbie.call("GET", "/api/me")[1]
+        self.assertEqual((me["role"], me["workspaces"], me["verified"]), ("member", 1, True))
+        # the audit log records who did what
+        events = [e["type"] for e in mate.call("GET", "/api/audit")[1]["events"]]
+        for t in ("member.invited", "member.joined", "member.role_changed", "workspace.ownership_transferred"):
+            self.assertIn(t, events)
+        self.assertEqual(mate.call("GET", "/api/audit/export?format=csv")[0], 200)  # Team plan exports
+
+    def invite_token(self, email):
+        from modelfit import mail
+        msg = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/invite?token=" in m["text"])
+        return msg["text"].split("/invite?token=")[1].split()[0]
+
+    def test_password_reset_and_email_verification(self):
+        from modelfit import mail
+        email = self.signup()
+        me = self.c.call("GET", "/api/me")[1]
+        self.assertFalse(me["verified"])
+        link = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/verify?token=" in m["text"])["text"]
+        token = link.split("/verify?token=")[1].split()[0]
+        self.assertEqual(self.c.call("POST", "/api/auth/verify", {"token": token})[0], 200)
+        self.assertTrue(self.c.call("GET", "/api/me")[1]["verified"])
+        self.assertEqual(self.c.call("POST", "/api/auth/verify", {"token": token})[0], 400)
+        # forgot password: same answer for unknown addresses; the link resets once and signs out other sessions
+        anon = Client(self.port)
+        st1, out1, _ = anon.call("POST", "/api/auth/forgot", {"email": "nobody@example.com"})
+        st2, out2, _ = anon.call("POST", "/api/auth/forgot", {"email": email})
+        self.assertEqual((st1, out1), (st2, out2))
+        msg = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/reset?token=" in m["text"])["text"]
+        rtok = msg.split("/reset?token=")[1].split()[0]
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "short"})[0], 400)
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "a-new-password"})[0], 200)
+        self.assertEqual(self.c.call("GET", "/api/me")[1]["authenticated"], False)  # the old session was signed out
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "again-password"})[0], 400)
+        self.assertEqual(Client(self.port).call("POST", "/api/auth/login", {"email": email, "password": "a-new-password"})[0], 200)
+        # change password from Settings needs the current one
+        ratelimit.AUTH._b.clear()
+        self.assertEqual(anon.call("PUT", "/api/me/password", {"current": "wrong-one", "password": "third-password"})[0], 400)
+        self.assertEqual(anon.call("PUT", "/api/me/password", {"current": "a-new-password", "password": "third-password"})[0], 200)
+
+    def test_workspace_switcher(self):
+        self.signup()
+        st, out, _ = self.c.call("POST", "/api/workspaces", {"name": "Second"})
+        self.assertEqual(st, 201)
+        self.assertEqual(self.c.call("GET", "/api/me")[1]["workspace"]["name"], "Second")
+        self.assertIn("workspace.created", [e["type"] for e in self.c.call("GET", "/api/audit")[1]["events"]])
+        ws = self.c.call("GET", "/api/workspaces")[1]
+        self.assertEqual(len(ws["workspaces"]), 2)
+        first = next(w["id"] for w in ws["workspaces"] if w["name"] != "Second")
+        self.assertEqual(self.c.call("POST", "/api/workspaces/switch", {"id": first})[0], 200)
+        self.assertNotEqual(self.c.call("GET", "/api/me")[1]["workspace"]["name"], "Second")
+        self.assertEqual(self.c.call("POST", "/api/workspaces/switch", {"id": "ws_nope"})[0], 403)
+        self.assertEqual(self.c.call("GET", "/api/audit/export")[0], 402)  # Free: no audit export
 
 
 if __name__ == "__main__":

@@ -70,11 +70,11 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(plans.Upgrade):
             router.parse_config({"mode": "pinned", "pinned": "a/b"}, free)
         with self.assertRaises(plans.Upgrade):
-            router.parse_config({"fallbacks": 2}, free)
+            router.parse_config({"fallbacks": 4}, free)
         router.parse_config({"mode": "pinned", "pinned": "a/b", "fallbacks": 3}, pro)
         # a downgrade clamps stored controls instead of breaking the route
         eff = router.effective_config(free, {"mode": "pinned", "pinned": "a/b", "min_gain": 5, "fallbacks": 3})
-        self.assertEqual((eff["mode"], eff["min_gain"], eff["fallbacks"]), ("auto", 1.0, 1))
+        self.assertEqual((eff["mode"], eff["min_gain"], eff["fallbacks"]), ("auto", 1.0, 3))
 
 
 class RouteStateTests(unittest.TestCase):

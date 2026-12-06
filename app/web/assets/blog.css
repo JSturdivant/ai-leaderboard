@@ -124,3 +124,27 @@
 .logo-hero img, .slide-image img { max-width: 100%; height: auto; border-radius: 12px; display: block; margin: 0 auto; }
 .logo-hero img { max-height: 420px; }
 .slide-image { text-align: center; }
+
+/* ── trust pages: terms, privacy, security, status ── */
+.legal .post-head .lead { color: var(--text-secondary); font-size: 1.08rem; }
+.legal p, .legal li { line-height: 1.65; color: var(--text-secondary); }
+.legal ul { padding-left: 20px; display: grid; gap: 6px; }
+.legal section { scroll-margin-top: 80px; }
+.legal-toc { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 14px 18px; margin: 22px 0 8px; font-size: .9rem; }
+.legal-toc ol { margin: 8px 0 0 18px; columns: 2; gap: 24px; }
+.trust-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin: 28px 0 10px; }
+.trust-card { padding: 18px; }
+.trust-card .i { width: 22px; height: 22px; color: var(--accent, #6d5efc); }
+.trust-card h3 { margin: 10px 0 6px; font-size: 1rem; }
+.trust-card p { font-size: .9rem; margin: 0; }
+.status-banner { display: flex; align-items: center; gap: 12px; padding: 18px 20px; font-size: 1.05rem; margin: 18px 0 8px; }
+.status-banner .dot { width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.status-banner.st-operational { color: #16a34a; } .status-banner.st-degraded { color: #d97706; } .status-banner.st-down { color: #dc2626; }
+.status-banner b { color: var(--text-primary); }
+.status-list { list-style: none; padding: 4px 0 !important; display: block !important; }
+.status-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 18px; border-top: 1px solid var(--border-subtle); }
+.status-list li:first-child { border-top: 0; }
+.status-list small { display: block; color: var(--text-muted); font-size: .78rem; }
+.st { font-size: .8rem; font-weight: 600; white-space: nowrap; }
+.st-operational { color: #16a34a; } .st-degraded { color: #d97706; } .st-down { color: #dc2626; }
+@media (max-width: 680px) { .legal-toc ol { columns: 1; } }

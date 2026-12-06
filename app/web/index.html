@@ -1,18 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-P7Z494ZR"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
+    <script src="/assets/analytics.js" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>League of Models — the right LLM for every job, at the right price</title>
-    <meta name="description" content="League of Models tracks live LLM prices across providers and forty benchmarks, then routes each of your app's model slots to the best model through one OpenAI-compatible endpoint, with automatic failover.">
+    <meta name="description" content="League of Models tracks live LLM prices across providers and forty benchmarks, then tells your agents which model to call for each slot in your app, with ordered fallbacks. It never proxies your traffic or holds your keys.">
     <meta property="og:title" content="League of Models — the right LLM for every job">
-    <meta property="og:description" content="Live price × benchmark intelligence for 300+ models, and a router your agents can rely on.">
+    <meta property="og:description" content="Live price × benchmark intelligence for 300+ models, and stable model routes your agents can rely on.">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/brand.css">
@@ -38,7 +33,7 @@
             <div>
                 <span class="pill"><span class="dot ok"></span>Live market data · refreshed every 30 minutes</span>
                 <h1>The right model for <span class="grad-text">every job</span>. At the right price.</h1>
-                <p class="lead">League of Models joins live prices from every major provider with forty independent benchmarks, then routes each model slot in your product to the best LLM for it through one OpenAI-compatible endpoint, with automatic failover and no markup.</p>
+                <p class="lead">League of Models joins live prices from every major provider with forty independent benchmarks, then tells your agents the best LLM for each model slot in your product, with ordered fallbacks. Your agents call the provider with their own keys: we never proxy traffic and add no markup.</p>
                 <div class="hero-cta">
                     <a class="btn btn-grad btn-lg" href="/signup">Start free <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a>
                     <a class="btn btn-lg" href="/app">Explore the live matrix</a>
@@ -78,7 +73,7 @@
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#chart"/></svg></div><h3>Cost × capability matrix</h3><p>Every purchasable model on one chart, with the efficiency frontier drawn for you. Filter by lab, age or use case in a click.</p></div>
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#target"/></svg></div><h3>Picks per alias</h3><p>Define slots like <i>Daily</i>, <i>Coding</i> or <i>Cheap</i> with a cost cap and requirements. Get the top three fits for each, always current.</p></div>
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#sliders"/></svg></div><h3>Tune what “best” means</h3><p>Weight coding, agentic, reasoning, maths, chat, multimodal and enterprise needs — down to individual benchmarks — and watch the ranking update live.</p></div>
-                <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#route"/></svg></div><h3>A router your agents can rely on</h3><p>Call <code>model="Coding"</code> on our OpenAI-compatible endpoint. Routes stay stable, switch only when it pays, and fail over automatically.</p></div>
+                <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#route"/></svg></div><h3>Routes your agents can rely on</h3><p><code>GET /v1/routes/Coding</code> (or MCP) returns the model to call and its ordered fallbacks. Routes stay stable and switch only when it pays.</p></div>
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#shield"/></svg></div><h3>Honest by design</h3><p>No fuzzy name matching, no zeros for missing benchmarks, thin coverage flagged. Every score explains its own arithmetic.</p></div>
                 <div class="card feature"><div class="ficon"><svg class="i"><use href="/assets/icons.svg#users"/></svg></div><h3>Built for teams</h3><p>One shared workspace for model policy: the same aliases, weights and caps for every engineer and every service.</p></div>
             </div>
@@ -89,12 +84,12 @@
         <div class="wrap">
             <div class="section-head">
                 <span class="eyebrow">How it works</span>
-                <h2>From market noise to a routing decision</h2>
+                <h2>From market noise to a model decision</h2>
             </div>
             <div class="steps-row">
                 <div class="card step"><h3>We collect the market</h3><p>Prices from labs, OpenRouter endpoints and Nous Portal; benchmarks from Artificial Analysis, Epoch AI, LMArena, LiveBench, Hugging Face, BenchLM, Vellum and Stanford HELM. Unhealthy and 4-bit endpoints are excluded.</p></div>
                 <div class="card step"><h3>You describe your slots</h3><p>Each alias has a budget, hard requirements (tools, reasoning, context) and weights for what matters. Start from presets in seconds.</p></div>
-                <div class="card step"><h3>Your agents call an alias</h3><p>Point any OpenAI SDK at League of Models and use the alias as the model name. We route, fail over and log every call; signed webhooks tell you when a route moves.</p></div>
+                <div class="card step"><h3>Your agents ask, then call</h3><p>Agents read each alias's route over the API, MCP or a downloaded config, then call the provider with their own keys. Signed webhooks tell you when a route moves.</p></div>
             </div>
         </div>
     </section>
@@ -171,6 +166,7 @@
         <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/league/blog">Blog</a></li><li><a href="/league/showdown">Showdown</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
         <div><h4>Account</h4><ul><li><a href="/signup">Start free</a></li><li><a href="/login">Sign in</a></li></ul></div>
         <div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
+        <div><h4>Company</h4><ul><li><a href="/security">Security</a></li><li><a href="/status">Status</a></li><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a data-contact href="mailto:sales@modelfit.ai">Contact</a></li></ul></div>
     </div>
 </footer>
 <script src="/assets/site.js"></script>
