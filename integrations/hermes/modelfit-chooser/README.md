@@ -5,15 +5,21 @@ bases the choice on the task, your preferences, benchmarks, live prices and prom
 and realized savings, and it fails open. It only recommends: Hermes still calls the provider itself with its own
 keys, and League of Models never stores provider keys.
 
+**One line** (installs into the active Hermes home, writes the key to its `.env`, enables the plugin):
+
+```bash
+curl -fsSL https://<your-server>/install/hermes | sh -s -- --key mf_live_...
+```
+
+Options: `--profile NAME` (a Hermes profile under `~/.hermes/profiles/`, `--create` to make it), `--mode NAME` (default
+Chooser mode), `--hermes-home DIR`, `--base-url URL`, `--no-auto-update`, `--uninstall`. It verifies the download's
+sha256, replaces the plugin atomically, never duplicates `.env` lines, and is safe to re-run.
+
+Manual install, if you prefer:
+
 ```bash
 hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser
-```
-
-```bash
 echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env
-```
-
-```bash
 hermes plugins enable modelfit-chooser
 ```
 
@@ -23,9 +29,20 @@ Models app.
 * Requires Hermes Agent **0.19+** (`llm_request` middleware). On **OpenRouter** and **Nous Portal** the model and
   reasoning level are switched in place. With other providers the plugin is advisory.
 * Standard library only, no dependencies.
+* **Modes** (new in 1.2): the workspace's Chooser modes are synced from `GET /v1/choose/modes` in a background thread
+  (every `poll_seconds`, ETag, cached in `.cache/modes.json` for offline starts). Do nothing and the server applies the
+  workspace default mode. In a chat: `/chooser coding` or `/chooser mode coding`, `/chooser modes` (list), `/chooser
+  default` (back), `/chooser set tradeoff.cost=0.6 ...` and `/chooser save <name> [note] [--overwrite]` (saves your
+  session's settings as a new mode and switches to it). The agent has the same through the `chooser_preferences` tool.
+  Subcommands (`explain`, `show`, `set`, ...) always win over a mode with the same name.
+* **Updates:** once a day the plugin checks `GET /v1/choose/client`. With `auto_update` (the installer's default) a
+  newer, sha256-verified version is swapped in and loads on the next start; otherwise `/chooser status` says
+  "update available".
+* Extra keys: `mode_default` / `MODELFIT_CHOOSER_DEFAULT_MODE` (send this mode when the user picked none),
+  `auto_update` / `MODELFIT_CHOOSER_AUTO_UPDATE`, `tradeoff: {performance, cost, speed}`.
 * Settings: `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml` (the *default* profile), or
-  `MODELFIT_CHOOSER_*` env vars. `profile:` can name a Picks alias or a local profile under `profiles:`.
-  `/chooser profile <name>` and `/chooser set key=value` override them for the current session only.
+  `MODELFIT_CHOOSER_*` env vars. `profile:` can name a Chooser mode (or Picks alias) or a local profile under `profiles:`.
+  `/chooser mode <name>` (alias: `profile`) and `/chooser set key=value` override them for the current session only.
 * Upgrading from `modelfit-router` 1.0: the old config entry and `MODELFIT_ROUTER_*` variables are still read, and
   mode `route` means `apply`.
 
@@ -36,5 +53,5 @@ Full documentation (configuration, profiles, the `/v1/choose` API, the cost mode
 |---|---|
 | `plugin.yaml` | Hermes manifest |
 | `__init__.py` | Hermes glue: `llm_request` middleware, `post_api_request` / session hooks, `/chooser`, the `chooser_preferences` tool, skill registration |
-| `client.py` | Agent-agnostic core (preferences, payload, HTTP client with circuit breaker, session ledger). Reused by the OpenClaw adapter later. |
+| `client.py` | Agent-agnostic core (preferences, payload, HTTP client with circuit breaker, session ledger, modes sync, updater). Reused by the OpenClaw adapter later. |
 | `skills/model-chooser/SKILL.md` | Lets the agent explain the Chooser to the user |

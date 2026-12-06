@@ -185,6 +185,30 @@ class RankerTests(unittest.TestCase):
         explicit = self.rank({"prompt": "write a python function", "weights": {"savings": 1, "performance": 1}})
         self.assertIsNone(explicit["assumptions"]["auto_quality_floor"])
 
+    def test_prior_mix_and_sufficiency(self):
+        plain = self.rank({"prompt": "write a function to sort a list", "weights": {"performance": 1}})
+        self.assertEqual((plain["fit"]["mix_basis"], plain["fit"]["sufficiency"]["mode"]), ("triage", "off"))  # /v1/rank default
+        self.assertIsNone(plain["fit"]["sufficiency"]["target"])
+        blend = self.rank({"prompt": "write a function to sort a list", "performance_prior": {"reasoning": 1},
+                           "weights": {"performance": 1}})
+        f = blend["fit"]
+        self.assertEqual((f["mix_basis"], f["prior_mix"]), ("blend", {"reasoning": 1.0}))
+        self.assertGreater(f["blended_mix"]["reasoning"], f["request_mix"].get("reasoning", 0))
+        self.assertGreater(f["blended_mix"].get("coding", 0), 0)
+        self.assertEqual(blend["performance_mix"], f["blended_mix"])
+        suff = self.rank({"prompt": "write a function to sort a list", "weights": {"performance": 1}, "sufficiency": 0.5})
+        s, target = suff["fit"]["sufficiency"], suff["fit"]["sufficiency"]["target"]
+        self.assertEqual((s["mode"], s["required_share"]), ("fixed", 0.85))
+        for x in suff["results"]:  # utility: full credit to the target, 25% above it, (1 + shortfall) per point below it
+            p = x["factors"]["performance"]
+            want = target + 0.25 * (p - target) if p >= target else p - s["shortfall_slope"] * (target - p)
+            self.assertAlmostEqual(x["performance"]["utility"], want, places=0)
+            self.assertAlmostEqual(x["score"], x["performance"]["utility"], places=0)
+            self.assertEqual(x["performance"]["meets_target"], p >= target)
+        with self.assertRaises(ranker.RankError) as cm:
+            ranker.parse({"sufficiency": "max"})
+        self.assertEqual(cm.exception.field, "sufficiency")
+
     def test_validation_errors_name_the_field(self):
         for body, field in (({"weights": {"speedy": 1}}, "weights.speedy"), ({"weights": {"savings": -1}}, "weights.savings"),
                             ({"weights": {"savings": 0}}, "weights"), ({"filters": {"nope": 1}}, "filters.nope"),

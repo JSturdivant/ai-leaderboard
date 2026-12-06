@@ -19,6 +19,12 @@ Decision rules:
   `options.min_switch_gain` points (default 2) with cache costs priced in; inside a tool loop (api_call_index > 1)
   the bar is `options.mid_turn_switch_gain` (default 8), since a switch there throws away a cache built seconds ago;
 * an incumbent that fails a constraint (excluded model, over budget, context too small...) is always switched away from.
+
+Chooser Modes (docs/CHOOSER_MODES.md): `mode` names a mode (an alias plus Chooser settings); with neither `mode` nor
+`profile`, the workspace's default mode applies. A mode supplies its performance mix as the prior of the request fit,
+its tradeoff as weights, and its constraints and options wherever the request does not set them (scalar caps: the
+stricter; exclude lists: union; allow lists and providers: intersection). The scoring pipeline (filters, mode fit,
+request fit, sufficiency, cost and speed, stay/switch, reasoning level) is described in docs/CHOOSER_ALGORITHM.md.
 """
 
 import hashlib
@@ -50,7 +56,7 @@ _triage_cache = OrderedDict()
 _view_cache = OrderedDict()
 
 TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbent", "default_model", "metadata",
-              "constraints", "weights", "performance", "options", "agent", "profile"}
+              "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider"}
@@ -59,7 +65,18 @@ CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unk
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
                      "session_budget_usd", "min_performance", "min_reliability", "max_age_days", "free"}
 OPTION_FIELDS = {"min_switch_gain", "mid_turn_switch_gain", "alternatives", "explain", "horizon_turns", "reasoning_effort",
-                 "max_reasoning_effort"}
+                 "max_reasoning_effort", "sufficiency"}
+TRADEOFF_KEYS = {"performance": "performance", "cost": "savings", "speed": "latency"}  # tradeoff -> ranker factor
+
+# how a mode's constraints merge into the request's (docs/CHOOSER_MODES.md)
+MIN_CAPS = ("max_cost_per_request", "max_blended_cost", "max_input_cost", "max_output_cost", "session_budget_usd",
+            "max_age_days")                                           # the lower value is stricter
+MAX_FLOORS = ("min_context", "min_performance", "min_reliability")    # the higher value is stricter
+MODE_BOOLS = ("require_tools", "require_vision", "reasoning", "free", "open_weights", "include_unknown_country")
+UNION_LISTS = ("exclude_models", "exclude_vendors", "exclude_countries")
+INTERSECT_LISTS = ("models", "vendors", "countries")
+NOTHING = "(none)"  # an allow list whose intersection is empty: matches no model
+MODE_OPTIONS = ("reasoning_effort", "min_switch_gain", "mid_turn_switch_gain", "sufficiency")
 
 # ── reasoning levels ────────────────────────────────────────────────────────────────
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -99,8 +116,9 @@ def _model_id(v, field):
 
 
 def apply_profile(body, profiles):
-    """Fold a Picks alias (`profile`) into the body. The alias supplies the performance mix, its cost cap and its
-    requirements; anything the body sets itself wins. Returns (body, profile summary or None)."""
+    """Fold a Picks alias (`profile`) into the body. The alias supplies the performance mix (as the prior of the request
+    fit, like a mode), its cost cap and its requirements; anything the body sets itself wins.
+    Returns (body, profile summary or None)."""
     name = body.get("profile")
     if name is None:
         return body, None
@@ -124,8 +142,155 @@ def apply_profile(body, profiles):
     out = {**body, "constraints": con}
     mix = {k: v for k, v in (d.get("weights") or {}).items() if k in ranker.DIMENSIONS and isinstance(v, (int, float)) and v > 0}
     if mix and body.get("performance") is None:
-        out["performance"] = applied["performance"] = mix
+        out["_performance_prior"] = applied["performance"] = mix  # the prior of the request fit, like a mode's mix
     return out, {"name": alias, "source": "picks", "applied": applied}
+
+
+def mode_from_alias(name, d):
+    """A minimal mode object for a Picks alias definition (used when no mode objects are given)."""
+    req = set(d.get("require") or [])
+    return {"name": name, "source": "picks", "is_default": False, "performance": d.get("weights") or {}, "tradeoff": d.get("tradeoff"),
+            "constraints": {"max_blended_cost": d.get("max_cost"), "min_context": d.get("min_context") or None,
+                            "free": True if "free" in req else None, "require_tools": True if "tools" in req else None,
+                            "reasoning": True if "reasoning" in req else None},
+            "options": {}, "default_model": None}
+
+
+def _isnum(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _list(v):
+    if v is None:
+        return []
+    return [v] if isinstance(v, str) else list(v) if isinstance(v, list) else v
+
+
+def resolve_mode(body, modes, default_mode, profiles):
+    """Which mode applies: (mode object or None, 'request' | 'default' | None). Raises ChooseError for unknown names.
+
+    `mode` (any case) wins over `profile`; "none" = no mode, "default" = the default mode. Neither given: the default
+    mode, if `default_mode` names one of `modes`. With `modes` None, a named mode resolves against `profiles`."""
+    name = body.get("mode")
+    lookup = {k.lower(): v for k, v in (modes or {}).items()} if modes is not None else \
+        {k.lower(): mode_from_alias(k, v) for k, v in (profiles or {}).items()}
+
+    def default():
+        if default_mode is None or modes is None:
+            return None, None
+        m = lookup.get(str(default_mode).lower())
+        return (m, "default") if m is not None else (None, None)
+
+    if name is None:
+        return default() if body.get("profile") is None else (None, None)
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= 60:
+        raise ChooseError("mode", "must be 'default', 'none' or the name of one of your Chooser modes")
+    key = name.strip().lower()
+    if key == "none":
+        return None, None
+    if key == "default":
+        return default()
+    hit = lookup.get(key)
+    if hit is None:
+        names = sorted((modes if modes is not None else profiles) or {})
+        raise ChooseError("mode", f"unknown mode {name!r} (available: {', '.join(['default', 'none'] + names)})")
+    return hit, "request"
+
+
+def apply_mode(body, mode, selected_by, default_mode=None):
+    """Fold a Chooser mode into the body: the request wins for fields it sets; scalar caps take the stricter value;
+    exclude lists are unioned; allow lists and providers intersect when both are given. Returns (body, summary)."""
+    for key in ("constraints", "options"):
+        if body.get(key) is not None and not isinstance(body[key], dict):
+            raise ChooseError(key, "must be an object")
+    con, opt, applied = dict(body.get("constraints") or {}), dict(body.get("options") or {}), {}
+    out = dict(body)
+    mix = {k: v for k, v in (mode.get("performance") or {}).items() if k in ranker.DIMENSIONS and _isnum(v) and v > 0}
+    if mix:
+        out["_performance_prior"] = applied["performance"] = mix
+    trade = mode.get("tradeoff")
+    if isinstance(trade, dict) and body.get("weights") is None and body.get("tradeoff") is None:
+        t = {k: float(v) for k, v in trade.items() if k in TRADEOFF_KEYS and _isnum(v) and v >= 0}
+        if sum(t.values()) > 0:
+            out["_mode_tradeoff"] = applied["tradeoff"] = {k: round(v / sum(t.values()), 4) for k, v in t.items()}
+    mc = mode.get("constraints") or {}
+    for k in MIN_CAPS + MAX_FLOORS:
+        mv, rv = mc.get(k), con.get(k)
+        if not _isnum(mv):
+            continue
+        if rv is None or (_isnum(rv) and (mv < rv if k in MIN_CAPS else mv > rv)):
+            con[k] = applied[k] = mv
+    for k in MODE_BOOLS:
+        if isinstance(mc.get(k), bool) and con.get(k) is None:
+            con[k] = applied[k] = mc[k]
+    for k in UNION_LISTS:
+        mv = [x for x in _list(mc.get(k)) if isinstance(x, str)]
+        if mv:
+            rv = _list(con.get(k))
+            if not isinstance(rv, list):
+                continue  # invalid in the request: let validation report it
+            con[k] = rv + [x for x in mv if x.lower() not in {str(y).lower() for y in rv}]
+            applied[k] = mv
+    for k in INTERSECT_LISTS:
+        mv = [x for x in _list(mc.get(k)) if isinstance(x, str)]
+        if not mv:
+            continue
+        rv = con.get(k)
+        if rv is None:
+            con[k] = applied[k] = mv
+        elif isinstance(rv, (list, str)):
+            allowed = {x.strip().lower() for x in mv}
+            both = [x for x in _list(rv) if isinstance(x, str) and x.strip().lower() in allowed]
+            con[k] = both or [NOTHING]
+            applied[k] = mv
+    mp = mc.get("providers")
+    if isinstance(mp, list) and mp:
+        mp = sorted({norm_provider(p) for p in mp if isinstance(p, str) and p.strip()})
+        rv = con.get("providers")
+        if rv is None:
+            con["providers"] = applied["providers"] = mp
+        elif isinstance(rv, (list, str)) and _list(rv):
+            con["providers"] = sorted({norm_provider(p) for p in _list(rv) if isinstance(p, str)} & set(mp)) or [NOTHING]
+            applied["providers"] = mp
+    mo = mode.get("options") or {}
+    for k in MODE_OPTIONS:
+        if mo.get(k) is not None and opt.get(k) is None:
+            opt[k] = applied[k] = mo[k]
+    mx, rx = mo.get("max_reasoning_effort"), opt.get("max_reasoning_effort")
+    if isinstance(mx, str) and mx in EFFORTS:
+        if rx is None or (isinstance(rx, str) and rx.strip().lower() in EFFORTS and EFFORTS.index(mx) < EFFORTS.index(rx.strip().lower())):
+            opt["max_reasoning_effort"] = applied["max_reasoning_effort"] = mx
+    out["constraints"], out["options"] = con, opt
+    is_default = bool(mode.get("is_default")) or (default_mode is not None and str(default_mode).lower() == str(mode.get("name", "")).lower())
+    return out, {"name": mode.get("name"), "source": mode.get("source"), "is_default": is_default, "selected_by": selected_by,
+                 "applied": applied, "default_model": mode.get("default_model")}
+
+
+def parse_tradeoff(v, field="tradeoff"):
+    """{performance, cost, speed}: non-negative, normalised to sum 1. None when absent."""
+    if v is None:
+        return None
+    if not isinstance(v, dict) or not v:
+        raise ChooseError(field, 'must be an object like {"performance": 0.6, "cost": 0.3, "speed": 0.1}')
+    for k, x in v.items():
+        if k not in TRADEOFF_KEYS:
+            raise ChooseError(f"{field}.{k}", "unknown key (expected performance, cost, speed)")
+        ranker._num(x, f"{field}.{k}", 0, 100, allow_none=False)
+    total = sum(float(x) for x in v.values())
+    if total <= 0:
+        raise ChooseError(field, "give at least one of performance, cost, speed a value above 0")
+    return {k: round(float(v.get(k, 0)) / total, 4) for k in TRADEOFF_KEYS}
+
+
+def _tradeoff_weights(trade, weights):
+    """Tradeoff as ranker weights; with explicit weights too, the tradeoff replaces their performance/cost/speed part."""
+    w = {}
+    if isinstance(weights, dict):
+        for k, v in weights.items():
+            if ranker.ALIASES.get(str(k).lower(), str(k).lower()) not in TRADEOFF_KEYS.values():
+                w[k] = v
+    w.update({TRADEOFF_KEYS[k]: v for k, v in trade.items() if v > 0})
+    return w
 
 
 def _effort(v, field):
@@ -136,15 +301,28 @@ def _effort(v, field):
     return v.strip().lower()
 
 
-def parse(body, profiles=None):
+def parse(body, profiles=None, modes=None, default_mode=None):
     """Validate a /v1/choose body. Returns (rank request for ranker.rank, selection context). Raises ChooseError.
-    `profiles`: the workspace's Picks aliases (name -> definition), for the optional `profile` field."""
+    `profiles`: the workspace's Picks aliases (name -> definition), for the optional `profile` field.
+    `modes`: the workspace's Chooser modes (name -> mode object, docs/CHOOSER_MODES.md); `default_mode`: the name of
+    the mode that applies when the request names neither `mode` nor `profile` (None = no mode)."""
     if not isinstance(body, dict):
         raise ChooseError("body", "expected a JSON object")
     unknown = sorted(set(body) - TOP_FIELDS)
     if unknown:
         raise ChooseError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(TOP_FIELDS))})")
-    body, profile = apply_profile(body, profiles)
+    request_tradeoff = parse_tradeoff(body.get("tradeoff"))
+    mode, selected_by = resolve_mode(body, modes, default_mode, profiles)
+    mode_summary, profile = None, None
+    if mode is not None:
+        body, mode_summary = apply_mode(body, mode, selected_by, default_mode)
+    elif body.get("mode") is None:
+        body, profile = apply_profile(body, profiles)
+    weights, weights_basis = body.get("weights"), "weights" if body.get("weights") is not None else "auto"
+    if request_tradeoff is not None:
+        weights, weights_basis = _tradeoff_weights(request_tradeoff, weights), "tradeoff"
+    elif body.get("_mode_tradeoff"):
+        weights, weights_basis = _tradeoff_weights(body["_mode_tradeoff"], None), "mode"
     meta = _obj(body, "metadata", META_FIELDS)
     con = _obj(body, "constraints", CONSTRAINT_FIELDS)
     opt = _obj(body, "options", OPTION_FIELDS)
@@ -166,7 +344,7 @@ def parse(body, profiles=None):
             providers = [providers]
         if not isinstance(providers, list) or not providers or not all(isinstance(p, str) and 0 < len(p) <= 60 for p in providers):
             raise ChooseError("constraints.providers", 'must be a non-empty list of provider ids, e.g. ["openrouter", "nous"]')
-        providers = sorted({norm_provider(p) for p in providers})
+        providers = sorted({norm_provider(p) for p in providers} - {norm_provider(NOTHING)})  # [] = none in common
 
     # session budget: what is left caps this request
     max_req = con.get("max_cost_per_request")
@@ -195,6 +373,8 @@ def parse(body, profiles=None):
     max_effort = _effort(opt.get("max_reasoning_effort"), "options.max_reasoning_effort")
     if max_effort in ("auto", "off"):
         raise ChooseError("options.max_reasoning_effort", f"must be one of: {', '.join(EFFORTS)}")
+    sufficiency = ranker.parse_sufficiency(opt.get("sufficiency"), "options.sufficiency")
+    sufficiency = "auto" if sufficiency is None else sufficiency
 
     max_out = meta.get("max_output_tokens")
     exp_out = meta.get("expected_output_tokens")
@@ -210,7 +390,8 @@ def parse(body, profiles=None):
     rank_body = {
         "prompt": body.get("prompt"), "messages": _window(body.get("messages")), "task": body.get("task"),
         "tools": body.get("tools"), "response_format": body.get("response_format"),
-        "weights": body.get("weights"), "performance": body.get("performance"),
+        "weights": weights, "performance": body.get("performance"),
+        "performance_prior": body.get("_performance_prior"), "sufficiency": sufficiency,
         "filters": {k: v for k, v in filters.items() if v is not None},
         "limits": {k: v for k, v in {"max_cost_per_request": max_req, "max_input_cost": con.get("max_input_cost"),
                                      "max_output_cost": con.get("max_output_cost"),
@@ -243,7 +424,8 @@ def parse(body, profiles=None):
         req["_max_output_tokens"] = float(max_out)
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
-           "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile,
+           "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
+           "weights_basis": weights_basis,
            "reasoning_effort": effort, "max_reasoning_effort": max_effort,
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
@@ -329,8 +511,9 @@ def classify(req):
 
 # ── the market slice the agent can call ─────────────────────────────────────────────
 def provider_view(snap, providers):
-    """snap with only the offers sold through `providers` (cheap: prices are not re-blended, picks not re-scored)."""
-    if not providers:
+    """snap with only the offers sold through `providers` (cheap: prices are not re-blended, picks not re-scored).
+    None = every provider; [] = none (a mode's and the request's providers have nothing in common)."""
+    if providers is None:
         return snap
     key = (id(snap), snap.get("generated_at"), tuple(providers))
     with _lock:
@@ -435,12 +618,22 @@ def recommend_reasoning(model, via, tri, ctx, answer_tokens, out_price, decided=
             "parameters": reasoning_parameters(via, fitted)}
 
 
-def _add_reasoning(cost_req, cost_h, turns, r):
-    """Request and horizon cost with the thinking tokens priced in."""
-    extra = (r or {}).get("expected_usd") or 0.0
-    if cost_req is None:
-        return None, None
-    return round(cost_req + extra, 6), round(cost_h + extra * max(1, turns or 1), 6)
+def thinking_estimator(tri, ctx, answer_tokens):
+    """f(model, channel) -> reasoning tokens per turn, for the ranker: the level recommend_reasoning would pick for that
+    model and provider, so thinking counts in cost caps, cost and speed scores, and the stay/switch comparison."""
+    if ctx["reasoning_effort"] == "off":
+        return None
+    memo = {}
+
+    def think(m, c):
+        if not m.get("reasoning"):
+            return 0
+        via = c.get("via")
+        if via not in memo:
+            r = recommend_reasoning({"reasoning": True}, via, tri, ctx, answer_tokens, None)
+            memo[via] = r.get("expected_tokens") or 0
+        return memo[via]
+    return think
 
 
 # ── the decision ────────────────────────────────────────────────────────────────────
@@ -457,9 +650,26 @@ def _savings(base_req, base_h, req_usd, h_usd):
 
 def _cost(item):
     c = item["cost"]
+    bd = {**c["breakdown"], "reasoning": c["breakdown"].get("reasoning", 0.0)}
     return {"expected_request_usd": c["estimated_request_usd"], "expected_horizon_usd": c["horizon_usd"],
-            "horizon_turns": c["horizon_turns"], "tokens": c["tokens"], "breakdown": c["breakdown"],
-            "prices_per_m": c["prices_per_m"]}
+            "horizon_turns": c["horizon_turns"], "tokens": c["tokens"], "breakdown": bd,
+            "reasoning_usd": bd["reasoning"], "prices_per_m": c["prices_per_m"]}
+
+
+def _fit(out, chosen, ctx):
+    """The response's `fit` block: mode fit, request fit and sufficiency, for the chosen model."""
+    f, s = out["fit"], out["fit"]["sufficiency"]
+    perf = (chosen or {}).get("performance", {}).get("score") if chosen else None
+    suff = {"mode": s["mode"], "strictness": s["strictness"], "required_share": s["required_share"], "target": s["target"],
+            "chosen_performance": perf, "meets_target": None if s["target"] is None or perf is None else perf >= s["target"],
+            "best_performance": s["best_performance"], "best_performance_model": s["best_performance_model"],
+            "savings_vs_best_usd": None, "horizon_savings_vs_best_usd": None}
+    if chosen and s["best_request_usd"] is not None:
+        suff["savings_vs_best_usd"] = round(s["best_request_usd"] - chosen["cost"]["estimated_request_usd"], 6)
+        suff["horizon_savings_vs_best_usd"] = round(s["best_horizon_usd"] - chosen["cost"]["horizon_usd"], 6)
+    return {"mode_mix": f["prior_mix"], "request_mix": f["request_mix"], "request_weight": f["request_weight"],
+            "divergence": f["divergence"], "blended_mix": f["blended_mix"], "mix_basis": f["mix_basis"],
+            "weights_basis": ctx.get("weights_basis", "auto"), "sufficiency": suff}
 
 
 def choose(snapshot, req, ctx):
@@ -468,6 +678,8 @@ def choose(snapshot, req, ctx):
     tri, cached = classify(req)
     if req.get("_max_output_tokens") and req["expected_output_tokens"] is None:
         tri = {**tri, "suggested_output_tokens": int(min(tri["suggested_output_tokens"], req["_max_output_tokens"]))}
+    answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
+    req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens)}
     out = ranker.rank(view, req, tri)
     results, sw, cur = out["results"], out["switching"], out["current"]
     inc_id = req["current_model"]
@@ -490,8 +702,11 @@ def choose(snapshot, req, ctx):
 
     if not results:
         decision, chosen = "none", None
-        reason = ("No model passes the constraints for this request (" +
-                  ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
+        if ctx["providers"] == []:
+            reason = "The mode's providers and the request's providers have none in common. Keep the current model."
+        else:
+            reason = ("No model passes the constraints for this request (" +
+                      ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
     elif not inc_id:
         decision, chosen = "choose", results[0]
         reason = f"Best fit for this {task['label'] or task['category']} request."
@@ -519,29 +734,24 @@ def choose(snapshot, req, ctx):
             "score": chosen["score"] if chosen else None,
             "task": task, "reason": reason}
     idx = _model_index(snapshot)
-    answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
-    turns = chosen["cost"]["horizon_turns"] if chosen else 1
     reasoning = None
-    if chosen:
+    if chosen:  # costs come from the ranker with the thinking tokens already priced in
         resp["cost"] = _cost(chosen)
         reasoning = recommend_reasoning(idx.get(chosen["model"]), chosen["cost"]["via"], tri, ctx, answer_tokens,
                                         (chosen["cost"]["prices_per_m"] or {}).get("output"))
-        req_usd, h_usd = _add_reasoning(chosen["cost"]["estimated_request_usd"], chosen["cost"]["horizon_usd"], turns, reasoning)
-        r_usd = reasoning.get("expected_usd") or 0.0
-        resp["cost"].update(expected_request_usd=req_usd, expected_horizon_usd=h_usd, reasoning_usd=r_usd,
-                            breakdown={**resp["cost"]["breakdown"], "reasoning": r_usd})
+        if reasoning.get("expected_tokens") is not None:
+            reasoning["expected_usd"] = resp["cost"]["reasoning_usd"]
+        req_usd, h_usd = resp["cost"]["expected_request_usd"], resp["cost"]["expected_horizon_usd"]
     else:
         req_usd = h_usd = None
     resp["reasoning"] = reasoning
 
     def baseline(q, model_id):
-        """A quote for the incumbent or the default, priced at the same reasoning level when the model reasons."""
+        """A quote for the incumbent or the default, priced (by the ranker) at the level the same rules give it."""
         if not q:
             return None, None, None
-        r = recommend_reasoning(idx.get(model_id), q["via"], tri, ctx, answer_tokens, (q["prices_per_m"] or {}).get("output"),
-                                decided=reasoning if reasoning and reasoning.get("effort") else None) if reasoning else None
-        b_req, b_h = _add_reasoning(q["estimated_request_usd"], q["horizon_usd"], turns, r)
-        return b_req, b_h, r
+        r = recommend_reasoning(idx.get(model_id), q["via"], tri, ctx, answer_tokens, (q["prices_per_m"] or {}).get("output"))
+        return q["estimated_request_usd"], q["horizon_usd"], r
     inc_req, inc_h, inc_r = baseline(inc_quote, inc_id)
     if inc_id:
         resp["incumbent"] = {"model": inc_id, "eligible": cur is not None, "excluded_reason": excluded_reason,
@@ -580,9 +790,11 @@ def choose(snapshot, req, ctx):
                            "budget_remaining_usd": round(ctx["budget_remaining"], 6) if ctx["budget_remaining"] is not None else None,
                            "switch_gain_threshold": ctx["switch_gain"], "auto_quality_floor": out["assumptions"]["auto_quality_floor"]}
     resp["profile"] = ctx["profile"]
+    resp["mode"] = ctx.get("mode")
+    resp["fit"] = _fit(out, chosen, ctx)
     resp["weights"] = out["weights"]
-    resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated from the expected answer length and the "
-                           "reasoning level; priced at the output rate and added after ranking"}
+    resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
+                           "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

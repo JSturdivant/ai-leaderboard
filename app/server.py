@@ -10,14 +10,21 @@ Standard library only. In production run it behind a TLS-terminating proxy (see 
 """
 
 import argparse
+import gzip
+import hashlib
+import inspect
+import io
 import json
 import logging
 import mimetypes
+import os
 import re
 import socket
+import tarfile
 import threading
 import time
 import webbrowser
+from pathlib import Path
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -580,6 +587,14 @@ def api_alias_order(h, ctx):
     return workspace_payload(ctx)
 
 
+@route("PUT", "/api/workspace/chooser", "user")
+def api_workspace_chooser(h, ctx):
+    """Save the workspace's Chooser settings: {"default_mode"?, "modes"?: {name: {tradeoff?, constraints?, options?}}}."""
+    write_limit(ctx)
+    tenants.set_chooser(ctx.ws, h.body())
+    return modes_body(ctx)
+
+
 @route("PUT", "/api/workspace/current", "user")
 def api_current(h, ctx):
     write_limit(ctx)
@@ -1031,7 +1046,11 @@ def v1_choose(h, ctx):
     body = h.body(GATEWAY_BODY)
     wsid = ctx.ws["id"] if ctx.ws else None
     try:
-        req, sctx = chooser.parse(body, _choose_profiles(ctx))
+        kw = {}
+        if "modes" in inspect.signature(chooser.parse).parameters:  # the mode-aware Chooser
+            default_mode, modes = tenants.chooser_modes(ctx.ws)
+            kw = {"modes": {m["name"]: m for m in modes}, "default_mode": default_mode}
+        req, sctx = chooser.parse(body, _choose_profiles(ctx), **kw)
     except chooser.ChooseError as e:
         if wsid:
             chooserlog.record(wsid, body=body, status=400, error=f"{e.field}: {e}", via=ctx.via)
@@ -1044,7 +1063,8 @@ def v1_choose(h, ctx):
     agent = sctx["agent"]["name"] if isinstance(sctx["agent"], dict) else sctx["agent"]
     db.event("choose", wsid, None, via=ctx.via, agent=str(agent or "")[:40] or None,
              decision=out["decision"], model=out["model"], category=out["task"]["category"],
-             expected_usd=(out.get("cost") or {}).get("expected_request_usd"), saved_usd=sv.get("request_usd"))
+             expected_usd=(out.get("cost") or {}).get("expected_request_usd"), saved_usd=sv.get("request_usd"),
+             mode=(out.get("mode") or {}).get("name") if isinstance(out.get("mode"), dict) else None)
     if wsid:
         chooserlog.record(wsid, body=body, response=out, via=ctx.via)
     return HTTPStatus.OK, out, hdrs
@@ -1063,6 +1083,151 @@ def v1_choose_profiles(h, ctx):
                       "reasoning": "reasoning" in req or None,
                       "performance": {k: v for k, v in (d.get("weights") or {}).items() if k in ranker.DIMENSIONS}})
     return HTTPStatus.OK, {"object": "list", "data": items}, hdrs
+
+
+# ── Chooser modes (/v1/choose/modes), the Hermes plugin download and installer ───────────
+MODES_POLL_SECONDS = 900
+PLUGIN_NAME = "modelfit-chooser"
+PLUGIN_MIN_HERMES = "0.19"
+_plugin_cache = {"sig": None, "tar": None, "files": None}
+_plugin_lock = threading.Lock()
+
+
+def plugin_dir():
+    """The Hermes plugin source: $MODELFIT_PLUGIN_DIR, the repo's integrations/ (development), or the Docker image's."""
+    env = os.environ.get("MODELFIT_PLUGIN_DIR")
+    cands = [Path(env)] if env else [ROOT.parent / "integrations" / "hermes" / PLUGIN_NAME, Path("/srv/integrations/hermes") / PLUGIN_NAME]
+    return next((c for c in cands if c.is_dir()), None)
+
+
+def _plugin_files(d):
+    out = []
+    for root, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x not in ("__pycache__", ".cache"))
+        for f in sorted(files):
+            if not f.endswith((".pyc", ".pyo")):
+                out.append(Path(root) / f)
+    return sorted(out, key=lambda p: p.relative_to(d).as_posix())
+
+
+def plugin_bundle():
+    """(tarball bytes, [{path, sha256}], version) of the plugin, or None. Deterministic (sorted, zeroed mtime/owner,
+    gzip header without a timestamp) and cached until a file changes."""
+    d = plugin_dir()
+    if d is None:
+        return None
+    files = _plugin_files(d)
+    if not files:
+        return None
+    sig = (str(d), tuple((f.relative_to(d).as_posix(), f.stat().st_mtime_ns, f.stat().st_size) for f in files))
+    with _plugin_lock:
+        if _plugin_cache["sig"] != sig:
+            buf = io.BytesIO()
+            with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0, compresslevel=9) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+                    dirs = {PLUGIN_NAME}
+                    for f in files:
+                        rel = f.relative_to(d)
+                        dirs.update(f"{PLUGIN_NAME}/{p.as_posix()}" for p in list(rel.parents)[:-1])
+                    for name in sorted(dirs):
+                        ti = tarfile.TarInfo(name)
+                        ti.type, ti.mode, ti.mtime = tarfile.DIRTYPE, 0o755, 0
+                        tar.addfile(ti)
+                    for f in files:
+                        data = f.read_bytes()
+                        ti = tarfile.TarInfo(f"{PLUGIN_NAME}/{f.relative_to(d).as_posix()}")
+                        ti.size, ti.mtime = len(data), 0
+                        ti.mode = 0o755 if os.access(f, os.X_OK) else 0o644
+                        tar.addfile(ti, io.BytesIO(data))
+            listing = [{"path": f.relative_to(d).as_posix(), "sha256": hashlib.sha256(f.read_bytes()).hexdigest()} for f in files]
+            _plugin_cache.update(sig=sig, tar=buf.getvalue(), files=listing)
+        return _plugin_cache["tar"], _plugin_cache["files"], plugin_version(d)
+
+
+def plugin_version(d=None):
+    d = d or plugin_dir()
+    try:
+        m = re.search(r'^version:\s*["\']?([\w.+-]+)', (d / "plugin.yaml").read_text(encoding="utf-8"), re.M)
+    except (OSError, AttributeError):
+        return None
+    return m.group(1) if m else None
+
+
+def modes_body(ctx):
+    default_mode, modes = tenants.chooser_modes(ctx.ws)
+    return {"object": "list", "default_mode": default_mode, "data": modes, "poll_seconds": MODES_POLL_SECONDS,
+            "client": {"latest_version": plugin_version(), "manifest_url": "/v1/choose/client"}}
+
+
+@route("GET", "/v1/choose/modes", "rank")
+def v1_choose_modes(h, ctx):
+    """The Chooser Modes (aliases + Chooser settings) and the default mode, for agents and the Hermes plugin (ETag / 304)."""
+    hdrs = rank_metered(h, ctx)
+    body = modes_body(ctx)
+    etag = '"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:24] + '"'
+    hdrs["ETag"] = etag
+    if etag in [t.strip() for t in (h.headers.get("If-None-Match") or "").split(",")]:
+        h.send_response(HTTPStatus.NOT_MODIFIED)
+        for k, v in hdrs.items():
+            h.send_header(k, v)
+        h.end_headers()
+        return None
+    return HTTPStatus.OK, body, hdrs
+
+
+@route("POST", "/v1/choose/modes", "rank")
+def v1_choose_modes_save(h, ctx):
+    """Save a mode from an agent (workspace keys only): {name, note?, base?, performance?, tradeoff?, constraints?, options?, overwrite?}."""
+    if ctx.ws is None:
+        raise ApiError(HTTPStatus.FORBIDDEN, "the public beta key cannot save modes; use your workspace API key", signup="/signup")
+    hdrs = rank_metered(h, ctx)
+    write_limit(ctx)
+    try:
+        mode, _ = tenants.save_mode(ctx.ws, h.body())
+    except tenants.ModeExists as e:
+        raise ApiError(HTTPStatus.CONFLICT, str(e)) from None
+    return HTTPStatus.CREATED, mode, hdrs
+
+
+@route("GET", "/api/chooser/modes")
+def api_chooser_modes(h, ctx):
+    return modes_body(ctx)
+
+
+@route("GET", "/v1/choose/client")
+def v1_choose_client(h, ctx):
+    """Manifest of the Hermes plugin: version, tarball and per-file sha256."""
+    bundle = plugin_bundle()
+    if bundle is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+    tar, files, version = bundle
+    return {"name": PLUGIN_NAME, "version": version, "min_hermes": PLUGIN_MIN_HERMES,
+            "tarball": {"url": f"/downloads/{PLUGIN_NAME}.tar.gz", "sha256": hashlib.sha256(tar).hexdigest()}, "files": files}
+
+
+@route("GET", "/downloads/modelfit-chooser.tar.gz")
+def download_plugin(h, ctx):
+    bundle = plugin_bundle()
+    if bundle is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+    h._bytes(bundle[0], "application/gzip")
+    return None
+
+
+INSTALLER = WEB / "downloads" / "install-hermes.sh"
+
+
+@route("GET", "/install/hermes")
+def install_hermes(h, ctx):
+    """The one-line installer (curl -fsSL <base>/install/hermes | sh -s -- --key ...), with this server's base URL filled in."""
+    try:
+        script = INSTALLER.read_text(encoding="utf-8")
+    except OSError:
+        msg = "echo 'The Hermes installer is not available on this server yet.' >&2\nexit 1\n"
+        h._bytes(msg.encode(), "text/x-shellscript; charset=utf-8", HTTPStatus.NOT_FOUND)
+        return None
+    h._bytes(script.replace("__MODELFIT_BASE_URL__", public_base(h)).encode(), "text/x-shellscript; charset=utf-8")
+    return None
 
 
 # ── the Chooser log (the app) ───────────────────────────────────────────────────────────

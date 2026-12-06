@@ -244,6 +244,21 @@
     }
   },
   "aliases": {
+    "Default": {
+      "note": "Balanced coding, reasoning and chat for everyday agent work. Under $1.50/M.",
+      "max_cost": 1.5,
+      "weights": {
+        "coding": 0.3,
+        "reasoning": 0.25,
+        "chat": 0.3,
+        "agentic": 0.15
+      },
+      "tradeoff": {
+        "performance": 0.5,
+        "cost": 0.3,
+        "speed": 0.2
+      }
+    },
     "Free": {
       "note": "Zero-cost models only (free tiers on OpenRouter and Nous Portal). Rate-limited; check data-use terms.",
       "max_cost": 0,
@@ -256,6 +271,11 @@
         "agentic": 0.2,
         "coding": 0.2,
         "reasoning": 0.2
+      },
+      "tradeoff": {
+        "performance": 0.2,
+        "cost": 0.6,
+        "speed": 0.2
       }
     },
     "Cheap": {
@@ -266,6 +286,11 @@
         "agentic": 0.3,
         "reasoning": 0.15,
         "coding": 0.15
+      },
+      "tradeoff": {
+        "performance": 0.2,
+        "cost": 0.6,
+        "speed": 0.2
       }
     },
     "Daily": {
@@ -276,6 +301,11 @@
         "agentic": 0.25,
         "reasoning": 0.15,
         "coding": 0.15
+      },
+      "tradeoff": {
+        "performance": 0.4,
+        "cost": 0.3,
+        "speed": 0.3
       }
     },
     "Big": {
@@ -287,6 +317,11 @@
         "agentic": 0.25,
         "reasoning": 0.25,
         "coding": 0.25
+      },
+      "tradeoff": {
+        "performance": 0.5,
+        "cost": 0.3,
+        "speed": 0.2
       }
     },
     "Jumbo": {
@@ -297,6 +332,11 @@
         "agentic": 0.25,
         "reasoning": 0.25,
         "coding": 0.25
+      },
+      "tradeoff": {
+        "performance": 0.7,
+        "cost": 0.2,
+        "speed": 0.1
       }
     },
     "Thinking": {
@@ -310,6 +350,11 @@
         "math": 0.15,
         "agentic": 0.15,
         "chat": 0.15
+      },
+      "tradeoff": {
+        "performance": 0.8,
+        "cost": 0.1,
+        "speed": 0.1
       }
     },
     "Coding": {
@@ -322,6 +367,11 @@
       "weights": {
         "coding": 0.75,
         "agentic": 0.25
+      },
+      "tradeoff": {
+        "performance": 0.7,
+        "cost": 0.2,
+        "speed": 0.1
       }
     },
     "Task": {
@@ -335,11 +385,17 @@
         "agentic": 0.75,
         "coding": 0.15,
         "reasoning": 0.1
+      },
+      "tradeoff": {
+        "performance": 0.6,
+        "cost": 0.2,
+        "speed": 0.2
       }
     }
   },
   "workspace_defaults": {
     "starter_aliases": [
+      "Default",
       "Daily",
       "Cheap",
       "Coding"

@@ -177,7 +177,11 @@ class ChooseTests(unittest.TestCase):
                             ({"constraints": {"session_budget_usd": -1}}, "constraints.session_budget_usd"),
                             ({"options": {"reasoning_effort": "max"}}, "options.reasoning_effort"),
                             ({"options": {"max_reasoning_effort": "off"}}, "options.max_reasoning_effort"),
-                            ({"profile": "Nope"}, "profile"), ({"profile": 3}, "profile")]:
+                            ({"profile": "Nope"}, "profile"), ({"profile": 3}, "profile"),
+                            ({"mode": "Nope"}, "mode"), ({"mode": 3}, "mode"), ({"tradeoff": {"quality": 1}}, "tradeoff.quality"),
+                            ({"tradeoff": {"cost": 0}}, "tradeoff"), ({"tradeoff": {"cost": -1}}, "tradeoff.cost"),
+                            ({"tradeoff": [1]}, "tradeoff"), ({"options": {"sufficiency": 2}}, "options.sufficiency"),
+                            ({"options": {"sufficiency": "max"}}, "options.sufficiency")]:
             with self.assertRaises(chooser.ChooseError) as e:
                 chooser.parse(body)
             self.assertEqual(e.exception.field, field, body)
@@ -276,6 +280,225 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(chooser.ChooseError) as e:
             chooser.parse({"profile": "Jumbo"}, PICKS)
         self.assertIn("Cheap", str(e.exception))
+
+
+def mode(name, performance=None, tradeoff=None, constraints=None, options=None, default_model=None, is_default=False):
+    """A mode object as the server hands it to chooser.parse (docs/CHOOSER_MODES.md)."""
+    con = {"max_blended_cost": None, "min_context": None, "require_tools": None, "reasoning": None, "free": None,
+           "models": [], "exclude_models": [], "vendors": [], "exclude_vendors": [], "countries": [], "exclude_countries": [],
+           "max_cost_per_request": None, "providers": None}
+    opt = {"reasoning_effort": "auto", "max_reasoning_effort": None, "min_switch_gain": None, "sufficiency": "auto"}
+    return {"name": name, "note": "", "source": "workspace", "is_default": is_default, "performance": performance or {},
+            "tradeoff": tradeoff, "constraints": {**con, **(constraints or {})}, "options": {**opt, **(options or {})},
+            "default_model": default_model}
+
+
+MODES = {
+    "Default": mode("Default", {"coding": 0.4, "reasoning": 0.3, "chat": 0.3}, is_default=True),
+    "Coding": mode("Coding", {"coding": 0.75, "agentic": 0.25}, {"performance": 0.7, "cost": 0.2, "speed": 0.1},
+                   {"min_context": 128000, "require_tools": True, "exclude_models": ["tiny/notools"], "max_cost_per_request": 0.05},
+                   {"min_switch_gain": 5, "max_reasoning_effort": "medium"},
+                   default_model={"model": "coder/pro", "provider": "openrouter", "request_model": "coder/pro", "pinned": False}),
+    "Frugal": mode("Frugal", {"chat": 1}, {"performance": 0.2, "cost": 0.8},
+                   {"models": ["chatty/lite", "mid/general", "nous/hermes-5"], "providers": ["openrouter", "Nous-Portal"],
+                    "exclude_countries": ["CN"], "max_blended_cost": 1.0}, {"sufficiency": 0}),
+}
+
+
+def run_modes(snap, body, default_mode="Default", modes=MODES, profiles=None):
+    req, ctx = chooser.parse(body, profiles, modes, default_mode)
+    return chooser.choose(snap, req, ctx)
+
+
+class ModeTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = market()
+
+    def test_a_named_mode_supplies_mix_tradeoff_constraints_and_options(self):
+        r = run_modes(self.snap, {"messages": CODE, "mode": "coding"})       # any case
+        m = r["mode"]
+        self.assertEqual((m["name"], m["source"], m["is_default"], m["selected_by"]), ("Coding", "workspace", False, "request"))
+        self.assertEqual(m["default_model"]["model"], "coder/pro")
+        a = m["applied"]
+        self.assertEqual(a["performance"], {"coding": 0.75, "agentic": 0.25})
+        self.assertEqual(a["tradeoff"], {"performance": 0.7, "cost": 0.2, "speed": 0.1})
+        self.assertEqual((a["min_context"], a["require_tools"], a["exclude_models"]), (128000, True, ["tiny/notools"]))
+        self.assertEqual((a["min_switch_gain"], a["max_reasoning_effort"]), (5, "medium"))
+        self.assertEqual(r["weights"], {"performance": 0.7, "savings": 0.2, "latency": 0.1})
+        self.assertEqual((r["fit"]["mix_basis"], r["fit"]["weights_basis"]), ("blend", "mode"))
+        self.assertEqual(r["fit"]["mode_mix"], {"coding": 0.75, "agentic": 0.25})
+        self.assertEqual(r["constraints"]["switch_gain_threshold"], 5)
+        self.assertLessEqual(r["cost"]["expected_request_usd"], 0.05)
+        self.assertIsNone(r["profile"])
+
+    def test_the_default_mode_applies_when_none_is_named(self):
+        r = run_modes(self.snap, {"messages": CODE})
+        self.assertEqual((r["mode"]["name"], r["mode"]["is_default"], r["mode"]["selected_by"]), ("Default", True, "default"))
+        named = run_modes(self.snap, {"messages": CODE, "mode": "DEFAULT"})
+        self.assertEqual((named["mode"]["name"], named["mode"]["selected_by"]), ("Default", "default"))
+        self.assertTrue(run_modes(self.snap, {"messages": CODE}, default_mode="Coding")["mode"]["is_default"])
+        for dm in (None, "Vanished"):                                          # no default, or one that no longer exists
+            self.assertIsNone(run_modes(self.snap, {"messages": CODE}, default_mode=dm)["mode"])
+        self.assertIsNone(run(self.snap, {"messages": CODE})["mode"])          # callers that pass no modes: unchanged
+
+    def test_mode_none_and_the_mode_profile_precedence(self):
+        none = run_modes(self.snap, {"messages": CODE, "mode": "none"})
+        self.assertIsNone(none["mode"])
+        self.assertEqual(none["fit"]["mix_basis"], "triage")
+        self.assertIsNone(none["fit"]["mode_mix"])
+        prof = run_modes(self.snap, {"messages": CODE, "profile": "Coding"}, profiles=PICKS)
+        self.assertIsNone(prof["mode"])                                        # a profile, not the default mode
+        self.assertEqual(prof["profile"]["name"], "Coding")
+        self.assertEqual(prof["fit"]["mode_mix"], {"coding": 0.75, "agentic": 0.25})   # its mix is the prior too
+        self.assertIsNone(run_modes(self.snap, {"messages": CODE, "profile": "default"})["mode"])
+        both = run_modes(self.snap, {"messages": CODE, "mode": "Frugal", "profile": "Coding"}, profiles=PICKS)
+        self.assertEqual((both["mode"]["name"], both["profile"]), ("Frugal", None))    # mode wins
+        with self.assertRaises(chooser.ChooseError) as e:
+            chooser.parse({"mode": "Jumbo"}, None, MODES, "Default")
+        self.assertIn("Coding", str(e.exception))
+        # no mode objects: a named mode resolves against the Picks aliases
+        r = run(self.snap, {"messages": CODE, "mode": "cheap"}, PICKS)
+        self.assertEqual((r["mode"]["name"], r["mode"]["applied"]["max_blended_cost"]), ("Cheap", 0.1))
+
+    def test_merge_rules(self):
+        # scalar caps: the stricter; booleans and options: the request's when set
+        r = run_modes(self.snap, {"messages": CODE, "mode": "Coding",
+                                  "constraints": {"max_cost_per_request": 0.01, "min_context": 64000, "require_tools": False},
+                                  "options": {"min_switch_gain": 1}})
+        a = r["mode"]["applied"]
+        self.assertNotIn("max_cost_per_request", a)
+        self.assertEqual(a["min_context"], 128000)
+        self.assertNotIn("require_tools", a)
+        self.assertNotIn("min_switch_gain", a)
+        self.assertEqual(r["constraints"]["switch_gain_threshold"], 1)
+        self.assertLessEqual(r["cost"]["expected_request_usd"], 0.01)
+        looser = run_modes(self.snap, {"messages": CODE, "mode": "Coding", "constraints": {"max_cost_per_request": 9}})
+        self.assertEqual(looser["mode"]["applied"]["max_cost_per_request"], 0.05)
+        # exclude lists: union; allow lists: intersection; providers: intersection
+        req, ctx = chooser.parse({"mode": "Frugal", "constraints": {"exclude_countries": ["FR"], "providers": ["nous", "frontier"],
+                                                                    "models": ["mid/general", "coder/pro", "nous/hermes-5"]}},
+                                 None, MODES, "Default")
+        f = req["filters"]
+        self.assertEqual(sorted(f["exclude_countries"]), ["CN", "FR"])
+        self.assertEqual(sorted(f["models"]), ["mid/general", "nous/hermes-5"])
+        self.assertEqual(ctx["providers"], ["nous"])
+        r = run_modes(self.snap, {"messages": CHAT, "mode": "Frugal", "constraints": {"exclude_countries": ["FR"]}})
+        self.assertEqual((r["model"], r["provider"]), ("nous/hermes-5", "nous"))   # CN out by the mode, FR by the request
+        empty = run_modes(self.snap, {"messages": CHAT, "mode": "Frugal", "constraints": {"models": ["frontier/max"]}})
+        self.assertEqual(empty["decision"], "none")
+        self.assertIn("not_in_models_allowlist", empty["constraints"]["excluded"])
+        disjoint = run_modes(self.snap, {"messages": CHAT, "mode": "Frugal", "constraints": {"providers": ["frontier"]}})
+        self.assertEqual(disjoint["decision"], "none")
+        self.assertIn("none in common", disjoint["reason"])
+        # what the request sets itself wins: weights over the mode's tradeoff, an explicit mix over the mode's prior
+        own = run_modes(self.snap, {"messages": CODE, "mode": "Coding", "weights": {"cost": 1}, "performance": {"reasoning": 1}})
+        self.assertEqual(own["weights"], {"savings": 1.0})
+        self.assertNotIn("tradeoff", own["mode"]["applied"])
+        self.assertEqual((own["fit"]["mix_basis"], own["fit"]["blended_mix"]), ("request", {"reasoning": 1.0}))
+
+    def test_tradeoff_sugar(self):
+        r = run(self.snap, {"messages": CODE, "tradeoff": {"performance": 3, "cost": 1}})
+        self.assertEqual(r["weights"], {"performance": 0.75, "savings": 0.25})
+        self.assertEqual(r["fit"]["weights_basis"], "tradeoff")
+        same = run(self.snap, {"messages": CODE, "weights": {"performance": 0.75, "savings": 0.25}})
+        self.assertEqual((r["model"], r["score"]), (same["model"], same["score"]))
+        mixed = run(self.snap, {"messages": CODE, "weights": {"cost": 5, "reliability": 1}, "tradeoff": {"performance": 1}})
+        self.assertEqual(mixed["weights"], {"reliability": 0.5, "performance": 0.5})   # the tradeoff replaces perf/cost/speed
+        over_mode = run_modes(self.snap, {"messages": CODE, "mode": "Coding", "tradeoff": {"cost": 1}})
+        self.assertEqual(over_mode["weights"], {"savings": 1.0})
+
+    def test_request_fit_moves_the_mode_mix_toward_the_request(self):
+        same = run_modes(self.snap, {"messages": CODE, "mode": "Coding"})["fit"]
+        other = run_modes(self.snap, {"messages": CHAT, "mode": "Coding"})["fit"]
+        self.assertLess(same["divergence"], other["divergence"])
+        self.assertLess(same["request_weight"], other["request_weight"])
+        self.assertGreater(other["request_weight"], 0.5)                      # clearly different: the request leads
+        self.assertLessEqual(other["request_weight"], 0.85)                   # but the mode stays the prior
+        self.assertGreater(other["blended_mix"]["chat"], 0.2)
+        self.assertGreater(other["blended_mix"]["coding"], other["request_mix"]["coding"])
+        self.assertAlmostEqual(sum(other["blended_mix"].values()), 1.0, places=2)
+        empty = run_modes(self.snap, {"mode": "Coding"})["fit"]                # nothing to classify: the mode alone
+        self.assertEqual((empty["request_weight"], empty["blended_mix"]), (0.0, {"coding": 0.75, "agentic": 0.25}))
+
+
+class SufficiencyTests(unittest.TestCase):
+    TRADE = {"performance": 0.8, "cost": 0.15, "speed": 0.05}   # quality-first, so 'off' buys the strongest model
+
+    def setUp(self):
+        self.snap = market()
+
+    def pick(self, msgs, suff, **extra):
+        return run(self.snap, {"messages": msgs, "tradeoff": self.TRADE, "options": {"sufficiency": suff}, **extra})
+
+    def test_an_easy_request_takes_a_cheaper_model_that_clears_the_bar(self):
+        auto, off = self.pick(CHAT, "auto"), self.pick(CHAT, "off")
+        self.assertEqual(off["model"], "frontier/max")
+        self.assertNotEqual(auto["model"], "frontier/max")
+        s = auto["fit"]["sufficiency"]
+        self.assertEqual((s["mode"], s["best_performance_model"], s["meets_target"]), ("auto", "frontier/max", True))
+        self.assertGreaterEqual(s["chosen_performance"], s["target"])
+        self.assertLess(s["target"], s["best_performance"])
+        self.assertAlmostEqual(s["target"], round(s["best_performance"] * s["required_share"], 1), places=1)
+        self.assertGreater(s["savings_vs_best_usd"], 0)
+        self.assertLess(auto["cost"]["expected_request_usd"], off["cost"]["expected_request_usd"] / 5)
+        o = off["fit"]["sufficiency"]
+        self.assertEqual((o["mode"], o["target"], o["savings_vs_best_usd"]), ("off", None, 0.0))
+
+    def test_strictness_one_is_off_and_harder_requests_need_more(self):
+        for msgs in (CHAT, CODE):
+            strict, off = self.pick(msgs, 1), self.pick(msgs, "off")
+            self.assertEqual((strict["model"], strict["score"]), (off["model"], off["score"]))
+            self.assertEqual(strict["fit"]["sufficiency"]["target"], strict["fit"]["sufficiency"]["best_performance"])
+        lenient, strict = self.pick(CHAT, 0)["fit"]["sufficiency"], self.pick(CHAT, 0.5)["fit"]["sufficiency"]
+        self.assertLess(lenient["required_share"], strict["required_share"])
+        hard = [{"role": "user", "content": "Design a rigorous, production-grade concurrency architecture: prove the lock-free "
+                                            "queue is linearizable, derive the trade-offs and edge cases step by step."}]
+        self.assertGreater(self.pick(hard, "auto")["fit"]["sufficiency"]["required_share"],
+                           self.pick(CHAT, "auto")["fit"]["sufficiency"]["required_share"])
+
+    def test_a_mode_can_set_the_sufficiency(self):
+        r = run_modes(self.snap, {"messages": CHAT, "mode": "Frugal"})
+        self.assertEqual(r["mode"]["applied"]["sufficiency"], 0)
+        self.assertEqual((r["fit"]["sufficiency"]["mode"], r["fit"]["sufficiency"]["strictness"]), ("fixed", 0.0))
+        own = run_modes(self.snap, {"messages": CHAT, "mode": "Frugal", "options": {"sufficiency": "off"}})
+        self.assertEqual(own["fit"]["sufficiency"]["mode"], "off")
+
+    def test_the_cost_cap_includes_reasoning_tokens(self):
+        body = {"messages": CODE, "constraints": {"models": ["coder/pro"], "providers": ["openrouter"]}}
+        bare = run(self.snap, {**body, "options": {"reasoning_effort": "off"}})
+        thinking = run(self.snap, {**body, "options": {"reasoning_effort": "high"}})
+        lo, hi = bare["cost"]["expected_request_usd"], thinking["cost"]["expected_request_usd"]
+        self.assertGreater(thinking["cost"]["reasoning_usd"], 0)
+        self.assertAlmostEqual(hi - lo, thinking["cost"]["reasoning_usd"], places=5)
+        self.assertEqual(thinking["reasoning"]["expected_usd"], thinking["cost"]["reasoning_usd"])
+        cap = {**body["constraints"], "max_cost_per_request": (lo + hi) / 2}
+        self.assertEqual(run(self.snap, {**body, "constraints": cap, "options": {"reasoning_effort": "high"}})["decision"], "none")
+        self.assertEqual(run(self.snap, {**body, "constraints": cap, "options": {"reasoning_effort": "off"}})["model"], "coder/pro")
+        for suff in ("auto", "off", 0):                                       # caps hold whatever the sufficiency
+            r = self.pick(CODE, suff, constraints={"max_cost_per_request": 0.002})
+            self.assertLessEqual(r["cost"]["expected_request_usd"], 0.002)
+
+    def test_the_switching_cost_of_a_warm_cache_is_priced_in(self):
+        """A clone of the incumbent at 80% of its token price but without prompt caching: stay while the incumbent's
+        cache is warm (leaving it means paying full price for the whole prefix), switch once it has expired."""
+        snap = copy.deepcopy(self.snap)
+        inc = next(m for m in snap["models"] if m["id"] == "mid/general")
+        clone = copy.deepcopy(inc)
+        clone.update(id="mid/clone", base="mid/clone", name="mid/clone")
+        for cands in clone["cost"]["channels"].values():
+            for c in cands:
+                c.update(**{"in": c["in"] * 0.8, "out": c["out"] * 0.8, "cr": None})
+        snap["models"].append(clone)
+        conv = [{"role": "system", "content": "You are Hermes. " + "context " * 20000}] + CODE[1:] + \
+               [{"role": "assistant", "content": "def parse(): ..."}, {"role": "user", "content": "now add type hints"}]
+        body = {"messages": conv, "incumbent": "mid/general", "weights": {"cost": 1}, "options": {"min_switch_gain": 0, "horizon_turns": 1},
+                "constraints": {"models": ["mid/general", "mid/clone"]}}
+        warm = run(snap, {**body, "metadata": {"seconds_since_last_request": 10}})
+        self.assertEqual((warm["decision"], warm["model"]), ("stay", "mid/general"))
+        self.assertTrue(warm["incumbent"]["cache"]["warm"])
+        cold = run(snap, {**body, "metadata": {"seconds_since_last_request": 3600}})
+        self.assertEqual((cold["decision"], cold["model"]), ("switch", "mid/clone"))
+        self.assertEqual(cold["savings"]["switching_cost_usd"], 0.0)          # nothing warm to throw away
 
 
 class ChooseApiTests(ServerCase):
