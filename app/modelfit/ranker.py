@@ -15,6 +15,12 @@ needs; then every model in the market snapshot that passes the hard filters is s
 
 The final score is the weighted mean of the factor scores. Everything is explained in the response.
 
+Mode fit and request fit (see docs/CHOOSER_ALGORITHM.md): `performance_prior` (a Chooser mode's or profile's mix) is
+blended with the triage's mix, the request counting more the more confident the triage is and the more the request
+differs from the prior. `sufficiency` ("auto", "off", or a 0-1 strictness) sets the performance this request needs,
+relative to the best eligible candidate; above that target, extra performance earns only HEADROOM_CREDIT of its
+points, so a cheaper model that clears the bar can win. /v1/rank defaults to "off" (pure performance).
+
 Cache-aware switching: with `current_model` (and a conversation), the model the conversation is already on is costed
 with its warm prompt cache, every other model with a cold one (full input price once, plus any cache-write premium).
 The response's `switching` block compares staying with switching over the horizon and recommends one.
@@ -31,7 +37,8 @@ from . import triage as triage_mod
 FACTORS = {
     "performance": "Benchmark quality for this request: weighted use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise).",
     "savings": "Estimated cost of this request (or of the next turns, cache-aware), log-scaled across candidates (cheapest = 100).",
-    "latency": "Speed to a ~500-token answer (measured when available, otherwise estimated).",
+    "latency": "Time to this request's answer: time to first token + (answer + thinking tokens) / throughput, log-scaled "
+               "(measured when available, otherwise estimated).",
     "reliability": "Best endpoint uptime over the last day plus number of providers serving the model.",
     "context": "Context window size, log-scaled from 8k tokens (0) to 2M tokens (100).",
     "recency": "How new the model is: 100 when released today, 0 at two years old.",
@@ -47,6 +54,16 @@ MAX_MESSAGES = 1000
 MAX_LIMIT = 50
 NEUTRAL = 50.0
 CTX_LO, CTX_HI = 8_000, 2_000_000
+
+# request fit: how much the triage's mix moves a mode's prior mix (docs/CHOOSER_ALGORITHM.md, "Mix blending")
+BLEND_BASE, BLEND_DIVERGENCE, BLEND_MAX = 0.3, 0.5, 0.8
+# sufficiency: required share of the best eligible performance
+SUFF_AUTO_BASE, SUFF_AUTO_COMPLEXITY, SUFF_AUTO_TASK, SUFF_AUTO_TOOLS, SUFF_AUTO_UNCERTAIN = 0.80, 0.15, 0.03, 0.02, 0.05
+SUFF_MIN, SUFF_MAX_AUTO = 0.70, 0.98
+HEADROOM_CREDIT = 0.25
+HARD_TASKS = ("math", "logic", "debugging", "agentic", "research")
+EASY_TASKS = ("conversation", "translation", "summarization", "extraction")
+AUTO_FLOOR = {"low": 0.6, "medium": 0.75, "high": 0.85}
 
 
 class RankError(ValueError):
@@ -84,13 +101,41 @@ def _strs(v, field, upper=False, max_items=200):
     return [x.strip().upper() if upper else x.strip().lower() for x in v]
 
 
+def _mix(v, field):
+    """A benchmark mix {dimension: weight}, friendly names accepted; None when absent."""
+    if isinstance(v, dict):
+        v = {ALIASES.get(str(k).lower(), str(k).lower()): x for k, x in v.items()}
+    if v is None:
+        return None
+    if not isinstance(v, dict) or not v:
+        raise RankError(field, 'must be an object like {"coding": 0.7, "reasoning": 0.3}')
+    for k, x in v.items():
+        if k not in DIMENSIONS:
+            raise RankError(f"{field}.{k}", f"unknown dimension (expected {', '.join(DIMENSIONS)})")
+        _num(x, f"{field}.{k}", 0, 100, allow_none=False)
+    if not any(x > 0 for x in v.values()):
+        raise RankError(field, "give at least one dimension a weight above 0")
+    return v
+
+
+def parse_sufficiency(v, field="sufficiency"):
+    """'auto', 'off' or a strictness 0-1 (1 = always demand the best). None when absent."""
+    if v is None:
+        return None
+    if isinstance(v, str) and v.strip().lower() in ("auto", "off"):
+        return v.strip().lower()
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
+        raise RankError(field, "must be 'auto', 'off' or a strictness from 0 to 1 (1 = always demand the best)")
+    return float(v)
+
+
 def parse(body):
     """Validate a /v1/rank body into a normalised request dict. Raises RankError."""
     if not isinstance(body, dict):
         raise RankError("body", "expected a JSON object")
     known = {"prompt", "messages", "task", "weights", "performance", "limits", "filters", "expected_output_tokens",
              "input_tokens", "prefix_tokens", "tools", "response_format", "limit", "dedupe", "explain", "current_model",
-             "cache", "min_switch_gain"}
+             "cache", "min_switch_gain", "performance_prior", "sufficiency"}
     unknown = sorted(set(body) - known)
     if unknown:
         raise RankError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(known))})")
@@ -138,19 +183,9 @@ def parse(body):
         if not any(v > 0 for v in weights.values()):
             raise RankError("weights", "give at least one factor a weight above 0")
     req["weights"] = weights
-    perf = body.get("performance")
-    if isinstance(perf, dict):
-        perf = {ALIASES.get(str(k).lower(), str(k).lower()): v for k, v in perf.items()}
-    if perf is not None:
-        if not isinstance(perf, dict) or not perf:
-            raise RankError("performance", 'must be an object like {"coding": 0.7, "reasoning": 0.3}')
-        for k, v in perf.items():
-            if k not in DIMENSIONS:
-                raise RankError(f"performance.{k}", f"unknown dimension (expected {', '.join(DIMENSIONS)})")
-            _num(v, f"performance.{k}", 0, 100, allow_none=False)
-        if not any(v > 0 for v in perf.values()):
-            raise RankError("performance", "give at least one dimension a weight above 0")
-    req["performance"] = perf
+    req["performance"] = _mix(body.get("performance"), "performance")
+    req["performance_prior"] = _mix(body.get("performance_prior"), "performance_prior")
+    req["sufficiency"] = parse_sufficiency(body.get("sufficiency"))
 
     lim = body.get("limits") or {}
     if not isinstance(lim, dict):
@@ -249,15 +284,74 @@ def resolve_weights(req, tri):
     total = sum(w.values())
     w = {k: round(v / total, 4) for k, v in w.items()}
     mix_src = req["performance"] or (dims_in_weights if any(v > 0 for v in dims_in_weights.values()) else None)
+    request_mix = _norm_mix(tri["dimensions"])
+    prior = _norm_mix(req.get("performance_prior")) if req.get("performance_prior") else None
+    fit = {"prior_mix": prior, "request_mix": request_mix, "request_weight": None, "divergence": None}
     if mix_src:
         mix_basis = "request"
-        mix = {d: float(mix_src.get(d, 0)) for d in DIMENSIONS}
+        mix = _norm_mix(mix_src)
+    elif prior:
+        mix_basis = "blend"
+        mix, fit["request_weight"], fit["divergence"] = blend_mix(prior, request_mix, tri.get("confidence") or 0.0)
     else:
         mix_basis = "triage"
-        mix = dict(tri["dimensions"])
-    z = sum(mix.values()) or 1
-    mix = {d: round(v / z, 4) for d, v in mix.items() if v > 0}
-    return w, mix, {"weights": basis, "performance_mix": mix_basis}
+        mix = request_mix
+    fit["blended_mix"] = mix
+    return w, mix, {"weights": basis, "performance_mix": mix_basis, "fit": fit}
+
+
+def _norm_mix(m):
+    z = sum(float(m.get(d) or 0) for d in DIMENSIONS) or 1
+    return {d: round(float(m[d]) / z, 4) for d in DIMENSIONS if m.get(d) and m[d] > 0}
+
+
+def blend_mix(prior, request_mix, confidence):
+    """Mode fit + request fit. The prior (a mode's mix) is moved toward the triage's mix by
+    alpha = min(BLEND_MAX, confidence * (BLEND_BASE + BLEND_DIVERGENCE * divergence)), divergence = total variation
+    distance between the two mixes (0 = same, 1 = disjoint). Returns (mix, alpha, divergence)."""
+    div = max(0.0, 1.0 - sum(min(prior.get(d, 0.0), request_mix.get(d, 0.0)) for d in DIMENSIONS))
+    alpha = max(0.0, min(BLEND_MAX, float(confidence) * (BLEND_BASE + BLEND_DIVERGENCE * div)))
+    mix = {d: (1 - alpha) * prior.get(d, 0.0) + alpha * request_mix.get(d, 0.0) for d in DIMENSIONS}
+    return _norm_mix(mix), round(alpha, 3), round(div, 3)
+
+
+def sufficiency_share(setting, tri):
+    """(mode, strictness, required share q of the best eligible performance) for a sufficiency setting.
+
+    auto: q = 0.80 + 0.15 * complexity_score, +0.03 for hard task types / -0.03 for easy ones, +0.02 when tools are
+    needed, +0.05 * (1 - triage confidence); clamped to [0.70, 0.98]. A strictness s: q = 0.70 + 0.30 * s."""
+    if setting is None or setting == "off":
+        return "off", None, None
+    if setting == "auto":
+        cs = tri.get("complexity_score")
+        if cs is None:
+            cs = {"low": 0.15, "medium": 0.45, "high": 0.75}.get(tri.get("complexity"), 0.45)
+        top = tri["task_types"][0]["type"] if tri.get("task_types") else None
+        q = SUFF_AUTO_BASE + SUFF_AUTO_COMPLEXITY * cs
+        q += SUFF_AUTO_TASK if top in HARD_TASKS else -SUFF_AUTO_TASK if top in EASY_TASKS else 0.0
+        q += SUFF_AUTO_TOOLS if (tri.get("needs") or {}).get("tools") else 0.0
+        q += SUFF_AUTO_UNCERTAIN * (1 - float(tri.get("confidence") or 0.0))
+        return "auto", None, round(max(SUFF_MIN, min(SUFF_MAX_AUTO, q)), 3)
+    return "fixed", float(setting), round(SUFF_MIN + (1 - SUFF_MIN) * float(setting), 3)
+
+
+def performance_utility(perf, target):
+    """Full credit up to the target, HEADROOM_CREDIT per point above it (identity without a target)."""
+    if perf is None or target is None or perf <= target:
+        return perf
+    return target + HEADROOM_CREDIT * (perf - target)
+
+
+def speed_score(lat, tokens):
+    """0-100, higher = faster: time to first token + tokens / throughput, log-scaled between 0.5k s (100) and 30k s
+    (0), k = max(1, tokens / 500), so a 500-token answer matches the market's latency index. Falls back to the index."""
+    ttft, tps = lat.get("ttft_s"), lat.get("tokens_per_s")
+    if ttft is None and not tps:
+        return lat.get("index")
+    t = (ttft if ttft is not None else 1.0) + tokens / max(tps or 60, 1)
+    k = max(1.0, tokens / 500)
+    lo, hi = 0.5 * k, 30.0 * k
+    return max(0.0, min(100.0, 100 * (math.log(hi) - math.log(max(t, lo))) / (math.log(hi) - math.log(lo))))
 
 
 # ── scoring helpers ─────────────────────────────────────────────────────────────────
@@ -345,6 +439,7 @@ def rank(snapshot, req, tri=None):
     min_ctx = f["min_context"] or (in_tok + out_tok if in_tok + out_tok > 8000 else None)
     vendors_cfg = snapshot["config"].get("vendors") or {}
     today = time.time()
+    think = req.get("_think")  # the Chooser's reasoning-token estimate: f(model, channel) -> tokens per turn
 
     excluded, cands = {}, []
 
@@ -386,7 +481,7 @@ def rank(snapshot, req, tri=None):
         is_cur = cur_base is not None and m["base"] == cur_base
         warm = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if is_cur and plan["warm"] else None
         est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], warm,
-                                    plan["tokens_per_turn"], plan["min_cacheable"])
+                                    plan["tokens_per_turn"], plan["min_cacheable"], _thinker(think, m))
         if est is None:
             drop("no_price"); continue
         usd, p_in, p_out, ch, prov = est["first"], est["cand"]["in"], est["cand"]["out"], est["channel"], est["provider"]
@@ -414,16 +509,25 @@ def rank(snapshot, req, tri=None):
         cands.append({"m": m, "vendor": vendor, "usd": usd, "est": est, "is_cur": is_cur, "in": p_in, "out": p_out, "channel": ch, "provider": prov,
                       "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel})
 
-    # automatic quality floor: with auto weights, don't let a near-useless model win on price alone
+    # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
+    best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
+    s_mode, strictness, share = sufficiency_share(req.get("sufficiency"), tri)
+    target = round(best_c["perf"] * share, 1) if share is not None and best_c and "performance" in weights else None
+    # automatic quality floor (a hard guard rail below the target): with auto weights, don't let a near-useless model
+    # win on price alone
     floor = None
-    if basis["weights"] == "auto" and f["min_performance"] is None and "performance" in weights:
-        best = max((c["perf"] for c in cands if c["perf"] is not None), default=None)
-        if best:
-            floor = round(best * {"low": 0.6, "medium": 0.75, "high": 0.85}[tri["complexity"]], 1)
-            kept = [c for c in cands if c["perf"] is not None and c["perf"] >= floor]
-            for _ in range(len(cands) - len(kept)):
-                drop("below_auto_quality_floor")
-            cands = kept
+    if basis["weights"] == "auto" and f["min_performance"] is None and "performance" in weights and best_c and best_c["perf"]:
+        floor = round(best_c["perf"] * AUTO_FLOOR[tri["complexity"]], 1)
+        kept = [c for c in cands if c["perf"] is not None and c["perf"] >= floor]
+        for _ in range(len(cands) - len(kept)):
+            drop("below_auto_quality_floor")
+        cands = kept
+    sufficiency = {"mode": s_mode, "strictness": strictness, "required_share": share, "target": target,
+                   "headroom_credit": HEADROOM_CREDIT if target is not None else None,
+                   "best_performance": best_c["perf"] if best_c else None,
+                   "best_performance_model": best_c["m"]["id"] if best_c else None,
+                   "best_request_usd": round(best_c["usd"], 6) if best_c else None,
+                   "best_horizon_usd": round(best_c["est"]["total"], 6) if best_c else None}
     for c in cands:
         c["horizon"] = c["est"]["total"]
     paid = [c["horizon"] for c in cands if c["horizon"] > 0]
@@ -432,17 +536,19 @@ def rank(snapshot, req, tri=None):
         m = c["m"]
         lat = m.get("latency") or {}
         age = m.get("age_days")
+        c["utility"] = performance_utility(c["perf"], target)
         f_scores = {
             "performance": c["perf"],
             "savings": 100.0 if c["horizon"] == 0 else _log_scale(c["horizon"], lo, hi),
-            "latency": lat.get("index"),
+            "latency": speed_score(lat, out_tok + c["est"]["think"]),
             "reliability": c["rel"],
             "context": max(0.0, min(100.0, 100 * (math.log(max(m.get("ctx") or CTX_LO, CTX_LO)) - math.log(CTX_LO)) / (math.log(CTX_HI) - math.log(CTX_LO)))),
             "recency": None if age is None else max(0.0, 100 * (1 - age / 730)),
         }
         missing = [k for k in weights if f_scores.get(k) is None]
         c["factors"] = {k: round(v, 1) if v is not None else None for k, v in f_scores.items()}
-        c["score"] = round(math.fsum(w * (f_scores[k] if f_scores[k] is not None else NEUTRAL) for k, w in weights.items()), 2)
+        c["scored"] = {**c["factors"], "performance": round(c["utility"], 1) if c["utility"] is not None else None}
+        c["score"] = round(math.fsum(w * (c["scored"][k] if c["scored"][k] is not None else NEUTRAL) for k, w in weights.items()), 2)
         c["missing"] = missing
 
     cands.sort(key=lambda c: (-c["score"], c["horizon"], c["m"]["id"]))
@@ -460,14 +566,16 @@ def rank(snapshot, req, tri=None):
     def render(i, c):
         m, lat = c["m"], c["m"].get("latency") or {}
         bd = convcost.breakdown(c["est"]["cand"], plan["prefix"], plan["new"], out_tok,
-                                plan["warm_tokens"] if c["is_cur"] and plan["warm"] else 0, plan["min_cacheable"])
+                                plan["warm_tokens"] if c["is_cur"] and plan["warm"] else 0, plan["min_cacheable"], c["est"]["think"])
         item = {
             "rank": i, "model": m["id"], "name": m["name"], "vendor": c["vendor"],
             "vendor_name": (vendors_cfg.get(c["vendor"]) or {}).get("label"),
             "country": m.get("country"), "open_weights": bool(m.get("open_weights")),
             "score": c["score"], "factors": c["factors"],
-            "contributions": {k: round(w * (c["factors"][k] if c["factors"][k] is not None else NEUTRAL), 2) for k, w in weights.items()},
-            "performance": {"score": c["perf"], "coverage": c["share"], "dimensions": c["cat"]},
+            "contributions": {k: round(w * (c["scored"][k] if c["scored"][k] is not None else NEUTRAL), 2) for k, w in weights.items()},
+            "performance": {"score": c["perf"], "utility": c["scored"]["performance"], "coverage": c["share"],
+                            "meets_target": None if target is None or c["perf"] is None else c["perf"] >= target,
+                            "dimensions": c["cat"]},
             "cost": {"estimated_request_usd": round(c["usd"], 6), "input_per_m": c["in"], "output_per_m": c["out"],
                      "blended_per_m": round(c["blended"], 6), "channel": c["channel"], "provider": c["provider"],
                      "via": c["est"]["cand"].get("via"), "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"],
@@ -480,7 +588,7 @@ def rank(snapshot, req, tri=None):
             "vision": bool(m.get("vision")), "released": m.get("released"),
         }
         if req["explain"]:
-            item["explanation"] = _explain(c, weights, mix, perf_order, cost_order, n)
+            item["explanation"] = _explain(c, weights, mix, perf_order, cost_order, n, target)
         return item
 
     results = [render(i, c) for i, c in enumerate(cands[: req["limit"]], 1)]
@@ -496,7 +604,8 @@ def rank(snapshot, req, tri=None):
         "triage": {k: v for k, v in tri.items() if k != "empty"},
         "weights": weights,
         "performance_mix": mix,
-        "basis": basis,
+        "basis": {k: v for k, v in basis.items() if k != "fit"},
+        "fit": {**basis["fit"], "mix_basis": basis["performance_mix"], "sufficiency": sufficiency},
         "switching": switching,
         "assumptions": {"input_tokens": in_tok, "output_tokens": out_tok, "min_context": min_ctx,
                         "conversation": {"prefix_tokens": plan["prefix"], "new_tokens": plan["new"], "horizon_turns": plan["turns"],
@@ -513,16 +622,23 @@ def rank(snapshot, req, tri=None):
     }
 
 
-def _explain(c, weights, mix, perf_order, cost_order, n):
+def _explain(c, weights, mix, perf_order, cost_order, n, target=None):
     out = []
     if c["perf"] is not None:
         dims = sorted(((d, c["cat"][d]) for d in mix if c["cat"].get(d) is not None), key=lambda kv: -mix[kv[0]])
         detail = ", ".join(f"{d} {s:.0f}" for d, s in dims[:3])
         pos = perf_order.index(c["perf"]) + 1 if c["perf"] in perf_order else None
         out.append(f"Performance {c['perf']:.1f} ({detail}){f', #{pos} of {n} candidates' if pos else ''}")
+        if target is not None and "performance" in weights:
+            if c["perf"] >= target:
+                out.append(f"Clears the {target:.1f} this request needs; headroom above it counts at {HEADROOM_CREDIT:.0%}")
+            else:
+                out.append(f"Below the {target:.1f} this request needs")
     usd = c["usd"]
     pos = cost_order.index(c["horizon"]) + 1
     turns = len(c["est"]["per_turn"])
+    if c["est"].get("think"):
+        out.append(f"Includes ~{c['est']['think']:,} reasoning tokens per turn at the output rate")
     if turns > 1:
         out.append(f"Cost {_usd(usd)} this turn, {_usd(c['horizon'])} over {turns} turns via {c['provider']} (#{pos} cheapest of {n})")
     else:
@@ -544,7 +660,7 @@ def _cache_view(c, plan, out_tok):
     cand = c["est"]["cand"]
     prompt = plan["prefix"] + plan["new"]
     inp, outp, cr, cw = convcost.prices(cand, prompt)
-    no_cache = (prompt * inp + out_tok * outp) / 1e6
+    no_cache = (prompt * inp + (out_tok + c["est"]["think"]) * outp) / 1e6
     return {"supported": cr is not None, "warm": bool(c["is_cur"] and plan["warm"]), "cached_tokens": c["est"]["cached_first"],
             "read_per_m": cr, "write_per_m": cw, "saved_this_turn_usd": round(no_cache - c["usd"], 6)}
 
@@ -571,7 +687,7 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
     def sim(c, warm):
         w = plan["warm_tokens"] if warm else 0
         per, _ = convcost.simulate(c["est"]["cand"], plan["prefix"], plan["new"], out_tok, max(plan["turns"], sim_turns), w,
-                                   plan["tokens_per_turn"], plan["min_cacheable"])
+                                   plan["tokens_per_turn"], plan["min_cacheable"], c["est"]["think"])
         return per
 
     alt_per = sim(alt, False)
@@ -587,9 +703,10 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
     be = convcost.breakeven(stay_per, alt_per)
     lost = 0.0
     if plan["warm"]:
-        cold1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, 0, None, plan["min_cacheable"])
+        th = alt["est"]["think"]
+        cold1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, 0, None, plan["min_cacheable"], th)
         warm1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, plan["warm_tokens"], None,
-                                     plan["min_cacheable"])
+                                     plan["min_cacheable"], th)
         lost = max(0.0, cold1[0] - warm1[0])
     out.update({
         "current_score": cur["score"], "score_gain": gain, "switching_cost_usd": round(lost, 6),
@@ -637,6 +754,13 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
     return out
 
 
+def _thinker(think, m):
+    """Reasoning tokens per turn for model m on a channel (None without an estimator)."""
+    if think is None:
+        return None
+    return lambda c: think(m, c)
+
+
 def quote(snapshot, req, tri, model_id, warm=False):
     """Price one model for this request regardless of filters (a baseline, e.g. the agent's configured default model).
 
@@ -651,12 +775,13 @@ def quote(snapshot, req, tri, model_id, warm=False):
     out_tok = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
     w = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if warm and plan["warm"] else None
     est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], w,
-                                plan["tokens_per_turn"], plan["min_cacheable"])
+                                plan["tokens_per_turn"], plan["min_cacheable"], _thinker(req.get("_think"), m))
     if est is None:
         return None
-    bd = convcost.breakdown(est["cand"], plan["prefix"], plan["new"], out_tok, est["cached_first"], plan["min_cacheable"])
+    bd = convcost.breakdown(est["cand"], plan["prefix"], plan["new"], out_tok, est["cached_first"], plan["min_cacheable"],
+                            est["think"])
     return {"model": m["id"], "name": m["name"], "estimated_request_usd": round(est["first"], 6), "horizon_usd": round(est["total"], 6),
-            "prices_per_m": bd["prices_per_m"],
+            "prices_per_m": bd["prices_per_m"], "breakdown": bd["usd"], "reasoning_tokens": est["think"],
             "horizon_turns": plan["turns"], "provider": est["provider"], "via": est["cand"].get("via"), "channel": est["channel"],
             "cached_tokens": est["cached_first"]}
 
