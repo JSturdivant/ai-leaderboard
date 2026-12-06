@@ -12,7 +12,10 @@ How it hooks in (Hermes >= 0.19):
 * ``post_api_request`` hook: records the real token usage, so the session's spend and savings against your default
   model are realized numbers, and remembers which model now holds the prompt cache (the incumbent).
 * ``on_session_end`` / ``on_session_reset``: forget the session (and its session-only preferences).
-* ``/chooser`` slash command: status, savings, last decision, mode, profiles and session preferences.
+* ``/chooser`` slash command: status, savings, last decision, Chooser modes (``/chooser coding``, ``modes``,
+  ``default``, ``save``), apply/advise/off, profiles and session preferences.
+* A daemon thread keeps the workspace's Chooser modes in sync (``GET /v1/choose/modes``, ETag, disk cache) and checks
+  once a day for a newer plugin version (``auto_update``). Neither runs on the model-call path.
 * ``chooser_preferences`` tool: lets the agent change this session's preferences when the user asks in plain
   words ("use cheaper models for the rest of this chat"); it cannot loosen the caps and exclusions in config.yaml.
 * ``modelfit-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
@@ -28,13 +31,14 @@ import json
 import logging
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import client as rc
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "modelfit-chooser"
 _state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None}
+          "pending": None, "modes": None, "updater": None, "bg": None}
 
 
 def _load_config():
@@ -61,7 +65,9 @@ def _hermes_version():
 def configure(config=None):
     """(Re)initialise from a Config (tests) or from env + Hermes config."""
     c = config or _load_config()
-    _state.update(config=c, client=rc.ChooserClient(c), sessions=rc.Sessions(), current=None, pending=None)
+    cl = rc.ChooserClient(c)
+    _state.update(config=c, client=cl, sessions=rc.Sessions(), current=None, pending=None,
+                  modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
     return c
 
 
@@ -243,11 +249,45 @@ def set_prefs(assignments, session_id=None, source="user"):
     for group, field, value in assignments:
         if source == "agent":
             value = _guard(group, field, value)
-        if group == "session" and field == "profile":
-            _check_profile(value)
+        if group == "session" and field in ("profile", "chooser_mode"):
+            _pick_mode(layer, value)
+            s = layer["session"]
+            done.append(f"{'mode' if 'chooser_mode' in s else 'profile'}={s.get('chooser_mode') or s.get('profile')}")
+            continue
         layer[group][field] = value
         done.append(f"{group + '.' if group != 'session' else ''}{field}={_fmt_val(value)}")
     return f"League of Models Chooser: set {', '.join(done)} for {label} (until it ends)."
+
+
+def _pick_mode(layer, name):
+    """Record the session's mode/profile choice in `layer`: a local config.yaml profile, a synced server mode
+    (canonical casing), 'default' (the workspace default mode) or, when nothing is known to disagree, the name as typed."""
+    cfg, sync = _state["config"], _state["modes"]
+    s = layer["session"]
+    if str(name).lower() == "default":
+        s.pop("profile", None)
+        s["chooser_mode"] = "default"
+        return
+    if cfg.local_profile(name):
+        s.pop("chooser_mode", None)
+        s["profile"] = name
+        return
+    hit = sync.find(name) if sync else None
+    if hit:
+        s.pop("profile", None)
+        s["chooser_mode"] = hit["name"]
+        return
+    if sync and sync.modes:
+        raise rc.PrefError(f"unknown mode {name!r}; available: {_mode_names()}")
+    _check_profile(name)
+    s.pop("chooser_mode", None)
+    s["profile"] = name
+
+
+def _mode_names():
+    sync = _state["modes"]
+    names = ["default"] + [m["name"] for m in (sync.modes if sync else [])]
+    return ", ".join(names + list(_state["config"].profiles))
 
 
 def unset_prefs(keys, session_id=None):
@@ -267,6 +307,106 @@ def clear_prefs(session_id=None):
     else:
         _state["pending"] = None
     return f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
+
+
+def _fmt_tradeoff(t):
+    return "automatic" if not t else "/".join(f"{k[:4]} {round(float(t[k]) * 100)}%" for k in ("performance", "cost", "speed") if k in t)
+
+
+def _fmt_caps(m):
+    c = m.get("constraints") or {}
+    bits = []
+    if c.get("max_blended_cost") is not None:
+        bits.append(f"<= ${c['max_blended_cost']}/M")
+    if c.get("max_cost_per_request") is not None:
+        bits.append(f"<= ${c['max_cost_per_request']}/request")
+    if c.get("min_context"):
+        bits.append(f"ctx >= {c['min_context'] // 1000}k")
+    bits += [k.replace("require_", "") for k in ("require_tools", "free") if c.get(k)]
+    if c.get("reasoning"):
+        bits.append("reasoning")
+    bits += [f"no {x}" for x in (c.get("exclude_vendors") or [])[:2]]
+    return ", ".join(bits) or "no caps"
+
+
+def list_modes():
+    sync = _state["modes"]
+    if not sync or not sync.modes:
+        sync and sync.refresh()
+    if not sync or not sync.modes:
+        return "League of Models Chooser: no modes available yet (the League of Models API did not answer and nothing is cached)."
+    sess, _ = _prefs_target()
+    eff = rc.effective(_state["config"], sess)
+    cur = (eff["server_mode"] or sync.default_mode or "").lower()
+    if cur == "default":
+        cur = (sync.default_mode or "").lower()
+    lines = [f"Chooser modes (workspace default: {sync.default_mode or 'n/a'}; yours: {eff['server_mode'] or eff['profile']}):"]
+    for m in sync.modes:
+        dm = (m.get("default_model") or {}).get("model")
+        lines.append(f"  {'*' if m.get('is_default') else ' '}{'>' if m['name'].lower() == cur else ' '} {m['name']:<14} "
+                     f"tradeoff {_fmt_tradeoff(m.get('tradeoff'))}; {_fmt_caps(m)}; default model {dm or 'n/a'}"
+                     + (f". {m['note']}" if m.get("note") else ""))
+    lines.append("  * = workspace default, > = active here. Switch: /chooser <mode> or /chooser mode <name>; /chooser default goes back.")
+    return "\n".join(lines)
+
+
+def set_mode(name, session_id=None, source="user"):
+    sess, label = _prefs_target(session_id)
+    layer = _layer(sess)
+    _pick_mode(layer, name)
+    picked = layer["session"].get("chooser_mode") or layer["session"].get("profile")
+    if picked == "default":
+        return f"League of Models Chooser: {label} uses the workspace's default mode ({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})."
+    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)."
+
+
+_TRADEOFF_OF = {"performance": "performance", "quality": "performance", "cost": "cost", "savings": "cost", "price": "cost",
+                "latency": "speed", "speed": "speed"}
+_SAVED_OPTIONS = ("reasoning_effort", "max_reasoning_effort", "min_switch_gain", "sufficiency")
+
+
+def save_mode(name, note="", overwrite=False, session_id=None):
+    """POST /v1/choose/modes from the session's effective settings, then switch the session to the new mode."""
+    cfg, sync = _state["config"], _state["modes"]
+    name = (name or "").strip()
+    if not name or len(name) > 60 or name.startswith("-"):
+        raise rc.PrefError("usage: /chooser save <name> [note...] [--overwrite]")
+    sess, label = _prefs_target(session_id)
+    eff = rc.effective(cfg, SimpleNamespace(prefs=_layer(sess)))
+    base = eff["server_mode"]
+    if base is None or base.lower() == "default":
+        base = sync.default_mode if sync else None
+    tradeoff = {}
+    for k, v in (eff["weights"] or {}).items():
+        if k in _TRADEOFF_OF:
+            tradeoff[_TRADEOFF_OF[k]] = v
+    tradeoff.update(eff["tradeoff"] or {})
+    body = {"name": name, "note": note or None, "base": base, "performance": eff["performance"] or None,
+            "tradeoff": tradeoff or None,
+            "constraints": {k: v for k, v in eff["constraints"].items() if v is not None} or None,
+            "options": {k: v for k, v in eff["options"].items() if k in _SAVED_OPTIONS} or None,
+            "overwrite": True if overwrite else None}
+    body = {k: v for k, v in body.items() if v is not None}
+    try:
+        status, resp = _state["client"].save_mode(body)
+    except Exception as e:  # noqa: BLE001
+        raise rc.PrefError(f"could not reach League of Models ({e!r})") from None
+    if status == 409:
+        raise rc.PrefError(f"a mode named {name!r} already exists; add --overwrite to replace it")
+    if status == 403:
+        raise rc.PrefError("saving modes needs a workspace API key (the beta key cannot)")
+    if status not in (200, 201):
+        err = resp.get("error") if isinstance(resp.get("error"), dict) else {}
+        raise rc.PrefError(f"League of Models refused it (HTTP {status}): {err.get('message') or resp.get('error') or ''}".strip())
+    saved = resp.get("name") or name
+    if sync:
+        sync.refresh(force=True)
+    layer = _layer(sess)
+    for g in ("constraints", "options", "weights", "performance", "tradeoff"):
+        layer[g].clear()          # now part of the mode itself
+    layer["session"].pop("profile", None)
+    layer["session"]["chooser_mode"] = saved
+    return f"League of Models Chooser: saved mode '{saved}' (based on {base or 'nothing'}) and switched {label} to it."
 
 
 def _profiles():
@@ -296,10 +436,15 @@ def describe(session_id=None):
     cfg = _state["config"]
     eff = rc.effective(cfg, sess)
     layer = _layer(sess) or rc._empty_layer()
-    lines = [f"Chooser preferences for {label}: profile '{eff['profile']}'"
-             + (" (a Picks alias, resolved by League of Models)" if eff["server_profile"] else "")
+    sync = _state["modes"]
+    why = {"session": "your choice for this session", "config": "config default"}.get(eff["mode_source"], eff["mode_source"])
+    if eff["server_mode"] == "default" or (not eff["server_mode"] and eff["mode_source"] == "server default"):
+        shown = f"workspace default mode{': ' + sync.default_mode if sync and sync.default_mode else ''}"
+    else:
+        shown = f"Chooser mode, {why}"
+    lines = [f"Chooser preferences for {label}: profile '{eff['profile']}' ({shown})"
              + f", mode {eff['mode']}, {'every call' if eff['every_call'] else 'once per user turn'}"]
-    for g in ("constraints", "weights", "performance", "options"):
+    for g in ("constraints", "weights", "tradeoff", "performance", "options"):
         if eff[g]:
             lines.append(f"  {g}: " + ", ".join(f"{k}={_fmt_val(v)}{' *' if k in layer.get(g, {}) else ''}"
                                                 for k, v in sorted(eff[g].items())))
@@ -311,8 +456,12 @@ def describe(session_id=None):
 
 
 # ── /chooser command ────────────────────────────────────────────────────────────────
-USAGE = ("usage: /chooser [status|explain|show|profiles] · /chooser profile <name> · /chooser set key=value ... · "
-         "/chooser unset key ... · /chooser clear · /chooser apply|advise|off · /chooser reset")
+USAGE = ("usage: /chooser [status|explain|show|modes] · /chooser <mode> · /chooser mode <name> · /chooser default · "
+         "/chooser set key=value ... · /chooser save <name> [note] [--overwrite] · /chooser unset key ... · "
+         "/chooser clear · /chooser apply|advise|off · /chooser reset")
+# subcommands win over a mode of the same name
+RESERVED = {"status", "explain", "show", "set", "unset", "clear", "reset", "apply", "advise", "off", "profiles", "profile",
+            "mode", "modes", "default", "save", "route", "on"}
 
 
 def handle_command(raw_args=""):
@@ -320,6 +469,8 @@ def handle_command(raw_args=""):
     args = (raw_args or "").strip()
     verb, _, rest = args.partition(" ")
     verb, rest = verb.lower(), rest.strip()
+    if _state["modes"] and not _state["modes"].modes and verb not in RESERVED and args:
+        _state["modes"].refresh()                         # first use before the background sync finished
     try:
         if verb in rc.MODES or verb in rc.MODE_ALIASES:
             cfg.mode = rc.norm_mode(verb)
@@ -336,16 +487,33 @@ def handle_command(raw_args=""):
                              + [f"  {n:<12} [{src}] {note}" for n, src, note in profiles]
                              + ([] if reachable else ["  (Picks aliases unavailable: the League of Models API did not answer)"])
                              + ["Switch for this session: /chooser profile <name>"])
-        if verb == "profile":
+        if verb == "profile" or verb == "mode":
             if not rest:
                 return describe()
-            return set_prefs([("session", "profile", rc.parse_value("session", "profile", rest))])
+            return set_prefs([("session", "chooser_mode" if verb == "mode" else "profile",
+                               rc.parse_value("session", "profile", rest))])
+        if verb == "modes":
+            return list_modes()
+        if verb == "default":
+            return set_mode("default")
+        if verb == "save":
+            toks = rest.split()
+            over = "--overwrite" in toks
+            toks = [t for t in toks if t != "--overwrite"]
+            return save_mode(toks[0] if toks else "", " ".join(toks[1:]), over)
         if verb == "set":
             return set_prefs(rc.parse_assignments(rest))
         if verb == "unset":
             return unset_prefs(rest.split())
         if verb == "clear":
             return clear_prefs()
+        if args and verb not in RESERVED:
+            sync = _state["modes"]
+            hit = (sync.find(args) or sync.find(verb)) if sync else None
+            if hit or cfg.local_profile(args):
+                return set_mode(hit["name"] if hit else args)
+            if sync and sync.modes:
+                raise rc.PrefError(f"unknown mode or command {args!r}")
     except rc.PrefError as e:
         return f"League of Models Chooser: {e}\n{USAGE}"
     return _status(verb == "explain")
@@ -353,6 +521,7 @@ def handle_command(raw_args=""):
 
 def _status(explain=False):
     cfg = _state["config"]
+    sync, up = _state["modes"], _state["updater"]
     lines = [f"League of Models Chooser v{rc.VERSION}  mode={cfg.mode}  profile={cfg.profile}  api={cfg.base_url}"
              + ("" if cfg.api_key else "  (MODELFIT_API_KEY not set: the Chooser is off)")]
     cl = _state["client"]
@@ -360,13 +529,27 @@ def _status(explain=False):
         lines.append(f"last API latency: {cl.last_latency_ms} ms")
     if cl and cl.last_error:
         lines.append(f"last error: {cl.last_error}")
+    if sync and sync.modes:
+        lines.append(f"workspace default mode: {sync.default_mode or 'n/a'}; {len(sync.modes)} modes synced"
+                     + (f" ({time.strftime('%H:%M:%S', time.localtime(sync.last_sync))})" if sync.last_sync else " (from cache)")
+                     + "; /chooser modes lists them")
+    elif sync and sync.last_error:
+        lines.append(f"modes not synced: {sync.last_error}")
+    if up and up.installed:
+        lines.append(f"updated to v{up.installed}: restart Hermes to load it")
+    elif up and up.available:
+        lines.append(f"update available: v{up.available} (installed v{rc.VERSION}); "
+                     + ("downloading on the next check" if cfg.auto_update else
+                        "auto_update is off: re-run the install line or set auto_update: true"))
     for s in _state["sessions"].all():
         led = s.ledger.as_dict()
         eff = rc.effective(cfg, s)
         lines.append(f"session {s.id}{' (current)' if s.id == _state['current'] else ''}: {led['calls']} calls "
                      f"({led['chosen']} chosen, {led['switches']} switches), spent {_fmt_usd(led['spent_usd'])}, "
                      f"saved {_fmt_usd(led['saved_usd'])}" + (f" ({led['saved_percent']}%)" if led["saved_percent"] is not None else "")
-                     + f" vs default; model {s.last_model or 'n/a'}; profile {eff['profile']}"
+                     + f" vs default; model {s.last_model or 'n/a'}; "
+                     + (f"mode {((s.last_decision or {}).get('mode') or {}).get('name') or eff['server_mode'] or (sync.default_mode if sync else None) or 'default'}"
+                        f" ({eff['mode_source']})" if not cfg.local_profile(eff["profile"]) else f"profile {eff['profile']}")
                      + (" + session overrides" if s.has_prefs() else ""))
         d = s.last_decision
         if d and (explain or len(lines) < 6):
@@ -375,6 +558,7 @@ def _status(explain=False):
                          + (f", reasoning {r['effort']}" if r.get("effort") else "")
                          + f" [{(d.get('task') or {}).get('label')}, {(d.get('task') or {}).get('complexity')}] "
                          f"expected {_fmt_usd(c.get('expected_request_usd'))}. {d.get('reason', '')}")
+            lines.extend(_mode_fit_lines(d))
     if _state["pending"] is not None and any(_state["pending"][g] for g in _state["pending"]):
         lines.append("preferences waiting for the next session: " + describe().split("\n", 1)[0].split(": ", 1)[1])
     if len(lines) == 1:
@@ -383,20 +567,46 @@ def _status(explain=False):
     return "\n".join(lines)
 
 
+def _mode_fit_lines(d):
+    out = []
+    m = d.get("mode")
+    if isinstance(m, dict) and m.get("name"):
+        dm = (m.get("default_model") or {}).get("model")
+        out.append(f"  mode: {m['name']} ({m.get('source') or 'n/a'}{', workspace default' if m.get('is_default') else ''})"
+                   + (f"; the mode's default model is {dm}" if dm else ""))
+    f = d.get("fit")
+    if isinstance(f, dict) and f:
+        suff = f.get("sufficiency")
+        if isinstance(suff, dict):
+            bits = [f"{k}={v}" for k, v in suff.items() if isinstance(v, (str, int, float, bool))]
+        else:
+            bits = [f"sufficiency={suff}"] if suff is not None else []
+        bits += [f"{k}={v}" for k, v in f.items() if k != "sufficiency" and isinstance(v, (str, int, float, bool))][:4]
+        if bits:
+            out.append("  fit: " + ", ".join(bits))
+    return out
+
+
 # ── chooser_preferences tool ────────────────────────────────────────────────────────
 TOOL_SCHEMA = {
     "name": "chooser_preferences",
     "description": ("Show or change how the League of Models Chooser picks the model for the rest of THIS session "
                     "(not saved). Use only when the user asks, e.g. 'use cheaper models', 'only European models', "
-                    "'switch to the Coding profile', 'think harder'. action=set takes settings like "
+                    "'switch to the Coding mode', 'think harder'. action=mode takes a Chooser mode name (list them with "
+                    "action=modes) or 'default'; action=save_mode saves this session's settings as a new named mode "
+                    "for the workspace (only when the user asks). action=set takes settings like "
                     "{\"weights.cost\": 0.7} or {\"constraints.exclude_countries\": \"CN\"} or "
-                    "{\"options.reasoning_effort\": \"high\"}; action=profile takes 'default' or a Picks alias "
-                    "(list them with action=profiles). Caps and exclusions from config.yaml cannot be loosened."),
+                    "{\"options.reasoning_effort\": \"high\"} or {\"tradeoff.cost\": 0.6}; action=profile is an alias of "
+                    "mode. Caps and exclusions from config.yaml cannot be loosened."),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["show", "profiles", "profile", "set", "unset", "clear"]},
-            "profile": {"type": "string", "description": "For action=profile: 'default' or a profile name."},
+            "action": {"type": "string", "enum": ["show", "modes", "profiles", "mode", "profile", "save_mode", "set", "unset", "clear"]},
+            "mode": {"type": "string", "description": "For action=mode: a mode name, or 'default' (the workspace default)."},
+            "profile": {"type": "string", "description": "For action=profile: 'default' or a mode/profile name."},
+            "name": {"type": "string", "description": "For action=save_mode: the new mode's name."},
+            "note": {"type": "string", "description": "For action=save_mode: what the mode is for."},
+            "overwrite": {"type": "boolean", "description": "For action=save_mode: replace an existing mode of that name."},
             "settings": {"type": "object", "description": "For action=set: setting -> value, e.g. {\"weights.cost\": 0.7}."},
             "keys": {"type": "array", "items": {"type": "string"}, "description": "For action=unset: settings to drop."},
         },
@@ -414,6 +624,12 @@ def chooser_preferences_tool(args, **kw):
         elif action == "profiles":
             profiles, _ = _profiles()
             text = "\n".join(f"{n} [{src}]: {note}" for n, src, note in profiles)
+        elif action == "modes":
+            text = list_modes()
+        elif action == "mode":
+            text = set_mode(str(args.get("mode") or args.get("profile") or ""), sid, "agent")
+        elif action == "save_mode":
+            text = save_mode(str(args.get("name") or ""), str(args.get("note") or ""), bool(args.get("overwrite")), sid)
         elif action == "profile":
             text = set_prefs([("session", "profile", rc.parse_value("session", "profile", args.get("profile") or ""))], sid, "agent")
         elif action == "set":
@@ -436,6 +652,15 @@ def chooser_preferences_tool(args, **kw):
         return json.dumps({"ok": False, "error": str(e)})
 
 
+def _start_background():
+    """Modes sync + daily update check, in a daemon thread; once per process, only with a key."""
+    try:
+        if _state["config"].api_key and _state["bg"] is None and _state["modes"]:
+            _state["bg"] = rc.start_background(_state["modes"], _state["updater"])
+    except Exception as e:  # noqa: BLE001
+        logger.debug("modelfit-chooser: background sync not started (%s)", e)
+
+
 # ── registration ────────────────────────────────────────────────────────────────────
 def register(ctx):
     configure()
@@ -445,8 +670,8 @@ def register(ctx):
     ctx.register_hook("on_session_end", on_session_end)
     ctx.register_hook("on_session_reset", on_session_reset)
     ctx.register_command("chooser", handler=handle_command,
-                         description="League of Models Chooser: status, savings, profiles and session preferences.",
-                         args_hint="[status|explain|show|profiles|profile <name>|set k=v|unset k|clear|apply|advise|off]")
+                         description="League of Models Chooser: status, savings, modes and session preferences.",
+                         args_hint="[status|explain|modes|<mode>|mode <name>|default|save <name>|set k=v|unset k|clear|apply|advise|off]")
     if hasattr(ctx, "register_tool"):
         try:
             ctx.register_tool(name="chooser_preferences", toolset=PLUGIN_ID, schema=TOOL_SCHEMA,
@@ -460,5 +685,6 @@ def register(ctx):
             ctx.register_skill("model-chooser", skill, description="How the League of Models Chooser picks models per call.")
         except Exception as e:  # older Hermes without plugin skills
             logger.debug("modelfit-chooser: skill not registered (%s)", e)
+    _start_background()
     if not _state["config"].api_key:
         logger.warning("modelfit-chooser: MODELFIT_API_KEY is not set; requests pass through unchanged")

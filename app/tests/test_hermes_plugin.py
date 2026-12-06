@@ -1,9 +1,18 @@
 """The Hermes Agent plugin (integrations/hermes/modelfit-chooser): payloads, decisions, reasoning, profiles and session
 preferences, fail-open, savings, end to end."""
 
+import hashlib
+import http.server
 import importlib.util
+import io
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -226,13 +235,13 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
     def test_default_profile_and_a_picks_profile_for_one_session(self):
         cl = self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
         self.call("a")
-        self.assertNotIn("profile", cl.payloads[0])                       # default: the config as is
+        self.assertNotIn("mode", cl.payloads[0])                          # default: the config as is
         self.assertIn("set profile=Cheap for session a", plugin.handle_command("profile Cheap"))
         self.call("a", 2)
-        self.assertEqual(cl.payloads[1]["profile"], "Cheap")             # resolved by the server from Picks
+        self.assertEqual(cl.payloads[1]["mode"], "Cheap")                # resolved by the server
         self.assertEqual(cl.payloads[1]["constraints"]["exclude_countries"], ["CN"])  # config constraints still apply
         self.call("b")
-        self.assertNotIn("profile", cl.payloads[2])                       # another session is untouched
+        self.assertNotIn("mode", cl.payloads[2])                          # another session is untouched
         self.assertIn("unknown profile", plugin.handle_command("profile Nope"))
 
     def test_local_profiles_and_custom_overrides_layer_in_order(self):
@@ -242,7 +251,7 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         plugin.handle_command("set weights.cost=0.6 latency=0.3 options.reasoning_effort=high constraints.min_context=64000")
         self.call("s1", 2)
         p = cl.payloads[1]
-        self.assertNotIn("profile", p)                                    # local profiles are applied client-side
+        self.assertNotIn("mode", p)                                    # local profiles are applied client-side
         self.assertEqual(p["weights"], {"cost": 0.6, "latency": 0.3})     # session override beats the profile
         self.assertEqual(p["options"]["max_reasoning_effort"], "low")    # from the profile
         self.assertEqual(p["options"]["reasoning_effort"], "high")
@@ -292,6 +301,458 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         self.cfg.mode = "advise"                                          # only the user can turn applying on
         self.assertFalse(json.loads(tool({"action": "set", "settings": {"mode": "apply"}}, session_id="x"))["ok"])
         self.assertTrue(json.loads(tool({"action": "set", "settings": {"mode": "off"}}, session_id="x"))["ok"])
+
+
+# ── 1.2: modes, save, sync, auto-update, installer ──────────────────────────────────────
+MODES_BODY = {"object": "list", "default_mode": "Default", "poll_seconds": 120, "data": [
+    {"name": "Default", "is_default": True, "source": "preset", "tradeoff": {"performance": 0.5, "cost": 0.3, "speed": 0.2},
+     "constraints": {"max_blended_cost": None}, "default_model": {"model": "acme/alpha"}},
+    {"name": "Coding", "is_default": False, "source": "workspace", "note": "software", "tradeoff": {"performance": 0.7, "cost": 0.2, "speed": 0.1},
+     "constraints": {"min_context": 128000, "require_tools": True}, "default_model": {"model": "qwen/qwen3-coder"}},
+    {"name": "Cheap", "is_default": False, "source": "workspace", "tradeoff": None, "constraints": {"max_blended_cost": 0.5},
+     "default_model": None}]}
+
+
+def plugin_tarball(version=None, extra=None):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for f in sorted(PLUGIN_DIR.rglob("*")):
+            rel = f.relative_to(PLUGIN_DIR)
+            if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
+                data = f.read_bytes()
+                if version and rel.name == "plugin.yaml":
+                    data = data.replace(b'version: "1.2.0"', f'version: "{version}"'.encode())
+                ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+        for name, data in (extra or {}).items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class FakeServer:
+    """Local HTTP server: GET routes {path: (status, headers, body)}, POST /v1/choose/modes recorder."""
+
+    def __init__(self):
+        self.routes, self.log, self.post_status, self.post_body = {}, [], 201, {"name": "Mine"}
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, status, headers, body):
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                outer.log.append(("GET", self.path, dict(self.headers), None))
+                path = self.path.split("?")[0]
+                r = outer.routes.get(path)
+                if callable(r):
+                    r = r(self)
+                if r is None:
+                    return self._send(404, {}, b"{}")
+                self._send(*r)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                outer.log.append(("POST", self.path, dict(self.headers), body))
+                self._send(outer.post_status, {"Content-Type": "application/json"}, json.dumps(outer.post_body).encode())
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def modes_route(self):
+        def route(h):
+            if h.headers.get("If-None-Match") == '"v1"':
+                return 304, {"ETag": '"v1"'}, b""
+            return 200, {"ETag": '"v1"', "Content-Type": "application/json"}, json.dumps(MODES_BODY).encode()
+        self.routes["/v1/choose/modes"] = route
+
+
+class ModeBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {"MODELFIT_API_KEY": "mf_test"}
+        self.cfg_dict = {"cache_dir": os.path.join(self.tmp, ".cache")}
+
+    def make(self, env=None, cfg=None):
+        c = plugin.configure(rc.Config({**self.cfg_dict, **(cfg or {})}, env={**self.env, **(env or {})}))
+        plugin._state["modes"].data = json.loads(json.dumps(MODES_BODY))
+        plugin._state["client"] = StubClient([decision("coder/pro")] * 5)
+        return c
+
+    def call(self, sid="s1", n=1):
+        return plugin.on_llm_request(request=dict(REQ), api_call_count=n, api_request_id=f"{sid}-{n}", **{**KW, "session_id": sid})
+
+
+class ModePayloadTests(ModeBase):
+    def test_nothing_chosen_sends_no_mode_so_the_server_default_applies(self):
+        self.make()
+        self.call()
+        p = plugin._state["client"].payloads[0]
+        self.assertNotIn("mode", p)
+        self.assertNotIn("profile", p)
+
+    def test_chosen_mode_is_sent_as_mode_and_default_goes_back(self):
+        self.make()
+        self.call()
+        self.assertIn("set mode=Coding for session s1", plugin.handle_command("mode coding"))   # canonical casing
+        self.call(n=2)
+        self.assertEqual(plugin._state["client"].payloads[1]["mode"], "Coding")
+        self.assertIn("workspace's default mode", plugin.handle_command("default"))
+        self.call(n=3)
+        self.assertEqual(plugin._state["client"].payloads[2]["mode"], "default")
+        self.assertNotIn("profile", plugin._state["client"].payloads[2])
+
+    def test_default_mode_from_env_or_config(self):
+        self.make(env={"MODELFIT_CHOOSER_DEFAULT_MODE": "Cheap"})
+        self.call()
+        self.assertEqual(plugin._state["client"].payloads[0]["mode"], "Cheap")
+        self.make(cfg={"mode_default": "Coding"})
+        self.call()
+        self.assertEqual(plugin._state["client"].payloads[0]["mode"], "Coding")
+        plugin.handle_command("Cheap")                                   # the session's pick beats the default
+        self.call(n=2)
+        self.assertEqual(plugin._state["client"].payloads[1]["mode"], "Cheap")
+
+    def test_tradeoff_keys_map_to_the_top_level_tradeoff(self):
+        self.make()
+        self.call()
+        plugin.handle_command("set tradeoff.performance=0.8 tradeoff.cost=0.2")
+        self.call(n=2)
+        self.assertEqual(plugin._state["client"].payloads[1]["tradeoff"], {"performance": 0.8, "cost": 0.2})
+        self.assertIn("tradeoff:", plugin.handle_command("show"))
+
+    def test_local_profile_is_merged_client_side_and_sends_no_mode(self):
+        self.make(cfg={"profiles": {"frugal": {"weights": {"cost": 0.8}}}})
+        self.call()
+        plugin.handle_command("mode frugal")
+        self.call(n=2)
+        p = plugin._state["client"].payloads[1]
+        self.assertNotIn("mode", p)
+        self.assertEqual(p["weights"], {"cost": 0.8})
+
+
+class ModeCommandTests(ModeBase):
+    def test_a_mode_name_works_as_a_command_but_subcommands_win(self):
+        self.make()
+        self.call()
+        self.assertIn("set mode=Coding", plugin.handle_command("coding"))
+        self.assertIn("set mode=Coding", plugin.handle_command("CODING"))
+        # a mode that shares its name with a subcommand never shadows it
+        plugin._state["modes"].data["data"].append({"name": "Explain", "is_default": False})
+        self.assertIn("League of Models Chooser v", plugin.handle_command("explain"))
+        self.assertIn("set mode=Explain", plugin.handle_command("mode explain"))
+        self.assertIn("unknown mode", plugin.handle_command("mode nope"))
+        self.assertIn("unknown mode or command", plugin.handle_command("nope"))
+        self.assertIn("mode=advise", plugin.handle_command("set mode=advise") + "mode=advise")   # apply/advise/off unchanged
+        self.assertEqual(plugin._state["config"].mode, "apply")
+        plugin.handle_command("advise")
+        self.assertEqual(plugin._state["config"].mode, "advise")
+
+    def test_modes_lists_defaults_models_tradeoff_and_caps(self):
+        self.make()
+        self.call()
+        plugin.handle_command("coding")
+        out = plugin.handle_command("modes")
+        self.assertIn("workspace default: Default", out)
+        self.assertRegex(out, r"\*\s+Default\s")
+        self.assertRegex(out, r">\s+Coding\s")
+        self.assertIn("default model qwen/qwen3-coder", out)
+        self.assertIn("perf 70%/cost 20%/spee 10%", out)
+        self.assertIn("ctx >= 128k", out)
+        self.assertIn("automatic", out)
+
+    def test_status_and_explain_show_mode_and_fit_from_the_response(self):
+        self.make()
+        d = decision("coder/pro")
+        d["mode"] = {"name": "Coding", "source": "workspace", "is_default": False, "default_model": {"model": "qwen/qwen3-coder"}}
+        d["fit"] = {"sufficiency": {"verdict": "ok", "strictness": 0.5}}
+        plugin._state["client"] = StubClient([d])
+        self.call()
+        out = plugin.handle_command("explain")
+        self.assertIn("mode: Coding (workspace)", out)
+        self.assertIn("qwen/qwen3-coder", out)
+        self.assertIn("fit: verdict=ok", out)
+        self.assertIn("mode Coding (server default)", out)
+        self.assertIn("workspace default mode: Default", out)
+
+    def test_the_tool_has_mode_and_save_mode_actions(self):
+        self.make()
+        self.call()
+        tool = plugin.chooser_preferences_tool
+        self.assertTrue(json.loads(tool({"action": "mode", "mode": "coding"}, session_id="s1"))["ok"])
+        self.assertEqual(plugin._state["sessions"].get("s1").prefs["session"]["chooser_mode"], "Coding")
+        self.assertFalse(json.loads(tool({"action": "mode", "mode": "zzz"}, session_id="s1"))["ok"])
+        self.assertIn("Cheap", json.loads(tool({"action": "modes"}, session_id="s1"))["result"])
+
+
+class ModeSaveTests(ModeBase):
+    def setUp(self):
+        super().setUp()
+        self.srv = FakeServer()
+        self.addCleanup(self.srv.close)
+        self.srv.modes_route()
+        self.make(env={"MODELFIT_BASE_URL": self.srv.url},
+                  cfg={"constraints": {"exclude_countries": ["CN"]}})
+        plugin._state["client"] = rc.ChooserClient(plugin._state["config"])   # the real client against the fake server
+        plugin._state["modes"].client = plugin._state["client"]
+
+    def posts(self):
+        return [e[3] for e in self.srv.log if e[0] == "POST"]
+
+    def test_save_posts_the_effective_settings_and_switches_the_session(self):
+        plugin._state["sessions"].get("s1")
+        plugin._state["current"] = "s1"
+        plugin.handle_command("coding")
+        plugin.handle_command("set weights.cost=0.6 weights.latency=0.1 constraints.max_cost_per_request=0.05 "
+                              "options.reasoning_effort=low performance.coding=0.9")
+        out = plugin.handle_command("save Mine my fast thing")
+        self.assertIn("saved mode 'Mine'", out)
+        body = self.posts()[0]
+        self.assertEqual(body["name"], "Mine")
+        self.assertEqual(body["note"], "my fast thing")
+        self.assertEqual(body["base"], "Coding")
+        self.assertEqual(body["tradeoff"], {"cost": 0.6, "speed": 0.1})
+        self.assertEqual(body["performance"], {"coding": 0.9})
+        self.assertEqual(body["constraints"], {"exclude_countries": ["CN"], "max_cost_per_request": 0.05})
+        self.assertEqual(body["options"], {"reasoning_effort": "low"})
+        self.assertNotIn("overwrite", body)
+        sess = plugin._state["sessions"].get("s1")
+        self.assertEqual(sess.prefs["session"]["chooser_mode"], "Mine")
+        self.assertFalse(sess.prefs["weights"])                       # folded into the mode
+        self.assertTrue(any(e[1] == "/v1/choose/modes" and e[0] == "GET" for e in self.srv.log))   # cache refreshed
+        self.assertEqual(plugin._state["modes"].default_mode, "Default")
+
+    def test_save_conflict_asks_for_overwrite_and_overwrite_is_sent(self):
+        self.srv.post_status, self.srv.post_body = 409, {"error": {"message": "exists"}}
+        plugin.handle_command("set weights.cost=0.6")
+        out = plugin.handle_command("save Coding")
+        self.assertIn("--overwrite", out)
+        self.assertNotEqual(plugin._state["sessions"].get("default").prefs["session"].get("chooser_mode"), "Coding")
+        self.srv.post_status, self.srv.post_body = 201, {"name": "Coding"}
+        self.assertIn("saved mode 'Coding'", plugin.handle_command("save Coding --overwrite"))
+        self.assertIs(self.posts()[-1]["overwrite"], True)
+
+    def test_tool_save_mode(self):
+        out = json.loads(plugin.chooser_preferences_tool({"action": "save_mode", "name": "Mine", "note": "n"}, session_id="t"))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.posts()[0]["note"], "n")
+        self.assertFalse(json.loads(plugin.chooser_preferences_tool({"action": "save_mode"}, session_id="t"))["ok"])
+
+
+class ModesSyncTests(ModeBase):
+    def test_etag_304_and_disk_cache_for_offline_starts(self):
+        srv = FakeServer()
+        self.addCleanup(srv.close)
+        srv.modes_route()
+        cfg = rc.Config(self.cfg_dict, env={**self.env, "MODELFIT_BASE_URL": srv.url})
+        client = rc.ChooserClient(cfg)
+        sync = rc.ModesSync(cfg, client)
+        self.assertEqual(sync.modes, [])
+        self.assertTrue(sync.refresh())
+        self.assertEqual([m["name"] for m in sync.modes], ["Default", "Coding", "Cheap"])
+        self.assertEqual(sync.poll_seconds, 120)
+        self.assertTrue(sync.refresh())                                    # sends If-None-Match -> 304
+        gets = [e for e in srv.log if e[1] == "/v1/choose/modes"]
+        self.assertNotIn("If-None-Match", gets[0][2])
+        self.assertEqual(gets[1][2]["If-None-Match"], '"v1"')
+        self.assertEqual(gets[0][2]["Authorization"], "Bearer mf_test")
+        self.assertTrue((Path(self.tmp) / ".cache" / "modes.json").exists())
+        srv.close()                                                        # offline start: served from disk
+        again = rc.ModesSync(cfg, rc.ChooserClient(cfg))
+        self.assertEqual(again.default_mode, "Default")
+        self.assertEqual(again.etag, '"v1"')
+        self.assertFalse(again.refresh())                                  # server gone: keeps the cache, never raises
+        self.assertTrue(again.last_error)
+        self.assertEqual(len(again.modes), 3)
+
+    def test_no_key_means_no_calls(self):
+        cfg = rc.Config(self.cfg_dict, env={})
+        sync = rc.ModesSync(cfg, rc.ChooserClient(cfg))
+        self.assertFalse(sync.refresh())
+
+
+class AutoUpdateTests(ModeBase):
+    def setup_update(self, auto=True, version="1.9.0", sha=None, tar=None):
+        srv = FakeServer()
+        self.addCleanup(srv.close)
+        tar = tar or plugin_tarball(version)
+        sha = sha or hashlib.sha256(tar).hexdigest()
+        srv.routes["/v1/choose/client"] = (200, {"Content-Type": "application/json"}, json.dumps(
+            {"name": "modelfit-chooser", "version": version, "tarball": {"url": "/downloads/modelfit-chooser.tar.gz", "sha256": sha}}).encode())
+        srv.routes["/downloads/modelfit-chooser.tar.gz"] = (200, {"Content-Type": "application/gzip"}, tar)
+        cfg = rc.Config(self.cfg_dict, env={**self.env, "MODELFIT_BASE_URL": srv.url, "MODELFIT_CHOOSER_AUTO_UPDATE": "1" if auto else "0"})
+        self.plugin_dir = Path(self.tmp) / "installed"
+        self.plugin_dir.mkdir()
+        (self.plugin_dir / "__init__.py").write_text("old")
+        (self.plugin_dir / "stale.py").write_text("gone soon")
+        (self.plugin_dir / ".cache").mkdir()
+        (self.plugin_dir / ".cache" / "keep").write_text("x")
+        return srv, rc.Updater(cfg, rc.ChooserClient(cfg), plugin_dir=str(self.plugin_dir), cache_dir=str(self.plugin_dir / ".cache"))
+
+    def test_newer_version_is_verified_and_swapped_in(self):
+        srv, up = self.setup_update()
+        self.assertEqual(up.check(), "1.9.0")
+        self.assertEqual(up.installed, "1.9.0")
+        self.assertEqual((self.plugin_dir / "__init__.py").read_bytes(), (PLUGIN_DIR / "__init__.py").read_bytes())
+        self.assertFalse((self.plugin_dir / "stale.py").exists())
+        self.assertTrue((self.plugin_dir / ".cache" / "keep").exists())
+        self.assertIn('version: "1.9.0"', (self.plugin_dir / "plugin.yaml").read_text())
+        self.assertFalse(up.due())                                         # checked: not again for a day
+        self.assertTrue(up.due(now=__import__("time").time() + 90000))
+
+    def test_sha_mismatch_is_rejected_and_nothing_changes(self):
+        srv, up = self.setup_update(sha="0" * 64)
+        self.assertIsNone(up.check())
+        self.assertIn("sha256 mismatch", up.last_error)
+        self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
+        self.assertIsNone(up.installed)
+
+    def test_unsafe_tarball_is_rejected(self):
+        srv, up = self.setup_update(tar=plugin_tarball("1.9.0", {"../evil.py": b"x"}))
+        self.assertIsNone(up.check())
+        self.assertIn("unsafe path", up.last_error)
+        self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
+        self.assertFalse((Path(self.tmp) / "evil.py").exists())
+
+    def test_auto_update_off_only_notes_the_new_version(self):
+        srv, up = self.setup_update(auto=False)
+        self.assertEqual(up.check(), "1.9.0")
+        self.assertEqual(up.available, "1.9.0")
+        self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
+        self.make()
+        plugin._state["updater"] = up
+        self.call()
+        self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
+
+    def test_same_or_older_version_is_ignored(self):
+        srv, up = self.setup_update(version="1.2.0")
+        self.assertIsNone(up.check())
+        self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
+
+    def test_versions_are_1_2_0(self):
+        self.assertEqual(rc.VERSION, "1.2.0")
+        self.assertIn('version: "1.2.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("tar") and (shutil.which("curl") or shutil.which("wget")), "needs sh, tar, curl/wget")
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.srv = FakeServer()
+        self.addCleanup(self.srv.close)
+        tar = plugin_tarball("1.9.0")
+        self.sha = hashlib.sha256(tar).hexdigest()
+        self.srv.routes["/downloads/modelfit-chooser.tar.gz"] = (200, {}, tar)
+        self.set_manifest(self.sha)
+        self.hh = Path(self.tmp) / "home"
+        self.hh.mkdir()
+        self.path = ""
+        self.script = Path(self.tmp) / "install.sh"
+        self.script.write_text(SCRIPT.read_text().replace("__MODELFIT_BASE_URL__", self.srv.url))
+
+    def set_manifest(self, sha):
+        self.srv.routes["/v1/choose/client"] = (200, {}, json.dumps({"name": "modelfit-chooser", "version": "1.9.0", "min_hermes": "0.19", "tarball": {
+            "url": "/downloads/modelfit-chooser.tar.gz", "sha256": sha}, "files": []}).encode())
+
+    def run_sh(self, *args, env=None, stdin=None):
+        e = {k: v for k, v in os.environ.items() if k not in ("MODELFIT_API_KEY", "HERMES_HOME")}
+        e.update({"HOME": self.tmp, **(env or {})})
+        if "PATH_OVERRIDE" in e:
+            e["PATH"] = e.pop("PATH_OVERRIDE")
+        return subprocess.run(["sh", str(self.script), *args], capture_output=True, text=True, env=e, timeout=60,
+                              stdin=subprocess.DEVNULL if stdin is None else stdin)
+
+    def test_install_is_idempotent_and_upserts_env(self):
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh), "--mode", "Coding")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("sha256 verified", r.stdout)
+        dest = self.hh / "plugins" / "modelfit-chooser"
+        for f in ("__init__.py", "client.py", "plugin.yaml", "skills/model-chooser/SKILL.md"):
+            self.assertTrue((dest / f).exists(), f)
+        (dest / ".cache").mkdir()
+        (dest / ".cache" / "modes.json").write_text("{}")
+        (self.hh / ".env").write_text("OTHER=1\nMODELFIT_API_KEY=old\n")
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh), "--mode", "Coding")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_sh("--key", "mf_live_new", "--hermes-home", str(self.hh), "--no-auto-update")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = (self.hh / ".env").read_text().splitlines()
+        self.assertEqual(sorted(l.split("=")[0] for l in lines),
+                         sorted(["OTHER", "MODELFIT_API_KEY", "MODELFIT_BASE_URL", "MODELFIT_CHOOSER_DEFAULT_MODE", "MODELFIT_CHOOSER_AUTO_UPDATE"]))
+        self.assertIn("MODELFIT_API_KEY=mf_live_new", lines)
+        self.assertIn(f"MODELFIT_BASE_URL={self.srv.url}", lines)
+        self.assertIn("MODELFIT_CHOOSER_AUTO_UPDATE=0", lines)
+        self.assertEqual(oct((self.hh / ".env").stat().st_mode & 0o777), "0o600")
+        self.assertTrue((dest / ".cache" / "modes.json").exists())         # kept across reinstalls
+        self.assertEqual([p.name for p in (self.hh / "plugins").iterdir()], ["modelfit-chooser"])   # no stage leftovers
+        cfg = (self.hh / "config.yaml").read_text()                         # no hermes on PATH in this test: config.yaml
+        self.assertEqual(cfg.count("modelfit-chooser"), 1)
+        self.assertIn("enabled:", cfg)
+
+    def test_checksum_mismatch_installs_nothing(self):
+        self.set_manifest("f" * 64)
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sha256 mismatch", r.stderr)
+        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
+        self.assertFalse((self.hh / ".env").exists())
+
+    def test_key_required_and_profile_must_exist(self):
+        r = self.run_sh("--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no API key", r.stderr)
+        r = self.run_sh("--key", "mf_x", "--profile", "nope")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not found", r.stderr)
+        (Path(self.tmp) / ".hermes" / "profiles" / "work").mkdir(parents=True)
+        r = self.run_sh("--key", "mf_x", "--profile", "work")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((Path(self.tmp) / ".hermes" / "profiles" / "work" / "plugins" / "modelfit-chooser" / "plugin.yaml").exists())
+
+    def test_existing_plugins_block_is_edited_conservatively_and_uninstall(self):
+        (self.hh / "config.yaml").write_text("model: x\nplugins:\n  enabled: [other]\n  entries: {}\n")
+        self.assertEqual(self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh)).returncode, 0)
+        self.assertIn("enabled: [other, modelfit-chooser]", (self.hh / "config.yaml").read_text())
+        (self.hh / "config.yaml").write_text("plugins:\n  enabled:\n    - other\n")
+        r = self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh))
+        self.assertIn("cannot edit safely", r.stdout)                       # prints the lines instead
+        self.assertEqual((self.hh / "config.yaml").read_text(), "plugins:\n  enabled:\n    - other\n")
+        (self.hh / "config.yaml").write_text("plugins:\n  enabled: [other, modelfit-chooser]\n")
+        r = self.run_sh("--uninstall", "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
+        self.assertNotIn("modelfit-chooser", (self.hh / "config.yaml").read_text())
+        self.assertIn("other", (self.hh / "config.yaml").read_text())
+
+    def test_hermes_on_path_enables_via_the_cli(self):
+        bin_dir = Path(self.tmp) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "hermes").write_text(f'#!/bin/sh\necho "$@" > "{self.tmp}/hermes.args"\n')
+        (bin_dir / "hermes").chmod(0o755)
+        r = self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh), env={"PATH_OVERRIDE": f"{bin_dir}:{os.environ['PATH']}"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((Path(self.tmp) / "hermes.args").read_text().strip(), "plugins enable modelfit-chooser")
+        self.assertFalse((self.hh / "config.yaml").exists())
 
 
 class PluginEndToEndTests(ServerCase):

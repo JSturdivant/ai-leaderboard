@@ -23,7 +23,7 @@
         </div>
         <span class="pill muted view-only" id="viewOnly" hidden title="You have read-only access to this workspace">View only</span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
-            <a href="#picks" data-nav="picks" data-short="Picks"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Picks</span></a>
+            <a href="#modes" data-nav="modes" data-short="Modes"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Modes</span></a>
             <a href="#chooser" data-nav="chooser" data-short="Chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
             <a href="#deals" data-nav="deals" data-short="Deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
             <a href="#matrix" data-nav="matrix" data-short="Matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
@@ -82,18 +82,18 @@
     </div>
 
     <div id="mainContent" hidden>
-        <!-- Picks -->
-        <section class="view" data-section="picks">
+        <!-- Modes (formerly Picks; #picks still works) -->
+        <section class="view" data-section="modes">
             <div class="view-head">
                 <div>
-                    <h1>Model picks <span class="save-state" id="saveState" aria-live="polite"></span></h1>
-                    <p>The three best-fitting models for each alias, under its cost cap and requirements. Click a <b>fit</b> score to see exactly how it was calculated.</p>
+                    <h1>Chooser modes <span class="save-state" id="saveState" aria-live="polite"></span></h1>
+                    <p>A mode is a named way of choosing a model: what matters (the weights), a performance / cost / speed tradeoff, constraints, and a default model that is also its Hermes model alias. Pick the <b>default mode</b> for when nobody says otherwise; in Hermes use <code>/chooser &lt;mode&gt;</code>. Click a <b>fit</b> score to see how it was calculated.</p>
                 </div>
                 <div class="view-actions">
                     <label class="inline-field"><span>Cost basis</span><select class="blend-select" aria-label="Cost basis">
                         <option value="3:1">Blended 3:1</option><option value="1:1">Blended 1:1</option><option value="1:0">Input only</option><option value="0:1">Output only</option>
                     </select></label>
-                    <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add alias</button>
+                    <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add mode</button>
                 </div>
             </div>
             <section class="card onboarding" id="onboarding" aria-labelledby="onbTitle" hidden></section>

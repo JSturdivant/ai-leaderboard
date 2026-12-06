@@ -9,7 +9,9 @@ Stored settings (ws_settings.data, JSON):
    "current_models": {"Daily": "z-ai/glm-5.3-flash"},                 # what the workspace runs today
    "webhook":        {"url": "...", "secret": "...", "legacy_token": false},
    "routes":         {"Coding": {"mode": "auto", "pinned": null, "min_gain": 1.0, "fallbacks": 2}},   # see router.py
-   "approved_providers": ["openrouter", "anthropic"]}   # null/absent = every provider the deployment offers
+   "approved_providers": ["openrouter", "anthropic"],   # null/absent = every provider the deployment offers
+   "chooser":        {"default_mode": "Default",                        # null = the preset Default; see "Chooser modes" below
+                      "modes": {"Coding": {"tradeoff": {...}, "constraints": {...}, "options": {...}}}}}
 
 Every change bumps `version` (the UI polls it so teammates and other tabs see edits) and re-scores the
 workspace against the current market snapshot. Every new snapshot re-scores every workspace.
@@ -134,7 +136,8 @@ def presets():
 
 
 def _blank():
-    return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}, "approved_providers": None}
+    return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}, "approved_providers": None,
+            "chooser": {"default_mode": None, "modes": {}}}
 
 
 def init_workspace(wsid, starter=True, data=None):
@@ -176,7 +179,7 @@ def _ctx(data):
 def clean(data):
     """Stored settings with anything that no longer validates dropped (aliases, categories, benchmarks)."""
     ctx = _ctx(data)
-    return {**data, "weights": W.parse(data.get("weights"), ctx), "caps": W.parse_caps(data.get("caps"), ctx),
+    return {**data, "chooser": _clean_chooser(data), "weights": W.parse(data.get("weights"), ctx), "caps": W.parse_caps(data.get("caps"), ctx),
             "floors": W.parse_floors(data.get("floors"), ctx),
             "current_models": {a: m for a, m in (data.get("current_models") or {}).items() if a in data["alias_defs"] and m},
             "routes": {a: r for a, r in (data.get("routes") or {}).items() if a in data["alias_defs"] and isinstance(r, dict)},
@@ -195,7 +198,7 @@ def public_settings(ws, data, ver):
     data = clean(data)
     hook = data.get("webhook") or {}
     return {"alias_defs": data["alias_defs"], "weights": data["weights"], "caps": data["caps"],
-            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "version": ver,
+            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "chooser": data["chooser"], "version": ver,
             "webhook": {"url": hook.get("url") or "", "secret_hint": (hook.get("secret") or "")[-4:], "has_secret": bool(hook.get("secret"))}}
 
 
@@ -243,6 +246,11 @@ def remove_alias(ws, name):
         raise KeyError(name)
     for k in ("alias_defs", "weights", "caps", "floors", "current_models", "routes"):
         data.setdefault(k, {}).pop(name, None)
+    ch = data.get("chooser") if isinstance(data.get("chooser"), dict) else {}
+    (ch.get("modes") or {}).pop(name, None)
+    if ch.get("default_mode") == name:
+        ch["default_mode"] = None  # falls back to the preset Default
+    data["chooser"] = {"default_mode": ch.get("default_mode"), "modes": ch.get("modes") or {}}
     ver = _put(ws["id"], data)
     recompute(ws)
     return data, ver
@@ -296,6 +304,323 @@ def set_approved_providers(ws, raw):
     recompute(ws)
     db.event("providers.updated", ws["id"], approved=data["approved_providers"])
     return data, ver
+
+
+# ── Chooser modes (see docs/CHOOSER_MODES.md) ────────────────────────────────────────
+# A mode is an alias plus Chooser settings stored under data["chooser"]["modes"][alias]:
+# {"tradeoff": {...}|None, "constraints": {...}, "options": {...}}; each group is stored only when it was set.
+REASONING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+LIST_CONSTRAINTS = ("models", "exclude_models", "vendors", "exclude_vendors", "countries", "exclude_countries")
+ALIAS_CONSTRAINTS = ("max_blended_cost", "min_context", "require_tools", "reasoning", "free")  # live in the alias definition
+MAX_LIST = 200
+DEFAULT_MODE = "Default"
+OPTION_DEFAULTS = {"reasoning_effort": "auto", "max_reasoning_effort": None, "min_switch_gain": None, "sufficiency": "auto"}
+CONSTRAINT_DEFAULTS = {"max_blended_cost": None, "min_context": None, "require_tools": None, "reasoning": None, "free": None,
+                       **{k: [] for k in LIST_CONSTRAINTS}, "max_cost_per_request": None, "providers": None}
+
+
+class ModeExists(Exception):
+    """POST /v1/choose/modes named a mode that exists, without overwrite (409)."""
+
+
+def _provider_universe(data):
+    ids = data.get("approved_providers")
+    if isinstance(ids, list):
+        return {i for i in ids if isinstance(i, str)}
+    cfg = load_config()
+    dep = providers.approved(cfg)
+    return dep if dep is not None else set(providers.catalog(cfg))
+
+
+def parse_mode_settings(raw, universe=None, strict=True):
+    """Validate {tradeoff?, constraints?, options?} (only the groups given are returned). strict raises ValueError
+    naming the field; otherwise (stored data) anything invalid is dropped."""
+    def bad(msg):
+        if strict:
+            raise ValueError(msg)
+    out = {}
+    if not isinstance(raw, dict):
+        bad("expected an object with tradeoff, constraints and options")
+        return out
+    for k in raw:
+        if k not in ("tradeoff", "constraints", "options"):
+            bad(f"unknown field {k!r}")
+    if "tradeoff" in raw:
+        try:
+            out["tradeoff"] = W.parse_tradeoff(raw["tradeoff"])
+        except ValueError as e:
+            bad(str(e))
+    if "constraints" in raw:
+        c = raw["constraints"]
+        good = {}
+        if c is not None and not isinstance(c, dict):
+            bad("constraints must be an object")
+            c = {}
+        for k, v in (c or {}).items():
+            if k in ALIAS_CONSTRAINTS:
+                continue  # set by the alias (performance mix, cost cap, context, requirements)
+            if k in LIST_CONSTRAINTS:
+                if not isinstance(v, list) or len(v) > MAX_LIST or not all(isinstance(x, str) and 0 < len(x.strip()) <= 120 for x in v):
+                    bad(f"constraints.{k} must be a list of at most {MAX_LIST} strings")
+                    continue
+                good[k] = list(dict.fromkeys(x.strip() for x in v))
+            elif k == "max_cost_per_request":
+                if v is not None and not W._num(v, 1_000_000):
+                    bad("constraints.max_cost_per_request must be a non-negative number (USD) or null")
+                    continue
+                good[k] = v
+            elif k == "providers":
+                if v is None:
+                    good[k] = None
+                    continue
+                if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                    bad("constraints.providers must be a list of provider ids or null")
+                    continue
+                ids = list(dict.fromkeys(x.strip().lower() for x in v if x.strip()))
+                out_of = [i for i in ids if universe is not None and i not in universe]
+                if out_of:
+                    bad(f"constraints.providers: {out_of[0]!r} is not an approved provider of this workspace")
+                    ids = [i for i in ids if i not in out_of]
+                good[k] = ids or None
+            else:
+                bad(f"unknown constraint {k!r}")
+        out["constraints"] = good
+    if "options" in raw:
+        o = raw["options"]
+        good = {}
+        if o is not None and not isinstance(o, dict):
+            bad("options must be an object")
+            o = {}
+        for k, v in (o or {}).items():
+            if k == "reasoning_effort":
+                if v in ("auto", "off") + REASONING_LEVELS:
+                    good[k] = v
+                else:
+                    bad("options.reasoning_effort must be auto, off, " + ", ".join(REASONING_LEVELS))
+            elif k == "max_reasoning_effort":
+                if v is None or v in REASONING_LEVELS:
+                    good[k] = v
+                else:
+                    bad("options.max_reasoning_effort must be null or one of " + ", ".join(REASONING_LEVELS))
+            elif k == "min_switch_gain":
+                if v is None or W._num(v, 100):
+                    good[k] = v
+                else:
+                    bad("options.min_switch_gain must be a number 0-100 or null")
+            elif k == "sufficiency":
+                if v in ("auto", "off") or W._num(v, 1):
+                    good[k] = v
+                else:
+                    bad("options.sufficiency must be auto, off or a number 0-1")
+            else:
+                bad(f"unknown option {k!r}")
+        out["options"] = good
+    return out
+
+
+def _clean_chooser(data):
+    ch = data.get("chooser") if isinstance(data.get("chooser"), dict) else {}
+    defs = data.get("alias_defs") or {}
+    universe = _provider_universe(data)
+    modes = {}
+    for name, m in (ch.get("modes") or {}).items():
+        if name in defs and isinstance(m, dict):
+            kept = parse_mode_settings(m, universe, strict=False)
+            if kept:
+                modes[name] = kept
+    dm = ch.get("default_mode")
+    if not (isinstance(dm, str) and (dm in defs or dm in presets())):
+        dm = None
+    return {"default_mode": dm, "modes": modes}
+
+
+def _find(names, name):
+    """The canonical spelling of `name` among names (any case), or None."""
+    low = (name or "").strip().lower() if isinstance(name, str) else ""
+    return next((n for n in names if n.lower() == low), None) if low else None
+
+
+def _default_model(name, ws, snap, routes, preset_pick=False):
+    """{model, provider, request_model, pinned} for a mode: the route primary (or pinned model), else the preset's top pick."""
+    from . import chooser  # late import: chooser must not import tenants
+    by = {m["id"]: m for m in (snap or {}).get("models", [])}
+    mid, pinned = None, False
+    r = (routes or {}).get(name)
+    if r and r.get("model"):
+        mid, pinned = r["model"], r.get("mode") == "pinned"
+    elif preset_pick and snap:
+        short = ((snap.get("alias_picks") or {}).get(name) or {}).get("shortlist") or []
+        mid = short[0] if short else None
+    m = by.get(mid)
+    if not m:
+        return None
+    via = m["cost"]["lowest"].get("via") or m["cost"]["lowest"].get("provider")
+    return {"model": mid, "provider": via, "request_model": chooser.request_model(mid, via), "pinned": pinned}
+
+
+def _mode_object(name, d, stored, source, default_name, model):
+    tradeoff = d.get("tradeoff") if isinstance(d.get("tradeoff"), dict) else (presets().get(d.get("preset") or name) or {}).get("tradeoff")
+    if "tradeoff" in stored:
+        tradeoff = stored["tradeoff"]
+    try:
+        tradeoff = W.parse_tradeoff(tradeoff)
+    except ValueError:
+        tradeoff = None
+    req = set(d.get("require") or [])
+    cons = {**CONSTRAINT_DEFAULTS, **{k: list(v) for k, v in CONSTRAINT_DEFAULTS.items() if isinstance(v, list)}}
+    cons.update(max_blended_cost=d.get("max_cost"), min_context=d.get("min_context"), require_tools=True if "tools" in req else None,
+                reasoning=True if "reasoning" in req else None, free=True if "free" in req else None)
+    cons.update(stored.get("constraints") or {})
+    return {"name": name, "note": d.get("note") or "", "source": source, "is_default": name == default_name,
+            "performance": {k: v for k, v in (d.get("weights") or {}).items() if v and v > 0},
+            "tradeoff": tradeoff, "constraints": cons, "options": {**OPTION_DEFAULTS, **(stored.get("options") or {})},
+            "default_model": model}
+
+
+def chooser_modes(ws):
+    """(default_mode name or None, [mode object]) for a workspace; a missing workspace (beta key) gets the presets only.
+    The preset `Default` is listed (source "preset") when the workspace has no alias of that name."""
+    cfg = presets()
+    snap = view_for(ws)
+    if ws is None:
+        names = list(cfg)
+        dm = _find(names, DEFAULT_MODE)
+        return dm, [_mode_object(n, cfg[n], {}, "preset", dm, _default_model(n, None, snap, None, True)) for n in names]
+    data = clean(get_settings(ws["id"])[0])
+    defs = effective_defs(data)
+    routes, _ = router.load(ws["id"])
+    if not routes and snap and defs:
+        recompute(ws, snap)
+        routes, _ = router.load(ws["id"])
+    virtual = [n for n in cfg if n == DEFAULT_MODE and _find(defs, n) is None]
+    all_names = virtual + list(defs)
+    dm = data["chooser"]["default_mode"] or _find(all_names, DEFAULT_MODE)
+    out = [_mode_object(n, cfg[n], {}, "preset", dm, _default_model(n, ws, snap, None, True)) for n in virtual]
+    out += [_mode_object(n, d, data["chooser"]["modes"].get(n) or {}, "workspace", dm, _default_model(n, ws, snap, routes)) for n, d in defs.items()]
+    return dm, out
+
+
+def set_chooser(ws, raw):
+    """PUT /api/workspace/chooser: {"default_mode"?, "modes"?: {name: {tradeoff?, constraints?, options?}}}. Per mode, the
+    groups given replace the stored ones. Settings for a virtual preset add that preset as an alias first."""
+    if not isinstance(raw, dict):
+        raise ValueError("expected an object with default_mode and modes")
+    for k in raw:
+        if k not in ("default_mode", "modes"):
+            raise ValueError(f"unknown field {k!r}")
+    data, _, _ = get_settings(ws["id"])
+    cfg = load_config()
+    universe = _provider_universe(data)
+    known = list(data["alias_defs"])
+    virtual = [n for n in cfg["aliases"] if n == DEFAULT_MODE and _find(known, n) is None]
+    parsed = {}
+    modes = raw.get("modes")
+    if modes is not None and not isinstance(modes, dict):
+        raise ValueError("modes must be an object of mode name to settings")
+    for name, m in (modes or {}).items():
+        canon = _find(known + virtual, name)
+        if canon is None:
+            raise ValueError(f"modes.{name}: unknown mode")
+        try:
+            parsed[canon] = parse_mode_settings(m, universe)
+        except ValueError as e:
+            raise ValueError(f"modes.{canon}: {e}") from None
+    dm = None
+    has_dm = "default_mode" in raw
+    if has_dm and raw["default_mode"] not in (None, ""):
+        dm = _find(known + virtual, raw["default_mode"])
+        if dm is None:
+            raise ValueError(f"default_mode: unknown mode {raw['default_mode']!r}")
+    for name in parsed:
+        if name in virtual:
+            add_alias(ws, name, preset=name)
+    data, _, _ = get_settings(ws["id"])
+    ch = _clean_chooser(data)
+    for name, groups in parsed.items():
+        ch["modes"][name] = {**ch["modes"].get(name, {}), **groups}
+    if has_dm:
+        ch["default_mode"] = dm
+    data["chooser"] = ch
+    ver = _put(ws["id"], data)
+    db.event("chooser.updated", ws["id"], modes=sorted(parsed), default_mode=ch["default_mode"])
+    return data, ver
+
+
+def save_mode(ws, raw):
+    """POST /v1/choose/modes: create (or, with overwrite, replace) a mode from {name, note?, base?, performance?, tradeoff?,
+    constraints?, options?, overwrite?}. Returns (mode object, created). Raises ModeExists, ValueError, plans.Upgrade."""
+    if not isinstance(raw, dict):
+        raise ValueError("expected an object")
+    name = raw.get("name")
+    if not isinstance(name, str) or not W.NAME_RE.match(name.strip()):
+        raise ValueError("name: mode names are 1-32 letters, digits, spaces, dots, dashes or underscores")
+    name = name.strip()
+    data, _, _ = get_settings(ws["id"])
+    cfg = load_config()
+    existing = _find(data["alias_defs"], name)
+    if existing and raw.get("overwrite") is not True:
+        raise ModeExists(f"There is already a mode called {existing}; send overwrite: true to replace it")
+    name = existing or name
+    d, stored = {}, {}
+    if raw.get("base"):
+        eff = effective_defs(data)
+        base = _find(list(eff) + list(cfg["aliases"]), raw["base"])
+        if base is None:
+            raise ValueError(f"base: unknown mode {raw['base']!r}")
+        src = eff.get(base) or cfg["aliases"][base]
+        d = {k: copy.deepcopy(v) for k, v in src.items() if k != "preset"}
+        stored = copy.deepcopy(clean(data)["chooser"]["modes"].get(base) or {})
+    if raw.get("note") is not None:
+        d["note"] = str(raw["note"])[:200]
+    perf = raw.get("performance")
+    if perf is not None:
+        if not isinstance(perf, dict):
+            raise ValueError("performance must be an object of dimension to weight")
+        unknown = [c for c in perf if c not in cfg["categories"]]
+        if unknown:
+            raise ValueError(f"performance: unknown dimension {unknown[0]!r}")
+        d["weights"] = dict(perf)
+    if not d.get("weights"):
+        raise ValueError("give the mode a performance mix (performance) or a base mode to copy")
+    c = raw.get("constraints")
+    if c is not None:
+        if not isinstance(c, dict):
+            raise ValueError("constraints must be an object")
+        if "max_blended_cost" in c:
+            d["max_cost"] = c["max_blended_cost"]
+        if "min_context" in c:
+            d["min_context"] = c["min_context"]
+        if any(k in c for k in ("require_tools", "reasoning", "free")):
+            req = set(d.get("require") or [])
+            for key, flag in (("require_tools", "tools"), ("reasoning", "reasoning"), ("free", "free")):
+                if key in c:
+                    (req.add if c[key] else req.discard)(flag)
+            d["require"] = [r for r in W.REQUIREMENTS if r in req]
+    groups = {k: raw[k] for k in ("tradeoff", "constraints", "options") if k in raw}
+    parsed = parse_mode_settings(groups, _provider_universe(data))
+    if "tradeoff" in parsed:
+        stored["tradeoff"] = parsed["tradeoff"]
+    for g in ("constraints", "options"):
+        if g in parsed:
+            stored[g] = {**(stored.get(g) or {}), **parsed[g]}
+    if existing:
+        d = {**{k: v for k, v in data["alias_defs"][existing].items() if k in ("preset", "min_share", "metric_weights")}, **d}
+    else:
+        plans.check_limit(ws, "aliases", len(data["alias_defs"]))
+        if len(data["alias_defs"]) >= W.MAX_ALIASES:
+            raise ValueError("Too many aliases")
+    data["alias_defs"][name] = W.parse_alias_def(name, d, cfg["categories"])
+    ch = data["chooser"] if isinstance(data.get("chooser"), dict) else {"default_mode": None, "modes": {}}
+    ch.setdefault("modes", {})
+    if stored:
+        ch["modes"][name] = stored
+    else:
+        ch["modes"].pop(name, None)
+    data["chooser"] = ch
+    _put(ws["id"], data)
+    recompute(ws)
+    db.event("mode.saved", ws["id"], mode=name, created=not existing)
+    return next(m for m in chooser_modes(ws)[1] if m["name"] == name), not existing
 
 
 def set_webhook(ws, url, rotate=False):

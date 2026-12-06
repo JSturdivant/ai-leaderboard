@@ -16,8 +16,9 @@ answer are kept in the workspace's **Chooser log** in the app for audit.
 * [How it works](#how-it-works)
 * [Quickstart (Hermes)](#quickstart-hermes)
 * [Plugin configuration](#plugin-configuration)
-* [Profiles and session preferences](#profiles-and-session-preferences)
+* [Chooser Modes and session preferences](#chooser-modes-and-session-preferences)
 * [API reference: `POST /v1/choose`](#api-reference-post-v1choose)
+* [Modes and plugin manifest endpoints](#modes-and-plugin-manifest-endpoints)
 * [Reasoning levels](#reasoning-levels)
 * [The Chooser log](#the-chooser-log)
 * [Cost model, switching and savings](#cost-model-switching-and-savings)
@@ -91,36 +92,49 @@ provider so the plugin can switch models in place.
 **1. Get an API key.** Create a workspace key under *Settings → API keys* (`mf_live_…`). For a quick trial, use the
 public beta key `mf_beta_public`. It is rate-limited per IP: 30 requests a minute, 1,000 a day.
 
-**2. Install the plugin.**
+**2. Install the plugin.** One line. The installer downloads the plugin from your League of Models server, checks its
+sha256, installs it into the active Hermes home, writes the key to that home's `.env`, and enables the plugin:
+
+```bash
+curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…
+```
+
+| Option | Effect |
+|---|---|
+| `--key KEY` | Your API key. Or set `MODELFIT_API_KEY`; with neither, the installer asks for it. |
+| `--profile NAME` | Install into the Hermes profile `~/.hermes/profiles/NAME`. Add `--create` to make the directory if it is missing. |
+| `--mode NAME` | Default Chooser mode for this Hermes home (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
+| `--no-auto-update` | Do not let the plugin update itself. By default it checks once a day. |
+| `--uninstall` | Remove the plugin and disable it. The key stays in `.env`. |
+| `--hermes-home DIR`, `--base-url URL` | Another Hermes home, or another server (default: the server the script came from). |
+
+The installer is safe to run again: it replaces the plugin atomically and never duplicates `.env` lines.
+
+Alternatives, if you prefer not to pipe a script to `sh`. Install from the repository:
 
 ```bash
 hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser
+echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env
+hermes plugins enable modelfit-chooser
 ```
 
-To install by hand instead, copy the directory into your Hermes home:
+Or copy the directory into your Hermes home by hand, then set the key and enable the plugin as above:
 
 ```bash
 cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
-**3. Set the key and enable the plugin.** Hermes plugins are opt-in.
-
-```bash
-echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env
-```
-
-```bash
-hermes plugins enable modelfit-chooser
-```
+**3. Restart Hermes**, or start a new session. The plugin loads on start.
 
 **4. Check it.** Start a session, ask for something, then run:
 
 ```
 /chooser explain
+/chooser modes
 ```
 
 ```
-League of Models Chooser v1.1.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.2.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -152,7 +166,13 @@ plugins:
       choose_every_call: true      # false: one decision per user turn, reused inside the tool loop
       providers: [openrouter]      # providers the agent may use (default: Hermes' current provider)
       pin_upstream: false          # OpenRouter only: prefer the cheapest upstream host the Chooser priced
-      profile: default             # default | a Picks alias (e.g. Cheap, Coding) | a name under profiles:
+      profile: default             # default | a Chooser mode or Picks alias (e.g. Coding, Cheap) | a local profile
+      mode_default: null           # Chooser mode sent when no profile is picked (null: the workspace default mode)
+      auto_update: true            # check daily for a newer plugin; a verified one loads on the next start
+      tradeoff:                    # optional: performance / cost / speed for every request (replaces automatic weights)
+        performance: 0.7
+        cost: 0.2
+        speed: 0.1
       weights:                     # optional; omit for automatic weights that follow task complexity
         performance: 0.6           # aliases accepted: quality, cost/price, speed, uptime ...
         cost: 0.3
@@ -202,9 +222,23 @@ plugins:
 | `MODELFIT_CHOOSER_COUNTRIES` / `_EXCLUDE_COUNTRIES` | `constraints.countries` / `exclude_countries` | `CN,RU` |
 | `MODELFIT_CHOOSER_MAX_REQUEST_USD` | `constraints.max_cost_per_request` | `0.05` |
 | `MODELFIT_CHOOSER_SESSION_BUDGET_USD` | `constraints.session_budget_usd` | `2` |
+| `MODELFIT_CHOOSER_DEFAULT_MODE` | `mode_default` | `Coding` |
+| `MODELFIT_CHOOSER_AUTO_UPDATE` | `auto_update` | `false` |
 | `MODELFIT_CHOOSER_VERBOSE` | `verbose` | `1` |
 
-The 1.0 names (`MODELFIT_ROUTER_*`) are read when the new ones are not set.
+The 1.0 names (`MODELFIT_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
+set it in `config.yaml`, or per session with `/chooser set tradeoff.cost=0.6`.
+
+**Modes sync.** The plugin keeps the workspace's Chooser modes locally. A background thread fetches
+`GET /v1/choose/modes` at start and then every `poll_seconds` (the server says 900; the plugin keeps the value between 60
+and 86400). It sends the stored `ETag`, so an unchanged workspace answers `304 Not Modified`. The last good answer is
+cached in `plugins/modelfit-chooser/.cache/modes.json`, so a session can start offline with the last known modes. The
+model-call path never waits for this sync.
+
+**Updates.** Once a day the plugin reads `GET /v1/choose/client` and compares versions. With `auto_update` on (the
+installer's default), a newer version is downloaded, its sha256 is checked against the manifest, and it is staged and
+swapped in; it loads on the next start. With `auto_update` off, `/chooser status` reports "update available" and does
+nothing else. A bad hash or tarball is discarded and the installed version stays.
 
 **Slash command:** `/chooser` shows status and savings. `/chooser explain` shows the last decision with its reason.
 `/chooser apply|advise|off` changes the mode for the running process, and `/chooser reset` clears the stats and the
@@ -215,16 +249,53 @@ Hermes can answer questions like "why did the model change?" or "how much have w
 
 ---
 
-## Profiles and session preferences
+## Chooser Modes and session preferences
+
+### Chooser Modes
+
+A **Chooser Mode** is a named way of choosing for one model slot (an "alias"). It combines the alias's benchmark mix and
+constraints with the Chooser settings. Edit modes in the web app's **Modes** tab. A mode has:
+
+* **Benchmark mix:** which task dimensions matter (coding, agentic, reasoning, chat, and so on).
+* **Tradeoff:** how much performance, cost and speed each count, or automatic (by task complexity).
+* **Constraints:** model, vendor and country lists, cost caps, and the providers the mode may use.
+* **Options:** reasoning level, sufficiency (how much performance is enough; see [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md)),
+  and the minimum gain for a switch.
+* **Default model:** the alias's current route primary (its #1 pick, or the pinned model). A Hermes model alias resolves
+  to it, and an agent that does not ask the Chooser uses it.
+* **Default mode (star):** the mode that applies when a request names none.
+
+The server applies the **default mode** (`chooser.default_mode`) to every `/v1/choose` call that names no `mode` or
+`profile`, so an agent with no configuration already gets one. A workspace without a default mode gets the built-in
+preset **Default**, a balanced coding, reasoning and chat mix. A request can turn modes off for one call with
+`"mode": "none"`.
+
+In a Hermes session (the same works through the `chooser_preferences` tool):
+
+| Command | Effect |
+|---|---|
+| `/chooser <mode>` or `/chooser mode <name>` | Use a workspace mode for this session, e.g. `/chooser coding`. |
+| `/chooser modes` | List the workspace's modes, with the default marked. |
+| `/chooser default` | Go back to the workspace default mode. |
+| `/chooser save <name> [note] [--overwrite]` | Save this session's effective settings as a new mode (`POST /v1/choose/modes`) and switch to it. An existing name is refused unless `--overwrite` is given. |
+| `/chooser set tradeoff.cost=0.6 options.sufficiency=0.5` | Change the tradeoff or sufficiency for this session. Sufficiency is `auto`, `off`, or a number from 0 to 1 (1 always asks for the best model). |
+
+Subcommands (`show`, `set`, `explain`, and so on) always win over a mode with the same name.
+
+The agent has the same actions in the `chooser_preferences` tool: `mode` (with `mode`), `modes`, `save_mode` (with
+`name`, `note`, `overwrite`), and `profile`, `profiles`, `set`, `unset`, `show`, `clear`.
+
+### Profiles
 
 Each request's settings are built in three layers. Later layers win, key by key:
 
 1. **default**: the plugin configuration above.
-2. **profile**: either a **Picks alias** of your workspace (`Free`, `Cheap`, `Daily`, `Big`, `Jumbo`, `Thinking`,
-   `Coding`, `Task` and any you created), or a **local profile** from `profiles:` in the config. A Picks profile is
-   sent by name (`"profile": "Cheap"`), and the server applies that alias's performance mix, cost cap
-   (`max_blended_cost`) and requirements (free, tool use, reasoning, minimum context). It always matches what you
-   see on the Picks tab, edits included. Your config's constraints still apply on top of it.
+2. **profile**: a **local profile** from `profiles:` in the config, or a **Picks alias** of your workspace (`Free`,
+   `Cheap`, `Daily`, `Big`, `Jumbo`, `Thinking`, `Coding`, `Task` and any you created), sent by name
+   (`"profile": "Cheap"`). A Picks alias applies that alias's performance mix, cost cap (`max_blended_cost`) and
+   requirements (free, tool use, reasoning, minimum context), and always matches the Picks tab, edits included. A local
+   profile with the same name as a mode is applied locally and the mode is not sent. Your config's constraints still
+   apply on top.
 3. **custom**: overrides for **the current session only**. They are kept in memory and dropped when the session
    ends or resets.
 
@@ -273,8 +344,11 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `constraints` | object | See below. |
 | `weights` | object | Factor weights, normalised: `performance`, `savings` (alias `cost`), `latency`, `reliability`, `context`, `recency`. Dimension names (`coding`, `agentic`, `reasoning`, `math`, `chat`, `multimodal`, `enterprise`) at the top level set the performance mix. Omitted: automatic, by task complexity. |
 | `performance` | object | An explicit benchmark mix, e.g. `{"coding": 0.7, "reasoning": 0.3}`. It overrides the classifier's mix. |
+| `mode` | string | A Chooser mode name (any case), `"default"` for the workspace's default mode, or `"none"` for no mode. Wins over `profile`. With neither `mode` nor `profile`, the default mode applies. A mode supplies its performance mix, tradeoff, constraints and options wherever the request does not set them. See [CHOOSER_MODES.md](CHOOSER_MODES.md). |
+| `tradeoff` | object | `{"performance", "cost", "speed"}`, non-negative, normalised. Sets the weights of performance, savings and latency and replaces them over `weights`; other `weights` keys are kept. Omitted: the mode's tradeoff, or automatic by task complexity. |
 | `profile` | string | `default`, or the name of a Picks alias (any case). The alias supplies `performance`, `constraints.max_blended_cost`, `min_context`, `free`, `require_tools` and `reasoning` wherever the request does not set them itself. `GET /v1/choose/profiles` lists them. |
 | `options` | object | `min_switch_gain` (default 2), `mid_turn_switch_gain` (default 8), `alternatives` (0–10, default 3), `explain` (default true), `horizon_turns`, `reasoning_effort` (`auto` default, `off`, or a level), `max_reasoning_effort` (a level). |
+| `options.sufficiency` | `auto` (default), `off`, or a number from 0 to 1. How much performance is enough before cost decides: 1 always asks for the best model, `off` ranks on raw performance. See [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 | `agent` | string \| object | Client identification, e.g. `{"name": "hermes", "version": "0.19.0"}`. Used for analytics only. |
 
 `metadata`:
@@ -352,6 +426,13 @@ field is optional. `POST /v1/select`, the original name, is an alias.
   "constraints": {"providers": ["openrouter"], "candidates": 31, "excluded": {"country_filter": 40, "needs_tool_use": 12},
                   "budget_remaining_usd": null, "switch_gain_threshold": 2.0, "auto_quality_floor": null},
   "profile": null,
+  "mode": {"name": "Coding", "source": "workspace", "is_default": true, "selected_by": "default",
+           "applied": {"performance": {"coding": 0.75, "agentic": 0.25}, "tradeoff": {"performance": 0.7, "cost": 0.2, "speed": 0.1}},
+           "default_model": {"model": "qwen/qwen3-coder", "provider": "openrouter", "request_model": "qwen/qwen3-coder", "pinned": false}},
+  "fit": {"mix_basis": "blend", "weights_basis": "mode",
+          "sufficiency": {"mode": "auto", "strictness": null, "required_share": 0.8, "target": 70.2,
+                          "chosen_performance": 74.1, "meets_target": true, "best_performance": 80.2, "savings_vs_best_usd": 0.00069},
+          "…": "…"},
   "weights": {"performance": 0.6, "savings": 0.3, "latency": 0.1},
   "assumptions": {"input_tokens": 3207, "output_tokens": 800, "conversation": {"prefix_tokens": 3190, "…": "…"}},
   "market_data_at": "2026-12-04T09:30:00Z",
@@ -375,6 +456,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `savings.switching_cost_usd` | What leaving a warm cache costs on the first turn: the new model's cold price minus what it would cost with the same prefix cached. Already included in `cost` and the savings. |
 | `savings.breakeven_turn` | The first turn at which switching is cumulatively cheaper than staying. `null` if it never is within 50 turns. |
 | `alternatives` | The next best models. |
+| `mode` | The mode that applied, or `null`: `name`, `source` (`workspace`, `preset` or `picks`), `is_default`, `selected_by` (`request` when named, `default` when the default mode applied), `applied` (what the mode set) and `default_model`. |
+| `fit` | How the performance mix and the sufficiency bar were set: `mix_basis` (`blend`, `triage` or `request`), `weights_basis` (`tradeoff`, `weights`, `mode` or `auto`), and `sufficiency` (`required_share`, `target`, `chosen_performance`, `meets_target`, `best_performance`, `savings_vs_best_usd`). The formulas are in [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 
 **Errors:** `400` names the bad field, including an unknown `profile` (`{"error": "constraints.providers: …", "field": "constraints.providers"}`). `401`:
 missing or invalid key. `413`: body over 8 MB. `429`: rate limit (workspace keys: 120/min burst plus the plan's daily
@@ -391,6 +474,19 @@ curl -s https://modelfit.ai/v1/choose \
 
 `GET /v1/choose/profiles` returns `{"object": "list", "data": [...]}`: `default` first, then each Picks alias with
 `max_blended_cost`, `min_context`, `free`, `require_tools`, `reasoning`, `performance` and its note.
+
+---
+
+## Modes and plugin manifest endpoints
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET /v1/choose/modes` | API key (the beta key sees the presets only) | The workspace's modes and default mode: `{"object": "list", "default_mode", "data": [mode…], "poll_seconds": 900, "client": {…}}`. Sends an `ETag`; answers `304` to a matching `If-None-Match`. The plugin polls it. |
+| `POST /v1/choose/modes` | Workspace key (the beta key gets `403`) | Save a mode from an agent: `{"name", "note"?, "base"?, "performance"?, "tradeoff"?, "constraints"?, "options"?, "overwrite"?}`. `base` copies an existing mode first. Creates the alias if it is new (plan limits apply). Returns `201` and the mode. `409` when the name exists and `overwrite` is not true. |
+| `GET /v1/choose/client` | None | The plugin manifest: `{"name", "version", "min_hermes", "tarball": {"url", "sha256"}, "files": [{"path", "sha256"}]}`. The installer and the auto-update read it. |
+
+`GET /install/hermes` serves the one-line installer with this server's address filled in. The tarball of the plugin
+is at `GET /downloads/modelfit-chooser.tar.gz`. Full field reference: [CHOOSER_MODES.md](CHOOSER_MODES.md).
 
 ---
 
@@ -418,8 +514,9 @@ or `high`; Google: `low`…`high`; OpenAI, OpenRouter, Nous Portal: `minimal`…
 
 **Cost.** Thinking tokens are estimated as a multiple of the expected answer: minimal 0.25×, low 0.75×, medium 2×,
 high 4×, xhigh 6×, capped at 32k tokens. They are priced at the output rate and added to `cost` (and to the
-incumbent and default at the same level, so the savings compare like with like). Ranking happens before this step,
-so a reasoning model's thinking does not yet count against it in the score.
+incumbent and default at the same level, so the savings compare like with like). Thinking tokens are part of ranking
+too: they count in each model's expected cost, in the `max_cost_per_request` and session-budget caps, in the speed
+score, and in the stay-or-switch decision.
 
 **In Hermes.** In `apply` mode on OpenRouter or Nous Portal, the plugin sets `extra_body.reasoning` to
 `{"enabled": true, "effort": <level>}` (the same field Hermes' own `reasoning_effort` setting uses), even when the

@@ -22,11 +22,15 @@ never holds your provider keys.
   lists, cost caps, a session budget), weights or a profile (any Picks alias), and the session's incumbent model. The
   answer includes the expected cost (thinking tokens included) and the savings against the incumbent and the default
   model, with prompt-cache switching costs priced in. It is decided locally (NLP triage plus a cost model, no LLM) in
-  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. The `modelfit-chooser`
-  plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before every model call, applies the choice in
-  place on OpenRouter and Nous Portal, and takes per-session preferences (`/chooser profile Coding`,
-  `/chooser set weights.cost=0.7`). Docs: [docs/HERMES.md](docs/HERMES.md).
-* **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current.
+  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. **Chooser Modes** (the
+  Modes tab) are named setups for each alias: a benchmark mix, a performance/cost/speed tradeoff, constraints, and a
+  sufficiency bar (how much performance is enough before cost decides). One mode is the workspace default, and it applies
+  when a request names none. The `modelfit-chooser` plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before
+  every model call, applies the choice in place on OpenRouter and Nous Portal, and takes per-session preferences
+  (`/chooser coding`, `/chooser save`, `/chooser set tradeoff.cost=0.6`). Install it with one line:
+  `curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…`. Docs: [docs/HERMES.md](docs/HERMES.md).
+* **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current. An alias's
+  current route is the default model of its Chooser mode.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
 * **Blog & Showdown:** `/league`, public and free, both linked from the main nav. **Blog** (`/league/blog`): live-generated posts on current
@@ -93,7 +97,7 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 | `integrations/hermes/modelfit-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
 | `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md) |
 
 Public API reference: `/docs` on any running instance.
 

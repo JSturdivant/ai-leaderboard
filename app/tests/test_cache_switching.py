@@ -37,6 +37,19 @@ class SimulateTests(unittest.TestCase):
         _, cached = convcost.simulate(chan(1.0, 0.0, cr=0.1), 500, 10, 0, 1, warm_tokens=500)
         self.assertEqual(cached, 0)  # below the minimum cacheable size
 
+    def test_thinking_tokens_bill_as_output_but_skip_the_history(self):
+        per, _ = convcost.simulate(chan(1.0, 2.0), prefix=10_000, new=100, out=500, turns=2, think=1000)
+        self.assertAlmostEqual(per[0], (10_100 * 1.0 + 1500 * 2.0) / 1e6)
+        self.assertAlmostEqual(per[1], ((10_100 + 500 + 100) * 1.0 + 1500 * 2.0) / 1e6)  # the reply joins, the thinking does not
+        bd = convcost.breakdown(chan(1.0, 2.0), 10_000, 100, 500, think=1000)
+        self.assertEqual(bd["tokens"]["reasoning"], 1000)
+        self.assertAlmostEqual(sum(bd["usd"].values()), per[0])
+        self.assertNotIn("reasoning", convcost.breakdown(chan(1.0, 2.0), 10_000, 100, 500)["usd"])
+        chans = {"a": [{**chan(1.0, 9.0, provider="A"), "via": "a"}], "b": [{**chan(1.5, 1.0, provider="B"), "via": "b"}]}
+        self.assertEqual(convcost.best_channel(chans, 1000, 0, 10, 1)["provider"], "A")
+        heavy = convcost.best_channel(chans, 1000, 0, 10, 1, think=lambda c: 5000 if c["via"] == "a" else 100)
+        self.assertEqual((heavy["provider"], heavy["think"]), ("B", 100))  # thinking can make the output-cheap channel win
+
     def test_long_context_tier(self):
         tier = {"min_prompt": 100_000, "in": 2.0, "out": 4.0, "cache_read": 0.2, "cache_write": None}
         per, _ = convcost.simulate(chan(1.0, 2.0, cr=0.1, tier=tier), 150_000, 0, 1000, 1)

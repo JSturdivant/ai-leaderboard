@@ -17,14 +17,17 @@ The Chooser only recommends; the request always goes from Hermes to the provider
 """
 
 import copy
+import hashlib
 import http.client
+import io
 import json
 import os
+import tarfile
 import threading
 import time
 import urllib.parse
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CLIENT = f"modelfit-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -51,13 +54,14 @@ FIELDS = {
                     "min_context": INT, "max_cost_per_request": NUM, "max_input_cost": NUM, "max_output_cost": NUM,
                     "max_blended_cost": NUM, "session_budget_usd": NUM, "min_performance": NUM, "min_reliability": NUM,
                     "max_age_days": INT},
-    "options": {"min_switch_gain": NUM, "mid_turn_switch_gain": NUM, "alternatives": INT, "horizon_turns": INT,
+    "options": {"min_switch_gain": NUM, "sufficiency": TEXT, "mid_turn_switch_gain": NUM, "alternatives": INT, "horizon_turns": INT,
                 "reasoning_effort": ("auto", "off") + EFFORTS, "max_reasoning_effort": EFFORTS},
     "weights": {k: NUM for k in ("performance", "savings", "latency", "reliability", "context", "recency", "quality",
                                  "cost", "price", "speed", "uptime", "coding", "agentic", "reasoning", "math", "chat",
                                  "multimodal", "enterprise")},
     "performance": {k: NUM for k in ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")},
-    "session": {"profile": TEXT, "task": TEXT, "mode": MODES + tuple(MODE_ALIASES), "every_call": BOOL},
+    "tradeoff": {"performance": NUM, "cost": NUM, "speed": NUM},
+    "session": {"profile": TEXT, "chooser_mode": TEXT, "task": TEXT, "mode": MODES + tuple(MODE_ALIASES), "every_call": BOOL},
 }
 CAPS = ("max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost", "session_budget_usd")
 SHORTCUTS = {"budget": "constraints.session_budget_usd", "max_cost": "constraints.max_cost_per_request",
@@ -98,7 +102,8 @@ def resolve_key(key):
     key = SHORTCUTS.get(key.strip().lower(), key.strip().lower())
     if "." in key:
         group, field = key.split(".", 1)
-        group = {"constraint": "constraints", "option": "options", "weight": "weights"}.get(group, group)
+        group = {"constraint": "constraints", "option": "options", "weight": "weights",
+                 "trade-off": "tradeoff"}.get(group, group)
         if group in FIELDS and field in FIELDS[group]:
             return group, field
         raise PrefError(f"unknown setting {key!r}")
@@ -159,14 +164,14 @@ def parse_assignments(text):
 
 
 def _empty_layer():
-    return {"constraints": {}, "options": {}, "weights": {}, "performance": {}, "session": {}}
+    return {"constraints": {}, "options": {}, "weights": {}, "performance": {}, "tradeoff": {}, "session": {}}
 
 
 def layer_from_dict(d, where="profile"):
     """A profile dict from the config (constraints/options/weights/performance + top-level shortcuts) -> a layer."""
     layer = _empty_layer()
     for k, v in (d or {}).items():
-        if k in ("constraints", "options", "weights", "performance") and isinstance(v, dict):
+        if k in ("constraints", "options", "weights", "performance", "tradeoff") and isinstance(v, dict):
             for f, val in v.items():
                 if f not in FIELDS[k]:
                     raise PrefError(f"{where}: unknown setting {k}.{f}")
@@ -202,6 +207,11 @@ class Config:
             if _env(env, envname):
                 self.constraints[key] = float(_env(env, envname))
         self.weights = dict(cfg.get("weights") or {}) or None
+        self.tradeoff = dict(cfg.get("tradeoff") or {}) or None
+        # 1.2: server-side modes. mode_default = what to send when the user picked nothing (else the server decides)
+        self.mode_default = (_env(env, "DEFAULT_MODE", legacy=False) or cfg.get("mode_default") or "").strip() or None
+        self.auto_update = _truthy(_env(env, "AUTO_UPDATE", legacy=False) or cfg.get("auto_update", False))
+        self.cache_dir = cfg.get("cache_dir") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
         self.performance = dict(cfg.get("performance") or {}) or None
         self.options = dict(cfg.get("options") or {})
         if _env(env, "REASONING", legacy=False):
@@ -237,22 +247,31 @@ def effective(config, session=None):
     Returns a dict with constraints, options, weights, performance, task, mode, every_call, profile and
     server_profile (a Picks alias name for the API to resolve, or None)."""
     prefs = (session.prefs if session else None) or _empty_layer()
-    name = prefs["session"].get("profile") or config.profile or "default"
+    picked = prefs["session"].get("chooser_mode") or prefs["session"].get("profile")
+    cfg_pick = config.profile if (config.profile or "default").lower() != "default" else config.mode_default
+    name = picked or cfg_pick or "default"
+    source = "session" if picked else ("config" if cfg_pick else "server default")
     local = config.local_profile(name)
     base = {"constraints": dict(config.constraints), "options": dict(config.options),
-            "weights": dict(config.weights or {}), "performance": dict(config.performance or {})}
+            "weights": dict(config.weights or {}), "performance": dict(config.performance or {}),
+            "tradeoff": dict(config.tradeoff or {})}
     out = copy.deepcopy(base)
     for layer in (local, prefs):
         if not layer:
             continue
-        for g in ("constraints", "options", "weights", "performance"):
+        for g in ("constraints", "options", "weights", "performance", "tradeoff"):
             out[g].update(layer.get(g) or {})
     sess = {**((local or {}).get("session") or {}), **prefs["session"]}
     out["task"] = sess.get("task")
     out["mode"] = norm_mode(sess.get("mode"), config.mode) if sess.get("mode") else config.mode
     out["every_call"] = sess["every_call"] if "every_call" in sess else config.every_call
     out["profile"] = name
+    # what goes in the request's `mode`: a server mode name, "default" (the user went back to the workspace default),
+    # or None (nothing picked: the server applies the workspace default mode anyway)
     out["server_profile"] = None if local or name.lower() == "default" else name
+    out["server_mode"] = out["server_profile"] or ("default" if picked and not local else None)
+    out["mode_source"] = source if not local else "local profile"
+    out["picked"] = bool(picked)
     return out
 
 
@@ -370,7 +389,8 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         "constraints": constraints or None,
         "weights": eff["weights"] or None,
         "performance": eff["performance"] or None,
-        "profile": eff["server_profile"],
+        "mode": eff["server_mode"],
+        "tradeoff": eff["tradeoff"] or None,
         "task": eff["task"],
         "options": {"explain": False, "alternatives": 2, **eff["options"]},
         "agent": {"name": agent, "version": agent_version, "client": CLIENT},
@@ -418,6 +438,36 @@ class ChooserClient:
             except Exception:
                 pass
         self._local.conn = None
+
+    def breaker_open(self):
+        return time.time() < self._open_until
+
+    def request(self, method, path, body=None, headers=None, auth=True, timeout=None):
+        """One request on a fresh connection (background and command use, never the model-call path).
+        Returns (status, lowercase headers dict, raw bytes); raises on network errors."""
+        h = {"User-Agent": CLIENT, **(headers or {})}
+        if auth:
+            h["Authorization"] = f"Bearer {self.config.api_key}"
+        data = None
+        if body is not None:
+            data = json.dumps(body, separators=(",", ":"), default=str).encode()
+            h["Content-Type"] = "application/json"
+        cls = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
+        c = cls(self.host, self.port, timeout=timeout or max(self.config.timeout, 5.0))
+        try:
+            c.request(method, self.prefix + path if path.startswith("/") else path, body=data, headers=h)
+            r = c.getresponse()
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+        finally:
+            c.close()
+
+    def save_mode(self, body):
+        """POST /v1/choose/modes -> (status, parsed json or {}). Raises on network errors."""
+        status, _, raw = self.request("POST", "/v1/choose/modes", body=body)
+        try:
+            return status, json.loads(raw or b"{}")
+        except ValueError:
+            return status, {}
 
     def profiles(self):
         """GET /v1/choose/profiles: [{"name", "source", ...}] or None. Used by /chooser profiles (not per call)."""
@@ -601,3 +651,232 @@ def apply_decision(config, request, decision, provider, mode=None):
             extra["provider"] = {"order": [decision["upstream"]], "allow_fallbacks": True}
             new["extra_body"] = extra
     return new if changed else None
+
+
+# ── thin client: modes synced from the server, daily code-update check ─────────────────
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _write_json(path, obj):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+class ModesSync:
+    """GET /v1/choose/modes with ETag, cached on disk (<cache_dir>/modes.json) for offline starts. Never raises."""
+
+    def __init__(self, config, client, cache_dir=None):
+        self.config, self.client = config, client
+        self.cache_dir = cache_dir or config.cache_dir
+        self.data = None
+        self.etag = None
+        self.poll_seconds = 900
+        self.last_error = None
+        self.last_sync = None
+        self._load()
+
+    def _load(self):
+        d = _read_json(os.path.join(self.cache_dir, "modes.json"))
+        if isinstance(d, dict) and isinstance(d.get("data"), list):
+            self.data = d
+            self.poll_seconds = self._poll(d)
+            self.etag = (_read_json(os.path.join(self.cache_dir, "modes.etag.json")) or {}).get("etag")
+
+    @staticmethod
+    def _poll(d):
+        try:
+            return min(max(int(d.get("poll_seconds") or 900), 60), 86400)
+        except (TypeError, ValueError):
+            return 900
+
+    @property
+    def modes(self):
+        return (self.data or {}).get("data") or []
+
+    @property
+    def default_mode(self):
+        return (self.data or {}).get("default_mode")
+
+    def find(self, name):
+        n = (name or "").strip().lower()
+        return next((m for m in self.modes if str(m.get("name", "")).lower() == n), None) if n else None
+
+    def refresh(self, force=False):
+        """True when the modes are fresh (200 or 304)."""
+        if not self.config.api_key or (not force and self.client.breaker_open()):
+            return False
+        try:
+            headers = {"If-None-Match": self.etag} if self.etag and not force else {}
+            status, h, raw = self.client.request("GET", "/v1/choose/modes", headers=headers, timeout=10)
+            if status == 304:
+                self.last_sync, self.last_error = time.time(), None
+                return True
+            if status != 200:
+                self.last_error = f"modes: HTTP {status}"
+                return False
+            d = json.loads(raw)
+            if not isinstance(d, dict) or not isinstance(d.get("data"), list):
+                raise ValueError("unexpected modes body")
+            self.data, self.etag = d, h.get("etag")
+            self.poll_seconds = self._poll(d)
+            self.last_sync, self.last_error = time.time(), None
+            _write_json(os.path.join(self.cache_dir, "modes.json"), d)
+            _write_json(os.path.join(self.cache_dir, "modes.etag.json"), {"etag": self.etag})
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"modes: {e!r}"
+            return False
+
+
+def version_tuple(v):
+    out = []
+    for part in str(v or "0").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        out.append(int(digits) if digits else 0)
+    return tuple(out)
+
+
+def extract_tarball(raw, dest):
+    """Safely unpack a gzip tarball into dest (regular files only, no absolute paths or '..'). Returns the plugin
+    root (the single top directory if there is one)."""
+    os.makedirs(dest, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            parts = [p for p in m.name.split("/") if p not in ("", ".")]
+            if not parts:
+                continue
+            if m.name.startswith("/") or ".." in parts:
+                raise ValueError(f"unsafe path in tarball: {m.name}")
+            target = os.path.join(dest, *parts)
+            if m.isdir():
+                os.makedirs(target, exist_ok=True)
+            elif m.isreg():
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, "wb") as f:
+                    f.write(tf.extractfile(m).read())
+            else:
+                raise ValueError(f"unsupported entry in tarball: {m.name}")
+    tops = [n for n in os.listdir(dest)]
+    root = os.path.join(dest, tops[0]) if len(tops) == 1 and os.path.isdir(os.path.join(dest, tops[0])) else dest
+    for need in ("__init__.py", "client.py", "plugin.yaml"):
+        if not os.path.exists(os.path.join(root, need)):
+            raise ValueError(f"tarball lacks {need}")
+    return root
+
+
+def install_tree(src, dst):
+    """Copy src over dst file by file (atomic replace each), dropping files that no longer exist. Keeps dot-dirs
+    (.cache) and __pycache__."""
+    keep = set()
+    for base, dirs, files in os.walk(src):
+        rel = os.path.relpath(base, src)
+        for f in files:
+            r = os.path.normpath(os.path.join(rel, f))
+            keep.add(r)
+            target = os.path.join(dst, r)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(os.path.join(base, f), "rb") as a, open(target + ".new", "wb") as b:
+                b.write(a.read())
+            os.replace(target + ".new", target)
+    for base, dirs, files in os.walk(dst):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+        for f in files:
+            r = os.path.normpath(os.path.join(os.path.relpath(base, dst), f))
+            if r not in keep and not f.endswith(".new"):
+                try:
+                    os.remove(os.path.join(base, f))
+                except OSError:
+                    pass
+
+
+class Updater:
+    """Once a day: GET /v1/choose/client. A newer version is only noted, or (auto_update) downloaded, sha256-verified
+    and swapped into the plugin dir; the new code loads on the next Hermes start. Never raises."""
+
+    CHECK_SECONDS = 86400
+
+    def __init__(self, config, client, plugin_dir=None, cache_dir=None):
+        self.config, self.client = config, client
+        self.plugin_dir = plugin_dir or os.path.dirname(os.path.abspath(__file__))
+        self.cache_dir = cache_dir or config.cache_dir
+        self.available = None      # newer version string, when one exists and is not yet installed
+        self.installed = None      # version staged/swapped in by auto-update (loads on next start)
+        self.last_error = None
+        self._state = os.path.join(self.cache_dir, "client_check.json")
+
+    def due(self, now=None):
+        last = (_read_json(self._state) or {}).get("at") or 0
+        return (now or time.time()) - last >= self.CHECK_SECONDS
+
+    def maybe_check(self):
+        if self.config.api_key and not self.client.breaker_open() and self.due():
+            self.check()
+
+    def check(self):
+        try:
+            status, _, raw = self.client.request("GET", "/v1/choose/client", auth=False, timeout=10)
+            if status != 200:
+                raise ValueError(f"HTTP {status}")
+            manifest = json.loads(raw)
+            _write_json(self._state, {"at": time.time(), "latest": manifest.get("version")})
+            latest = manifest.get("version")
+            if version_tuple(latest) <= version_tuple(VERSION) or latest == self.installed:
+                self.available = None
+                return None
+            self.available = latest
+            if self.config.auto_update:
+                self.apply(manifest)
+            return latest
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"update check: {e!r}"
+            return None
+
+    def apply(self, manifest):
+        """Download, verify, stage under .cache/update and swap. Raises ValueError on a bad hash or tarball."""
+        tb = manifest.get("tarball") or {}
+        want = str(tb.get("sha256") or "").lower()
+        if not tb.get("url") or not want:
+            raise ValueError("manifest has no tarball url/sha256")
+        status, _, raw = self.client.request("GET", tb["url"], auth=False, timeout=30)
+        if status != 200:
+            raise ValueError(f"tarball HTTP {status}")
+        got = hashlib.sha256(raw).hexdigest()
+        if got != want:
+            raise ValueError(f"tarball sha256 mismatch (expected {want[:12]}…, got {got[:12]}…)")
+        stage = os.path.join(self.cache_dir, "update", str(manifest.get("version")))
+        import shutil
+        shutil.rmtree(stage, ignore_errors=True)
+        root = extract_tarball(raw, stage)
+        install_tree(root, self.plugin_dir)
+        shutil.rmtree(os.path.join(self.cache_dir, "update"), ignore_errors=True)
+        self.installed, self.available = manifest.get("version"), None
+        return self.installed
+
+
+def start_background(sync, updater, stop=None):
+    """Daemon thread: sync modes now and every poll_seconds; check for code updates daily."""
+    stop = stop or threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                sync.refresh()
+                updater.maybe_check()
+            except Exception:  # noqa: BLE001
+                pass
+            stop.wait(sync.poll_seconds)
+
+    t = threading.Thread(target=loop, name="modelfit-chooser-sync", daemon=True)
+    t.start()
+    return stop
