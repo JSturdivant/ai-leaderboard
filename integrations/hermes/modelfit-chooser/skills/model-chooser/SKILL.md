@@ -1,6 +1,6 @@
 ---
 name: model-chooser
-description: Explains the League of Models Chooser plugin that picks the model and reasoning level for each of your LLM calls, and how the user can check savings or change its preferences. Load when the user asks which model is answering, why the model changed, how much it saved, or wants cheaper/faster/smarter models, a different profile, or to restrict models, providers, countries or cost.
+description: Explains the League of Models Chooser plugin that picks the model and reasoning level for each of your LLM calls, and how the user can check savings or change its preferences. Load when the user asks which model is answering, why the model changed, how much it saved, or wants cheaper/faster/smarter models, a different mode or profile, or to restrict models, providers, countries or cost.
 ---
 
 # League of Models Chooser
@@ -23,17 +23,24 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
 - **Savings:** `/chooser` shows calls, switches, realized spend, and savings against the configured default model
   (the same token counts priced at the default model's rates). Every request and answer is also in the Chooser
   log in the League of Models app.
-- **Preferences for this session only:** `/chooser profile Cheap` uses one of the workspace's Picks aliases
-  (`/chooser profiles` lists them), `/chooser set weights.cost=0.7 options.reasoning_effort=low` changes single
-  settings, `/chooser show` shows what applies, and `/chooser clear` drops the session's overrides. They end with
-  the session.
+- **Modes:** the workspace defines named Chooser modes (a performance mix, a cost/speed tradeoff, caps and
+  exclusions). With nothing chosen, the workspace's default mode applies. `/chooser modes` lists them with their
+  default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back.
+  `/chooser save <name> [note]` saves this session's current settings as a new mode (add `--overwrite` to replace one)
+  and switches to it.
+- **Preferences for this session only:** `/chooser set tradeoff.cost=0.6 options.reasoning_effort=low` changes single
+  settings (`weights.*`, `constraints.*`, `options.*`, `tradeoff.*`), `/chooser show` shows what applies and why, and
+  `/chooser clear` drops the session's overrides. They end with the session.
 - **When the user asks you in plain words** ("use cheaper models for the rest of this chat", "only European
   models", "think harder"), call the `chooser_preferences` tool, for example with
-  `{"action": "set", "settings": {"weights.cost": 0.7}}`, `{"action": "profile", "profile": "Coding"}` or
+  `{"action": "set", "settings": {"weights.cost": 0.7}}`, `{"action": "mode", "mode": "Coding"}`, `{"action": "modes"}` (list them),
+  `{"action": "save_mode", "name": "Mine", "note": "..."}` (only when the user asks to keep these settings as a mode) or
   `{"action": "set", "settings": {"options.reasoning_effort": "high"}}`. It changes this session only and cannot
   loosen the caps and exclusions in config.yaml. Only use it when the user asks.
 - **Turn it off or advisory-only:** `/chooser off`, `/chooser advise` (recommend, never switch), `/chooser apply`.
   These last for the running process. For a permanent change, set `mode` in config.
+- **Updates:** the plugin syncs modes in the background and checks once a day for a newer version; `/chooser status`
+  shows "update available" when auto-update is off.
 - **Permanent defaults:** `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml`:
 
 ```yaml
@@ -42,7 +49,9 @@ plugins:
   entries:
     modelfit-chooser:
       mode: apply                 # apply | advise | off
-      profile: default            # default, a Picks alias (e.g. Cheap), or a name under profiles:
+      mode_default: Coding        # optional: a mode to send when the user picked none (else the workspace default)
+      auto_update: true           # fetch newer plugin versions (checked daily)
+      profile: default            # default, a Chooser mode (e.g. Cheap), or a name under profiles:
       providers: [openrouter]     # providers the agent may use
       weights: {performance: 0.6, cost: 0.3, latency: 0.1}
       constraints:
