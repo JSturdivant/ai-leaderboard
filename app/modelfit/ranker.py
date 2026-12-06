@@ -56,11 +56,12 @@ NEUTRAL = 50.0
 CTX_LO, CTX_HI = 8_000, 2_000_000
 
 # request fit: how much the triage's mix moves a mode's prior mix (docs/CHOOSER_ALGORITHM.md, "Mix blending")
-BLEND_BASE, BLEND_DIVERGENCE, BLEND_MAX = 0.3, 0.5, 0.8
+BLEND_BASE, BLEND_DIVERGENCE, BLEND_MAX = 0.3, 0.6, 0.85
 # sufficiency: required share of the best eligible performance
 SUFF_AUTO_BASE, SUFF_AUTO_COMPLEXITY, SUFF_AUTO_TASK, SUFF_AUTO_TOOLS, SUFF_AUTO_UNCERTAIN = 0.80, 0.15, 0.03, 0.02, 0.05
 SUFF_MIN, SUFF_MAX_AUTO = 0.70, 0.98
 HEADROOM_CREDIT = 0.25
+SHORTFALL_PENALTY = 1.0  # extra cost per point below a lenient target; fades to 0 as the target reaches the best
 HARD_TASKS = ("math", "logic", "debugging", "agentic", "research")
 EASY_TASKS = ("conversation", "translation", "summarization", "extraction")
 AUTO_FLOOR = {"low": 0.6, "medium": 0.75, "high": 0.85}
@@ -335,11 +336,22 @@ def sufficiency_share(setting, tri):
     return "fixed", float(setting), round(SUFF_MIN + (1 - SUFF_MIN) * float(setting), 3)
 
 
-def performance_utility(perf, target):
-    """Full credit up to the target, HEADROOM_CREDIT per point above it (identity without a target)."""
-    if perf is None or target is None or perf <= target:
+def shortfall_slope(share):
+    """Extra utility lost per point below the target: SHORTFALL_PENALTY * (1 - q) / (1 - SUFF_MIN). 0 at q = 1 (the
+    target is the best candidate), so strictness 1 is exactly 'off'; 1 at the most lenient target."""
+    if share is None:
+        return 0.0
+    return round(SHORTFALL_PENALTY * max(0.0, 1 - share) / (1 - SUFF_MIN), 4)
+
+
+def performance_utility(perf, target, shortfall=0.0):
+    """Sufficiency utility: full credit up to the target, HEADROOM_CREDIT per point above it, and (1 + shortfall) per
+    point below it. The identity without a target."""
+    if perf is None or target is None:
         return perf
-    return target + HEADROOM_CREDIT * (perf - target)
+    if perf >= target:
+        return target + HEADROOM_CREDIT * (perf - target)
+    return perf - shortfall * (target - perf)
 
 
 def speed_score(lat, tokens):
@@ -513,6 +525,7 @@ def rank(snapshot, req, tri=None):
     best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
     s_mode, strictness, share = sufficiency_share(req.get("sufficiency"), tri)
     target = round(best_c["perf"] * share, 1) if share is not None and best_c and "performance" in weights else None
+    shortfall = shortfall_slope(share) if target is not None else None
     # automatic quality floor (a hard guard rail below the target): with auto weights, don't let a near-useless model
     # win on price alone
     floor = None
@@ -523,7 +536,7 @@ def rank(snapshot, req, tri=None):
             drop("below_auto_quality_floor")
         cands = kept
     sufficiency = {"mode": s_mode, "strictness": strictness, "required_share": share, "target": target,
-                   "headroom_credit": HEADROOM_CREDIT if target is not None else None,
+                   "headroom_credit": HEADROOM_CREDIT if target is not None else None, "shortfall_slope": shortfall,
                    "best_performance": best_c["perf"] if best_c else None,
                    "best_performance_model": best_c["m"]["id"] if best_c else None,
                    "best_request_usd": round(best_c["usd"], 6) if best_c else None,
@@ -536,7 +549,7 @@ def rank(snapshot, req, tri=None):
         m = c["m"]
         lat = m.get("latency") or {}
         age = m.get("age_days")
-        c["utility"] = performance_utility(c["perf"], target)
+        c["utility"] = performance_utility(c["perf"], target, shortfall or 0.0)
         f_scores = {
             "performance": c["perf"],
             "savings": 100.0 if c["horizon"] == 0 else _log_scale(c["horizon"], lo, hi),
