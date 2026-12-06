@@ -7,6 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
     MODELFIT_DATA_DIR=/data/market
 WORKDIR /srv/app
 COPY app/ /srv/app/
+COPY integrations/ /srv/integrations/
 RUN useradd --system --uid 10001 modelfit && mkdir -p /data && chown modelfit /data
 USER modelfit
 VOLUME ["/data"]

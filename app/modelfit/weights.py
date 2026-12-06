@@ -28,6 +28,7 @@ MAX_CAP = 1000
 MAX_ALIASES = 100
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}$")
 REQUIREMENTS = ("free", "tools", "reasoning")
+TRADEOFF_KEYS = ("performance", "cost", "speed")
 UNSET = object()  # "no cap override" (None means "override: no cap")
 
 
@@ -131,6 +132,27 @@ def parse_floors(raw, cfg, strict=False):
     return parse_caps(raw, cfg, strict, what="floors")
 
 
+def parse_tradeoff(raw, what="tradeoff"):
+    """{performance, cost, speed} (non-negative, missing = 0) normalised to sum 1; None stays None (automatic)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{what} must be an object with performance, cost and speed")
+    unknown = [k for k in raw if k not in TRADEOFF_KEYS]
+    if unknown:
+        raise ValueError(f"{what}: unknown key {unknown[0]!r}")
+    vals = {}
+    for k in TRADEOFF_KEYS:
+        v = raw.get(k, 0)
+        if not _num(v, 1_000_000):
+            raise ValueError(f"{what}.{k} must be a non-negative number")
+        vals[k] = float(v)
+    total = sum(vals.values())
+    if total <= 0:
+        raise ValueError(f"{what}: give at least one of performance, cost, speed a weight above 0")
+    return {k: round(v / total, 4) for k, v in vals.items()}
+
+
 # ── alias definitions ────────────────────────────────────────────────────────────────
 def parse_alias_def(name, raw, categories, strict=True):
     """Validate one alias definition (as created from the UI or API). Returns the clean dict."""
@@ -176,6 +198,11 @@ def parse_alias_def(name, raw, categories, strict=True):
     if mw:
         out["metric_weights"] = {c: {k: w for k, w in (ms or {}).items() if k in METRICS and _num(w, MAX_WEIGHT)}
                                  for c, ms in mw.items() if c in categories}
+    if raw.get("tradeoff") is not None:
+        try:
+            out["tradeoff"] = parse_tradeoff(raw["tradeoff"])
+        except ValueError as e:
+            bad(str(e))
     if raw.get("preset"):
         out["preset"] = str(raw["preset"])[:32]
     return out
