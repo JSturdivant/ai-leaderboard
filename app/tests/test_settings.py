@@ -43,7 +43,9 @@ class PlanTests(unittest.TestCase):
         return {"plan": plan, "plan_status": status, "seats": seats}
 
     def test_entitlements(self):
-        self.assertFalse(plans.allows(self.ws("free"), "custom_weights"))
+        self.assertTrue(plans.allows(self.ws("free"), "custom_weights"))
+        self.assertFalse(plans.allows(self.ws("free"), "webhooks"))
+        self.assertFalse(plans.allows(self.ws("free"), "routing_controls"))
         self.assertTrue(plans.allows(self.ws("pro"), "webhooks"))
         self.assertFalse(plans.allows(self.ws("pro"), "team"))
         self.assertIsNone(plans.limit(self.ws("selfhost"), "aliases"))
@@ -54,7 +56,7 @@ class PlanTests(unittest.TestCase):
 
     def test_limits_name_the_plan_to_upgrade_to(self):
         with self.assertRaises(plans.Upgrade) as cm:
-            plans.check_limit(self.ws("free"), "aliases", 4)
+            plans.check_limit(self.ws("free"), "aliases", 5)
         self.assertEqual(cm.exception.plan, "pro")
         with self.assertRaises(plans.Upgrade) as cm:
             plans.require(self.ws("pro"), "team")

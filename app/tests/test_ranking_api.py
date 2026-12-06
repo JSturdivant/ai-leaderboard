@@ -243,7 +243,7 @@ class RankApiTests(ServerCase):
                    headers={"X-Requested-With": "modelfit"})
         key = owner.call("POST", "/api/keys", {"name": "dev"}, headers={"X-Requested-With": "modelfit"})[1]["key"]
         st, out, r = self.call("/v1/rank", {"task": "summarise support tickets"}, key=key)
-        self.assertEqual((st, r.getheader("X-RateLimit-Limit")), (200, "200"))
+        self.assertEqual((st, r.getheader("X-RateLimit-Limit")), (200, "1000"))
         self.assertIsNone(r.getheader("X-Modelfit-Beta"))
 
     def test_triage_and_options_endpoints(self):

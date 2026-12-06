@@ -1,12 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-P7Z494ZR"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
+    <script src="/assets/analytics.js" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sign in — League of Models</title>
@@ -25,7 +20,7 @@
             <blockquote>Every slot in your product, on the best model its budget can buy.</blockquote>
             <ul>
                 <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Live prices from every major provider</li>
-                <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Two dozen benchmarks, honestly combined</li>
+                <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Forty benchmarks from nine evaluators, honestly combined</li>
                 <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Top-3 picks per alias, over API and webhooks</li>
             </ul>
         </div>
@@ -42,7 +37,7 @@
                 <div class="form-error" id="authError" hidden></div>
                 <button class="btn btn-primary btn-lg btn-block" id="authSubmit" type="submit">Sign in</button>
             </form>
-            <p class="fine-print" id="termsNote" hidden>By creating an account you agree to the Terms and Privacy Policy.</p>
+            <p class="fine-print" id="termsNote" hidden>By creating an account you agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>
             <p class="auth-alt" id="authAlt"></p>
             <p class="auth-alt"><a href="/app">Browse the live matrix without an account →</a></p>
         </div>

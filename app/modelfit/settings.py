@@ -14,6 +14,11 @@ MODELFIT_WEBHOOK_URL, MODELFIT_WEBHOOK_SECRET            selfhost only: seed the
 MODELFIT_BETA_KEY       the shared public key for the free ranking-API beta (default mf_beta_public)
 MODELFIT_BETA           0 to turn the public beta key off
 MODELFIT_BETA_DAILY     ranking requests per day per IP address on the beta key (default 1000)
+MODELFIT_CONTACT_EMAIL  where "Talk to sales" and support links point (default sales@modelfit.ai)
+MODELFIT_GTM_ID         Google Tag Manager container id (e.g. GTM-XXXX); empty turns analytics off
+MODELFIT_SMTP_HOST, MODELFIT_SMTP_PORT (587), MODELFIT_SMTP_USER, MODELFIT_SMTP_PASSWORD, MODELFIT_MAIL_FROM
+                        outgoing mail (verification, password reset, invitations); without a host, mail is
+                        written to the server log so the links can still be followed in development
 ARTIFICIALANALYSIS_API_KEY  optional (free at artificialanalysis.ai): read AA's indices and measured speed directly
                         (alias AA_API_KEY); without it AA indices come from OpenRouter's catalogue
 """
@@ -43,6 +48,13 @@ class Settings:
     beta_key: str = "mf_beta_public"
     beta_enabled: bool = True
     beta_daily: int = 1000
+    contact_email: str = "sales@modelfit.ai"
+    gtm_id: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    mail_from: str = ""
 
     @property
     def cloud(self):
@@ -88,6 +100,13 @@ def load(env=None):
         beta_key=(e.get("MODELFIT_BETA_KEY") or "mf_beta_public").strip(),
         beta_enabled=(e.get("MODELFIT_BETA") or "1").strip().lower() not in ("0", "false", "no", "off"),
         beta_daily=int(e.get("MODELFIT_BETA_DAILY") or 1000),
+        contact_email=(e.get("MODELFIT_CONTACT_EMAIL") or "sales@modelfit.ai").strip(),
+        gtm_id=(e.get("MODELFIT_GTM_ID") or "").strip(),
+        smtp_host=(e.get("MODELFIT_SMTP_HOST") or "").strip(),
+        smtp_port=int(e.get("MODELFIT_SMTP_PORT") or 587),
+        smtp_user=e.get("MODELFIT_SMTP_USER") or "",
+        smtp_password=e.get("MODELFIT_SMTP_PASSWORD") or "",
+        mail_from=(e.get("MODELFIT_MAIL_FROM") or "").strip(),
     )
     for plan in ("pro", "team"):
         for interval in ("monthly", "yearly"):

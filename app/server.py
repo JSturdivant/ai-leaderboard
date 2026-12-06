@@ -24,7 +24,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, triage
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -92,7 +92,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         framed = getattr(self, "_framed_csp", None)  # a sandboxed Showdown app, framed by our own pages
         self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
-        self.send_header("Content-Security-Policy", framed or CSP)
+        self.send_header("Content-Security-Policy", framed or tracking.csp(CSP))
         if settings.get().secure_cookies:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         path = urlparse(self.path).path
@@ -338,6 +338,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._redirect(league.BLOG + path[len("/blog"):].rstrip("/"), HTTPStatus.MOVED_PERMANENTLY)
         if path == league.BASE or path.startswith(league.BASE + "/"):
             return self._league(path[len(league.BASE):].strip("/").split("/"))
+        if path.rstrip("/") in trust.PAGES:
+            return self._bytes(trust.PAGES[path.rstrip("/")]().encode(), "text/html; charset=utf-8")
         page = PAGES.get(path.rstrip("/") or "/")
         if page:
             return self._bytes((WEB / page).read_bytes(), "text/html; charset=utf-8")
@@ -396,11 +398,21 @@ def healthz(h, ctx):
     return {"ok": True, "snapshot": LATEST.exists()}
 
 
+@route("GET", "/assets/analytics.js")
+def analytics_js(h, ctx):
+    h._bytes(tracking.script().encode(), "application/javascript; charset=utf-8")
+
+
+@route("GET", "/api/public/status")
+def api_public_status(h, ctx):
+    return trust.status_data()
+
+
 @route("GET", "/api/config")
 def api_config(h, ctx):
     s = settings.get()
     return {"mode": s.mode, "dev_billing": s.dev_billing, "billing_live": s.billing_live, "presets": list(load_config()["aliases"]),
-            "beta_key": s.beta_key if s.beta_enabled else None, "beta_daily": s.beta_daily}
+            "beta_key": s.beta_key if s.beta_enabled else None, "beta_daily": s.beta_daily, "contact_email": s.contact_email}
 
 
 @route("GET", "/api/plans")
@@ -411,7 +423,7 @@ def api_plans(h, ctx):
 @route("GET", "/data/latest.json")
 @route("GET", "/api/snapshot")
 def api_snapshot(h, ctx):
-    body = tenants.snapshot_json_for(ctx.ws) if LATEST.exists() else None
+    body = tenants.snapshot_json_for(ctx.ws)
     if body is None:
         raise ApiError(HTTPStatus.NOT_FOUND, "no data yet")
     h._bytes(body, "application/json")

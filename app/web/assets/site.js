@@ -10,6 +10,13 @@
     const usd = (x) => (x === 0 ? "Free" : x < 0.01 ? "$" + x.toFixed(4) : x < 1 ? "$" + x.toFixed(3) : "$" + x.toFixed(2));
     const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
 
+    // contact links follow the deployment's configured address
+    getJSON("/api/config").then((c) => {
+        if (!c.contact_email) return;
+        document.querySelectorAll("[data-contact]").forEach((a) => { a.href = "mailto:" + c.contact_email; });
+        document.querySelectorAll("[data-contact-text]").forEach((el) => { el.textContent = c.contact_email; });
+    }).catch(() => {});
+
     const nav = $("#siteNav");
     if (nav) { const f = () => nav.classList.toggle("scrolled", window.scrollY > 8); window.addEventListener("scroll", f, { passive: true }); f(); }
 
@@ -75,7 +82,7 @@
                 if (!ME || !ME.authenticated) { location.href = `/signup?plan=${plan}&interval=${interval}`; return; }
                 a.classList.add("disabled"); a.textContent = "Opening checkout…";
                 post("/api/billing/checkout", { plan, interval }).then((r) => { location.href = r.url; })
-                    .catch((err) => { alert(err.message); renderPlans(); });
+                    .catch((err) => { renderPlans(); const n = document.createElement("div"); n.className = "form-error"; n.setAttribute("role", "alert"); n.textContent = err.message; $("#plans").after(n); setTimeout(() => n.remove(), 8000); });
             }
         });
     }
@@ -87,7 +94,7 @@
         const signup = location.pathname.startsWith("/signup");
         document.title = (signup ? "Create your account" : "Sign in") + " — League of Models";
         $("#authTitle").textContent = signup ? "Create your workspace" : "Welcome back";
-        $("#authSub").textContent = signup ? "Free forever for up to 4 aliases. No credit card." : "Sign in to your League of Models workspace.";
+        $("#authSub").textContent = signup ? "Free forever: 5 aliases and 1,000 API requests a day. No credit card." : "Sign in to your League of Models workspace.";
         $("#nameField").hidden = !signup;
         $("#authSubmit").textContent = signup ? "Create free account" : "Sign in";
         $("#authAlt").innerHTML = signup ? 'Already have an account? <a href="/login">Sign in</a>' : 'New to League of Models? <a href="/signup">Create a free account</a>';

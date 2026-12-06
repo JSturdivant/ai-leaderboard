@@ -52,6 +52,8 @@ def shell(title, desc, body, path, tab="overview", math=False):
 <p class="fine">Benchmark data: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM. Prices: OpenRouter, Nous Portal, LiteLLM.</p></div>
 <div><h4>Product</h4><ul><li><a href="/app">Live matrix</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/developers">Developers</a></li><li><a href="/docs">API reference</a></li></ul></div>
 <div><h4>Explore</h4><ul><li><a href="{BLOG}">Blog</a></li><li><a href="{SHOWDOWN}">Showdown</a></li><li><a href="{BLOG}/model-rankings">Rankings</a></li><li><a href="{BLOG}/model-economics">Economics</a></li></ul></div>
+<div><h4>Developers</h4><ul><li><a href="/docs#webhooks">Webhooks</a></li><li><a href="/docs#limits">Rate limits</a></li></ul></div>
+<div><h4>Company</h4><ul><li><a href="/security">Security</a></li><li><a href="/status">Status</a></li><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li><li><a data-contact href="mailto:sales@modelfit.ai">Contact</a></li></ul></div>
 </div></footer><script src="/assets/site.js"></script><script src="/assets/league.js"></script>{katex_js}</body></html>"""
 
 

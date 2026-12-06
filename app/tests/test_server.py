@@ -159,29 +159,30 @@ class CloudTests(ServerCase):
 
     def test_free_plan_gates_and_dev_upgrade(self):
         self.signup()
-        st, out, _ = self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})
-        self.assertEqual((st, out["upgrade"], out["feature"]), (402, "pro", "custom_weights"))
-        self.assertEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})[0], 402)
+        self.assertEqual(self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})[0], 200)  # Free tunes weights
+        st, out, _ = self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})
+        self.assertEqual((st, out["upgrade"], out["feature"]), (402, "pro", "webhooks"))
         st, out, _ = self.c.call("POST", "/api/billing/checkout", {"plan": "pro"})
         self.assertTrue(out["dev"])
         self.assertEqual(self.c.call("GET", "/api/me")[1]["workspace"]["plan"], "pro")
-        self.assertEqual(self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})[0], 200)
+        self.assertNotEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})[0], 402)  # no longer gated
 
     def test_api_keys_and_metering(self):
         self.signup()
         st, k, _ = self.c.call("POST", "/api/keys", {"name": "router"})
         self.assertEqual(st, 201)
         self.assertTrue(k["key"].startswith("mf_live_"))
-        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "second"})[0], 402)  # Free: 1 key
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "second"})[0], 201)
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "third"})[0], 402)  # Free: 2 keys
         listed = self.c.call("GET", "/api/keys")[1]["keys"]
         self.assertNotIn("key", listed[0])
         anon = Client(self.port)
         st, recs, r = anon.call("GET", "/v1/recommendations", headers={"Authorization": f"Bearer {k['key']}"})
-        self.assertEqual((st, r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), (200, "200", "199"))
+        self.assertEqual((st, r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), (200, "1000", "999"))
         self.assertIn("Cheap", recs["aliases"])
         self.assertEqual(anon.call("GET", "/v1/recommendations", headers={"Authorization": "Bearer mf_live_wrong"})[0], 401)
         ws = self.c.call("GET", "/api/me")[1]["workspace"]["id"]
-        db.run("UPDATE usage SET count=200 WHERE workspace_id=?", ws)
+        db.run("UPDATE usage SET count=1000 WHERE workspace_id=?", ws)
         st, out, _ = anon.call("GET", "/v1/recommendations", headers={"Authorization": f"Bearer {k['key']}"})
         self.assertEqual(st, 429)
         self.c.call("DELETE", f"/api/keys/{k['id']}")

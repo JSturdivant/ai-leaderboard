@@ -128,7 +128,7 @@
 .cta-band h2 { font-size: clamp(1.6rem, 3.4vw, 2.4rem); letter-spacing: -0.035em; margin-bottom: 10px; }
 .cta-band p { color: var(--text-secondary); margin-bottom: 26px; }
 .site-footer { border-top: 1px solid var(--border-subtle); padding: 40px 0 50px; font-size: 0.86rem; color: var(--text-muted); }
-.site-footer .wrap { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 28px; }
+.site-footer .wrap { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 28px; }
 .site-footer h4 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--text-secondary); margin-bottom: 10px; }
 .site-footer ul { list-style: none; display: grid; gap: 7px; }
 .site-footer a { color: var(--text-muted); } .site-footer a:hover { color: var(--text-primary); }
