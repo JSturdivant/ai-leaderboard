@@ -207,3 +207,8 @@
     .site-nav .nav-right { gap: 4px; }
 }
 @media (max-width: 350px) { .site-nav .brand-word { display: none; } }
+.compare tbody th { font-weight: 450; text-align: left; color: var(--text-secondary); }
+.compare tr.group th { padding: 18px 16px 8px; font-size: 0.72rem; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border-color); }
+.compare thead th:first-child { color: var(--text-primary); font-weight: 650; }
+.compare .th-price { font-weight: 500; color: var(--text-secondary); font-size: 0.8rem; margin-top: 2px; }
+.compare .th-price small { font-size: 0.72rem; color: var(--text-muted); }

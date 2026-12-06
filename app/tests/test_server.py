@@ -180,6 +180,8 @@ class CloudTests(ServerCase):
         st, recs, r = anon.call("GET", "/v1/recommendations", headers={"Authorization": f"Bearer {k['key']}"})
         self.assertEqual((st, r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), (200, "1000", "999"))
         self.assertIn("Cheap", recs["aliases"])
+        onb = self.c.call("GET", "/api/me")[1]["onboarding"]
+        self.assertEqual((onb["key"], onb["call"], onb["webhook"], onb["invite"]), (True, True, False, False))
         self.assertEqual(anon.call("GET", "/v1/recommendations", headers={"Authorization": "Bearer mf_live_wrong"})[0], 401)
         ws = self.c.call("GET", "/api/me")[1]["workspace"]["id"]
         db.run("UPDATE usage SET count=1000 WHERE workspace_id=?", ws)

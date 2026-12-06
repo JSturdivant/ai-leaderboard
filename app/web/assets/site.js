@@ -61,10 +61,15 @@
         const keys = ["free", "pro", "team"], P = PLANS.plans;
         const fmt = (v) => (v === null ? "Unlimited" : typeof v === "number" ? v.toLocaleString() : v);
         const limits = [["aliases", "Model aliases"], ["fallbacks", "Fallback models per alias"], ["api_requests_per_day", "API requests / day"], ["api_keys", "API keys"], ["members", "Seats"], ["history_days", "Pick history (days)"]];
-        const rows = [`<tr><td>Chooser API for agents (Hermes plugin) &amp; stable alias routes</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`, `<tr><td>Live matrix, leaderboard &amp; methodology</td>${keys.map(() => `<td class="yes">${icon("check")}</td>`).join("")}</tr>`]
-            .concat(limits.map(([k, l]) => `<tr><td>${l}</td>${keys.map((p) => `<td>${fmt(P[p].limits[k])}</td>`).join("")}</tr>`))
-            .concat(Object.entries(PLANS.features).map(([k, l]) => `<tr><td>${esc(l)}</td>${keys.map((p) => (P[p].features[k] ? `<td class="yes">${icon("check")}</td>` : '<td class="no">—</td>')).join("")}</tr>`));
-        t.innerHTML = `<thead><tr><th></th>${keys.map((k) => `<th>${esc(P[k].label)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody>`;
+        const yes = `<td class="yes">${icon("check")}<span class="sr-only">Included</span></td>`, no = '<td class="no">—<span class="sr-only">Not included</span></td>';
+        const group = (label) => `<tr class="group"><th scope="rowgroup" colspan="${keys.length + 1}">${label}</th></tr>`;
+        const rows = [group("Included in every plan"), `<tr><th scope="row">Chooser API for agents (Hermes plugin) &amp; stable alias routes</th>${keys.map(() => yes).join("")}</tr>`,
+            `<tr><th scope="row">Live matrix, leaderboard &amp; methodology</th>${keys.map(() => yes).join("")}</tr>`, group("Limits")]
+            .concat(limits.map(([k, l]) => `<tr><th scope="row">${l}</th>${keys.map((p) => `<td>${fmt(P[p].limits[k])}</td>`).join("")}</tr>`))
+            .concat([group("Features")])
+            .concat(Object.entries(PLANS.features).map(([k, l]) => `<tr><th scope="row">${esc(l)}</th>${keys.map((p) => (P[p].features[k] ? yes : no)).join("")}</tr>`));
+        const price = (k) => (P[k].price && P[k].price.month ? `$${P[k].price.month}<small> / month</small>` : "Free");
+        t.innerHTML = `<caption class="sr-only">Plan comparison</caption><thead><tr><th scope="col">Compare plans</th>${keys.map((k) => `<th scope="col">${esc(P[k].label)}<div class="th-price">${price(k)}</div></th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody>`;
     }
     if ($("#plans")) {
         Promise.all([getJSON("/api/plans"), getJSON("/api/me").catch(() => ({}))]).then(([p, me]) => { PLANS = p; ME = me; renderPlans(); });

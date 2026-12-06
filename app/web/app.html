@@ -13,6 +13,7 @@
     <script src="/assets/theme.js"></script>
 </head>
 <body class="app">
+<a class="skip-link" href="#main">Skip to content</a>
 <header class="topbar">
     <div class="topbar-in">
         <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word">League of <b>Models</b></span></a>
@@ -73,7 +74,7 @@
     <a class="btn btn-sm" href="#settings/usage">See usage</a>
 </div>
 
-<main class="app-main">
+<main class="app-main" id="main" tabindex="-1">
     <div id="emptyState" class="empty-state" hidden>
         <div class="spinner"></div>
         <h2>Collecting market data…</h2>
@@ -95,6 +96,7 @@
                     <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add alias</button>
                 </div>
             </div>
+            <section class="card onboarding" id="onboarding" aria-labelledby="onbTitle" hidden></section>
             <div class="alias-grid" id="aliasGrid"></div>
             <datalist id="modelList"></datalist>
         </section>
@@ -128,6 +130,7 @@
                     <h1>Cost × capability</h1>
                     <p>Up and to the left is better. Faded dots are older models, hollow dots have thin benchmark coverage, the dashed line is the efficiency frontier.</p>
                 </div>
+                <div class="view-actions"><button class="btn" data-share-view title="Copy a link to this view with its filters"><svg class="i"><use href="/assets/icons.svg#copy"/></svg>Copy link</button></div>
             </div>
             <div class="toolbar card">
                 <div class="toolbar-row">
@@ -163,7 +166,7 @@
                     <h1>$ / intelligence leaderboard</h1>
                     <p><b>$/100 pts</b> = blended $/M tokens ÷ score × 100: the price of 100 points of capability at each model's efficiency. Lower is better.</p>
                 </div>
-                <div class="view-actions"><button class="btn" id="downloadCsv"><svg class="i"><use href="/assets/icons.svg#download"/></svg>CSV</button></div>
+                <div class="view-actions"><button class="btn" data-share-view title="Copy a link to this view with its filters"><svg class="i"><use href="/assets/icons.svg#copy"/></svg>Copy link</button><button class="btn" id="downloadCsv"><svg class="i"><use href="/assets/icons.svg#download"/></svg>CSV</button></div>
             </div>
             <div class="toolbar card">
                 <div class="toolbar-row">
@@ -178,8 +181,8 @@
                     </div>
                 </div>
             </div>
-            <div class="table-wrapper card">
-                <table id="dataTable"><thead><tr id="tableHead"></tr></thead><tbody id="dataTableBody"></tbody></table>
+            <div class="table-wrapper card" id="lbWrap">
+                <table id="dataTable" aria-describedby="rowCount"><thead><tr id="tableHead"></tr></thead><tbody id="dataTableBody"></tbody></table>
             </div>
             <div class="table-foot"><span id="rowCount"></span> <button class="btn btn-sm" id="showAll" hidden>Show all</button></div>
         </section>
@@ -189,7 +192,8 @@
             <div class="view-head"><div><h1>Methodology</h1><p>How every score is built, where the data comes from, and what each benchmark measures.</p></div></div>
             <h2 class="section-title">How scores are built</h2>
             <div class="method" id="methodology"></div>
-            <h2 class="section-title">Sources &amp; freshness</h2>
+            <h2 class="section-title" id="sources">Sources &amp; freshness</h2>
+            <p class="muted small" id="attribution"></p>
             <div class="table-wrapper card"><table class="plain" id="sourcesTable"></table></div>
             <details class="diag" id="diagnostics"></details>
             <div id="glossary">
@@ -224,7 +228,7 @@
     </div>
 </div>
 <div class="file-banner" id="fileBanner" role="status" aria-live="polite"></div>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="/vendor/chart.umd.js"></script>
 <script src="/vendor/chartjs-plugin-annotation.min.js"></script>

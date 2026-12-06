@@ -710,7 +710,21 @@ def api_me(h, ctx):
     return {"authenticated": True, "mode": s.mode, "dev_billing": s.dev_billing, "user": ctx.user, "role": ctx.role,
             "verified": (not s.cloud) or bool(ctx.user.get("email_verified_at")), "verification_required": needs_verification(),
             "workspaces": len(auth.workspaces_of(ctx.user["id"])) if s.cloud else 1,
-            "workspace": ws_summary(ctx.ws), "usage": usage(ctx.ws)}
+            "workspace": ws_summary(ctx.ws), "usage": usage(ctx.ws), "onboarding": onboarding(ctx) if s.cloud else None}
+
+
+def onboarding(ctx):
+    """Setup steps a new workspace has done, for the getting-started checklist."""
+    wsid = ctx.ws["id"]
+    data, ver, _ = tenants.get_settings(wsid)
+    has = lambda sql, *a: db.one(sql, *a) is not None  # noqa: E731
+    return {"verified": bool(ctx.user.get("email_verified_at")) or not needs_verification(),
+            "tuned": ver > 1 or bool(data.get("weights") or data.get("caps")),
+            "key": has("SELECT 1 FROM api_keys WHERE workspace_id=? LIMIT 1", wsid),
+            "call": has("SELECT 1 FROM usage WHERE workspace_id=? AND metric='api' AND count>0 LIMIT 1", wsid),
+            "webhook": bool((data.get("webhook") or {}).get("url")),
+            "invite": has("SELECT 1 FROM members WHERE workspace_id=? AND user_id<>? LIMIT 1", wsid, ctx.user["id"])
+                      or has("SELECT 1 FROM auth_tokens WHERE workspace_id=? AND kind='invite' LIMIT 1", wsid)}
 
 
 # ── workspace ───────────────────────────────────────────────────────────────────────────

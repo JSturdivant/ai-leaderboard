@@ -397,6 +397,7 @@
         DATA = snap;
         PRESETS = DATA.config.aliases;
         if (!weightsReady) await initWeights(); else applyWorkspace(WS);
+        if (pendingViewQs) { applyViewState(pendingViewQs); pendingViewQs = null; }
         prepare();
         $("emptyState").hidden = true; $("mainContent").hidden = false;
         renderAll();
@@ -642,11 +643,11 @@
         const [first, ...rest] = picks, m = byId[first.id];
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
         const hero = `<div class="hero-pick"><div class="hp-label"><span>Top pick</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
-            <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.id)}">${esc(shortName(m))}</div>
+            <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
             <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
-            return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.id)}">${esc(shortName(mm))}</span>
+            return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.name)} · ${esc(mm.id)} (click for details)" tabindex="0" role="button">${esc(shortName(mm))}</span>
                 <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="How was this fit calculated?">${num1(c.fit)}</a></div>`;
         }).join("");
         return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "");
@@ -974,7 +975,11 @@
         { key: "score", label: "Score", num: true },
         { key: "usd", label: "$ / 100 pts", num: true },
     ];
-    const catCols = () => Object.entries(DATA.config.categories).map(([c, v]) => ({ key: "cat:" + c, label: v.short, num: true }));
+    const COL_HINT = { name: "Sort by name", age: "Release date", cost: "Lowest blended price per million tokens across approved providers",
+        score: "Score on the selected use case or alias (0–100)", usd: "Cost per 100 score points: lower is better value" };
+    // the category being ranked on is already the Score column, so it isn't repeated
+    const tableCats = () => Object.keys(DATA.config.categories).filter((c) => P.dim !== "cat:" + c);
+    const catCols = () => tableCats().map((c) => ({ key: "cat:" + c, label: DATA.config.categories[c].short, num: true, title: DATA.config.categories[c].label + " score (0–100)" }));
     function tableRows() {
         const vis = visibleModels();
         const rows = vis.map((m) => ({ m, di: dimInfo(m) })).filter((r) => r.di);
@@ -994,21 +999,21 @@
         return out;
     }
     function renderTable() {
-        $("tableHead").innerHTML = [...COLS, ...catCols()].map((c) => `<th class="${c.num ? "num" : ""} ${P.sort.key === c.key ? "sorted" : ""}" data-sort="${c.sortable === false ? "" : c.key}">${esc(c.key === "score" ? dimShort() + " score" : c.label)}${P.sort.key === c.key ? (P.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
+        $("tableHead").innerHTML = [...COLS, ...catCols()].map((c) => `<th class="${c.num ? "num" : ""} ${P.sort.key === c.key ? "sorted" : ""}" data-sort="${c.sortable === false ? "" : c.key}" ${P.sort.key === c.key ? `aria-sort="${P.sort.dir > 0 ? "ascending" : "descending"}"` : ""} title="${esc(c.title || COL_HINT[c.key] || "")}" ${c.sortable === false ? "" : 'tabindex="0" role="columnheader button"'}>${esc(c.key === "score" ? dimShort() + " score" : c.label)}${P.sort.key === c.key ? (P.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
         const rows = tableRows();
         const shown = showAllRows ? rows : rows.slice(0, 100);
         $("dataTableBody").innerHTML = shown.map((r, i) => {
             const m = r.m, g = labGroup(m), c = m._cand;
             const cell = (cat) => { const x = m.scores[cat]; return x ? `<td class="num" title="${Math.round(x.cov * 100)}% coverage">${num1(x.s)}</td>` : `<td class="num muted">—</td>`; };
-            return `<tr data-model="${esc(m.id)}" class="${selectedId === m.id ? "sel" : ""}" style="opacity:${Math.max(0.55, fadeOf(m)).toFixed(2)}">
+            return `<tr data-model="${esc(m.id)}" tabindex="0" aria-label="${esc(m.name)}: details" class="${selectedId === m.id ? "sel" : ""}" style="opacity:${Math.max(0.55, fadeOf(m)).toFixed(2)}">
                 <td class="muted">${i + 1}</td>
                 <td><span class="mname"><i style="background:${labColor(g)}"></i>${esc(m.name.replace(/^[^:]+: /, ""))}</span>${m._cost === 0 ? '<span class="tag free">free</span>' : ""}${r.front ? '<span class="tag front">efficient</span>' : ""}${r.di.conf ? "" : '<span class="tag fam" title="Thin benchmark coverage">thin</span>'}<span class="ch">${esc(m.vendor)}</span></td>
                 <td class="muted">${esc(m.released || "—")}</td>
                 <td class="num">${usd(m._cost)}<span class="ch">${esc(CHANNEL_NAME[m._ch])}</span></td>
                 <td class="num"><span class="scorebar"><b style="width:${r.di.s}%"></b></span>${num1(r.di.s)}</td>
                 <td class="num"><b>${usd(r.usd)}</b></td>
-                ${Object.keys(DATA.config.categories).map(cell).join("")}</tr>`;
-        }).join("") || `<tr><td colspan="${COLS.length + 4}" class="muted" style="padding:24px;text-align:center">No models match these filters.</td></tr>`;
+                ${tableCats().map(cell).join("")}</tr>`;
+        }).join("") || `<tr><td colspan="${COLS.length + tableCats().length}" class="muted" style="padding:24px;text-align:center">No models match these filters.</td></tr>`;
         $("rowCount").textContent = `${shown.length} of ${rows.length} models`;
         $("showAll").hidden = showAllRows || rows.length <= 100;
     }
@@ -1291,7 +1296,14 @@
         renderSettings(); renderChooser(); updateFooter();
     }
     function rerenderViews() { renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); }
-    function updateFooter() { $("footerText").innerHTML = `${DATA.models.length} models · market data built ${esc(new Date(DATA.generated_at).toLocaleString())} · benchmarks: Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, Data from BenchLM.ai (CC BY-NC 4.0), Vellum, Stanford HELM`; }
+    const ATTRIBUTION = "Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, data from BenchLM.ai (CC BY-NC 4.0), Vellum and Stanford HELM";
+    function updateFooter() {
+        const built = new Date(DATA.generated_at);
+        $("footerText").innerHTML = `<span>${DATA.models.length} models · data as of <time datetime="${esc(DATA.generated_at)}" title="${esc(built.toLocaleString())}">${esc(relTime(built.getTime() / 1000))}</time> · <a href="#methodology/sources">Sources &amp; licences</a></span>
+            <nav aria-label="Footer"><a href="/docs" target="_blank" rel="noopener">API docs</a><a href="/status" target="_blank" rel="noopener">Status</a><a href="/security" target="_blank" rel="noopener">Security</a><a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a></nav>`;
+        const attr = $("attribution");
+        if (attr) attr.innerHTML = `Benchmark data from ${esc(ATTRIBUTION)}. Each source's licence applies to its data; non-commercial (NC) data is shown for reference.`;
+    }
 
     // ── views (hash routing) ─────────────────────────────────────────────────────────
     function showView(v, sub) {
@@ -1302,13 +1314,81 @@
         if (P.view === "chooser") renderChooser();
         if (P.view === "deals") renderDeals();
         if (P.view === "settings") { settingsPage = SETTINGS_ALIAS[sub] || (SETTINGS_PAGES.some(([k]) => k === sub) ? sub : "general"); renderSettings(); }
-        window.scrollTo({ top: 0 });
+        const anchor = sub && P.view === "methodology" && document.getElementById(sub);
+        if (anchor) requestAnimationFrame(() => anchor.scrollIntoView({ block: "start" })); else window.scrollTo({ top: 0 });
+    }
+    // shareable views: the leaderboard and matrix filters travel in the hash, e.g. #leaderboard?dim=cat:math&min=60&f=free,tools
+    const VIEW_FILTERS = [["fEfficient", "efficient"], ["fFree", "free"], ["fTools", "tools"], ["fConfident", "covered"]];
+    let pendingViewQs = null;
+    function viewState() {
+        const q = new URLSearchParams();
+        q.set("dim", P.dim);
+        if (P.q) q.set("q", P.q);
+        if (P.minScore !== DEFAULTS.minScore) q.set("min", String(P.minScore));
+        if (P.blend !== DEFAULTS.blend) q.set("blend", P.blend);
+        if (P.sort.key !== DEFAULTS.sort.key || P.sort.dir !== DEFAULTS.sort.dir) q.set("sort", `${P.sort.key}:${P.sort.dir > 0 ? "asc" : "desc"}`);
+        const f = VIEW_FILTERS.filter(([k]) => P[k]).map(([, n]) => n);
+        if (f.length) q.set("f", f.join(","));
+        if (P.labsOff.length) q.set("hide", P.labsOff.join(","));
+        return q.toString().replace(/%3A/g, ":").replace(/%2C/g, ",");
+    }
+    function applyViewState(qs) {
+        const q = new URLSearchParams(qs);
+        const dim = q.get("dim");
+        if (dim && DATA && ((dim.startsWith("cat:") && DATA.config.categories[dim.slice(4)]) || (dim.startsWith("alias:") && (WS.alias_defs || {})[dim.slice(6)]))) P.dim = dim;
+        P.q = (q.get("q") || "").slice(0, 80);
+        P.minScore = q.has("min") ? clamp(Number(q.get("min")) || 0, 0, 100) : DEFAULTS.minScore;
+        if (["3:1", "1:1", "1:0", "0:1"].includes(q.get("blend"))) P.blend = q.get("blend");
+        const [sk, sd] = (q.get("sort") || "").split(":");
+        P.sort = sk ? { key: sk, dir: sd === "desc" ? -1 : 1 } : { ...DEFAULTS.sort };
+        const f = (q.get("f") || "").split(",");
+        for (const [k, n] of VIEW_FILTERS) P[k] = f.includes(n);
+        P.labsOff = (q.get("hide") || "").split(",").filter(Boolean);
+        savePrefs();
+    }
+    function shareView() {
+        const url = `${location.origin}/app#${P.view}?${viewState()}`;
+        history.replaceState(null, "", `#${P.view}?${viewState()}`);
+        (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast("Link copied: it opens this view with the same filters"), () => prompt("Copy this link", url));
     }
     function route() {
-        const [v, sub] = location.hash.replace(/^#/, "").split("/");
+        const [path, qs] = location.hash.replace(/^#/, "").split("?");
+        const [v, sub] = path.split("/");
+        if (qs && !DATA) pendingViewQs = qs;  // applied once the first snapshot has loaded
+        if (qs && DATA && (v === "leaderboard" || v === "matrix")) {
+            applyViewState(qs);
+            prepare(); rerenderViews();
+        }
         if (v === "glossary") { showView("methodology"); return; }
         if (v === "routing") { location.replace("#chooser"); return; }  // the retired gateway's tab
         showView(v || P.view || "picks", sub);
+    }
+
+    // ── getting started checklist (new workspaces, owners and admins) ─────────────────────
+    function renderOnboarding() {
+        const box = $("onboarding"), o = ME.onboarding;
+        if (!box) return;
+        const key = "mf_onb_done_" + ((ME.workspace || {}).id || "");
+        let dismissed = false;
+        try { dismissed = localStorage.getItem(key) === "1"; } catch (e) { /* private mode */ }
+        if (!o || isGuest() || !isAdmin() || dismissed) { box.hidden = true; return; }
+        const steps = [
+            ME.verification_required && ["verified", "Confirm your email", "Needed before you create keys or invite people.", `<button class="btn btn-sm" data-resend-verify-top>Resend link</button>`],
+            ["tuned", "Tune an alias", "Set a cost cap or weights on a card below, or add your own alias.", ""],
+            ["key", "Create an API key", "Each agent or service gets its own key, scoped to what it needs.", `<a class="btn btn-sm" href="#settings/api">Create key</a>`],
+            ["call", "Make your first API call", "Read a route, or ask the Chooser before an LLM call.", `<a class="btn btn-sm" href="/docs#auth" target="_blank" rel="noopener">API docs</a>`],
+            ["webhook", "Get notified when a pick changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
+            ["invite", "Invite your team", can("team") ? "Share aliases, weights and keys with teammates." : "Shared workspaces come with Team.", `<a class="btn btn-sm" href="#settings/members">${can("team") ? "Invite" : "See Team"}</a>`],
+        ].filter(Boolean);
+        const done = steps.filter(([k]) => o[k]).length;
+        if (done === steps.length) { box.hidden = true; return; }
+        box.hidden = false;
+        box.innerHTML = `<div class="onb-head"><div><h2 id="onbTitle">Get set up</h2><p>${done} of ${steps.length} done</p></div><div class="onb-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}" aria-label="Setup progress"><i style="width:${(done / steps.length) * 100}%"></i></div>
+            <button class="btn btn-ghost btn-sm" data-onb-dismiss aria-label="Hide the setup checklist">Hide</button></div>
+            <ol class="onb-steps">${steps.map(([k, title, text, action]) => `<li class="${o[k] ? "done" : ""}"><span class="onb-dot" aria-hidden="true">${o[k] ? icon("check") : ""}</span><div class="grow"><b>${esc(title)}</b>${o[k] ? '<span class="sr-only"> (done)</span>' : ""}<span>${esc(text)}</span></div>${o[k] ? "" : action}</li>`).join("")}</ol>`;
+        box.querySelector("[data-onb-dismiss]").onclick = () => { try { localStorage.setItem(key, "1"); } catch (e) { /* ignore */ } box.hidden = true; };
+        const rv = box.querySelector("[data-resend-verify-top]");
+        if (rv) rv.onclick = async () => { try { await api("POST", "/api/auth/verify/resend"); toast("Confirmation link sent to " + ME.user.email); } catch (err) { apiFail(err); } };
     }
 
     // ── chrome: account menu, plan badge, guest bar ──────────────────────────────────
@@ -1321,7 +1401,8 @@
         $("addAliasBtn").hidden = guest || ME.role === "viewer";
         $("viewOnly").hidden = guest || ME.role !== "viewer";
         document.body.classList.toggle("read-only", !guest && ME.role === "viewer");
-        $("verifyBar").hidden = guest || !cloud() || ME.verified !== false;
+        $("verifyBar").hidden = guest || !cloud() || ME.verified !== false || !ME.verification_required;
+        renderOnboarding();
         const qLim = !guest && ME.workspace ? ME.workspace.entitlements.limits.api_requests_per_day : null, qUsed = (ME.usage || {}).api_requests_today || 0;
         const qShow = cloud() && qLim && qUsed >= qLim * 0.8 && $("verifyBar").hidden;
         $("quotaBar").hidden = !qShow;
@@ -1356,12 +1437,32 @@
     }
 
     // ── dialogs ──────────────────────────────────────────────────────────────────────
+    let dialogReturn = null;
     function openDialog(html) {
+        if ($("dialog").hidden) dialogReturn = document.activeElement;
         $("dialogBody").innerHTML = html; $("dialog").hidden = false; document.body.style.overflow = "hidden";
+        const h = $("dialogBody").querySelector("h2, h3");
+        if (h) h.id = "dialogTitle";
         const f = $("dialogBody").querySelector("input:not([type=hidden]), button.btn-primary");
-        if (f) setTimeout(() => f.focus(), 30);
+        setTimeout(() => (f || $("dialog").querySelector(".modal-x")).focus(), 30);
     }
-    function closeDialog() { $("dialog").hidden = true; document.body.style.overflow = ""; }
+    function closeDialog() {
+        $("dialog").hidden = true; document.body.style.overflow = "";
+        if (dialogReturn && document.contains(dialogReturn)) dialogReturn.focus();
+        dialogReturn = null;
+    }
+    // keep keyboard focus inside an open dialog; Escape closes it
+    document.addEventListener("keydown", (e) => {
+        const dlg = $("dialog");
+        if (!dlg || dlg.hidden) return;
+        if (e.key !== "Tab") return;
+        const items = [...dlg.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')].filter((x) => !x.disabled && x.offsetParent);
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        else if (!dlg.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    });
     let PLANS = null;
     async function plansData() { if (!PLANS) PLANS = await getJSON("/api/plans"); return PLANS; }
     async function openUpgrade(feature, reason) {
@@ -2015,7 +2116,14 @@
     }
 
     function bind() {
+        // keyboard access for clickable non-buttons (sortable headers, model rows, cards): Enter or Space activates them
+        document.addEventListener("keydown", (e) => {
+            if ((e.key !== "Enter" && e.key !== " ") || e.target.matches("button, a, input, select, textarea, summary")) return;
+            const t = e.target.closest('[tabindex="0"][data-sort], [tabindex="0"][data-model], [tabindex="0"][data-fit]');
+            if (t && t === e.target) { e.preventDefault(); t.click(); }
+        });
         document.addEventListener("click", (e) => {
+            if (e.target.closest("[data-share-view]")) { shareView(); return; }
             const t = e.target.closest("[data-dim],[data-lab],[data-model],[data-view],[data-sort],[data-capreset],[data-fit],[data-fitmode],[data-fitrows],[data-mine],[data-wreset],[data-wcat],[data-gloss],[data-tune],[data-remove],[data-addalias],[data-upgrade],[data-checkout],[data-close-dialog],#copyKey");
             if (!t) return;
             if (t.id === "copyKey") { navigator.clipboard.writeText($("newKey").textContent).then(() => toast("Copied")); return; }
