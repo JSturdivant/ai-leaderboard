@@ -1,7 +1,9 @@
-# Chooser Modes: design contract (issue #41)
+# Chooser Modes: reference
 
-> Shared contract for the work on issue #41 ("Hermes User Experience"). Every part (server, algorithm, web UI,
-> plugin, installer, docs) builds against the shapes below. If an implementation must deviate, update this file.
+> Reference for Chooser Modes (issue #41): what a mode stores, the mode object every API returns, the endpoints, and
+> the request and response fields that use modes. The algorithm each mode feeds is in
+> [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md); the Hermes side is in [HERMES.md](HERMES.md). If a shape changes,
+> update this file.
 
 ## Concepts
 
@@ -41,7 +43,7 @@ if it was the default mode, `default_mode` falls back to `Default`.
 
 ```json
 {
-  "name": "Coding", "note": "Software engineering…", "source": "workspace",   // or "preset"
+  "name": "Coding", "note": "Software engineering…", "source": "workspace",   // or "preset" (or "picks", see below)
   "is_default": false,
   "performance": {"coding": 0.75, "agentic": 0.25},
   "tradeoff": {"performance": 0.7, "cost": 0.2, "speed": 0.1},              // or null (automatic)
@@ -53,6 +55,21 @@ if it was the default mode, `default_mode` falls back to `Default`.
                     "pinned": false}                                          // or null
 }
 ```
+
+`source` is `workspace` (a mode saved in the workspace), `preset` (a built-in preset such as `Default`), or `picks`
+(a Picks alias, used as a mode when a request names it as `profile`).
+
+### The `mode` summary in `POST /v1/choose`
+
+Each `/v1/choose` response carries a `mode` summary of the mode that applied, or `null` with `mode: "none"`:
+
+| Field | Meaning |
+|---|---|
+| `name`, `source` | The mode and where it comes from (`workspace`, `preset`, `picks`). |
+| `is_default` | The mode is the workspace's default mode. |
+| `selected_by` | `"request"` when the request named it in `mode` (or `profile`), `"default"` when it applied because the request named no mode, or sent `mode: "default"`. |
+| `applied` | What the mode set, flat: `performance`, `tradeoff`, and each constraint or option it supplied or tightened. |
+| `default_model` | The mode's default model object, or `null`. |
 
 ## Endpoints
 
@@ -85,7 +102,7 @@ in development).
 
 ## Hermes plugin (`modelfit-chooser` 1.2)
 
-* **One-line install:** `curl -fsSL <base>/install/hermes | sh -s -- --key mf_live_… [--profile NAME] [--mode NAME]`.
+* **One-line install:** `curl -fsSL <base>/install/hermes | sh -s -- --key mf_live_… [--profile NAME] [--mode NAME] [--no-auto-update]`, and `--uninstall` to remove it.
   Installs into `$HERMES_HOME/plugins/modelfit-chooser` (`HERMES_HOME` defaults to `~/.hermes`; `--profile NAME`
   targets `~/.hermes/profiles/NAME`), writes `MODELFIT_API_KEY` / `MODELFIT_BASE_URL` to that home's `.env`,
   enables the plugin (`hermes plugins enable`, or edits `config.yaml` when `hermes` is not on PATH). Idempotent;
