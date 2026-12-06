@@ -225,9 +225,88 @@ class CloudTests(ServerCase):
         self.signup()
         self.assertEqual(owner.call("POST", "/api/members", {"email": teammate})[0], 402)
         owner.call("POST", "/api/billing/checkout", {"plan": "team"})
-        self.assertEqual(owner.call("POST", "/api/members", {"email": teammate})[0], 201)
+        self.assertEqual(owner.call("POST", "/api/members", {"email": teammate, "role": "viewer"})[0], 201)
+        listed = owner.call("GET", "/api/members")[1]
+        self.assertEqual((len(listed["members"]), [i["email"] for i in listed["invites"]]), (1, [teammate]))
+        token = self.invite_token(teammate)
+        # the invited account signs in and accepts: it joins as a viewer and its session moves to the workspace
+        mate = Client(self.port)
+        mate.call("POST", "/api/auth/login", {"email": teammate, "password": "correcthorse"})
+        self.assertEqual(mate.call("GET", f"/api/invites/lookup?token={token}")[1]["role"], "viewer")
+        self.assertEqual(mate.call("POST", "/api/invites/accept", {"token": token})[0], 200)
         self.assertEqual(len(owner.call("GET", "/api/members")[1]["members"]), 2)
-        self.assertEqual(owner.call("POST", "/api/members", {"email": "nobody@example.com"})[0], 404)
+        me = mate.call("GET", "/api/me")[1]
+        self.assertEqual((me["role"], me["workspaces"]), ("viewer", 2))
+        self.assertEqual(mate.call("POST", "/api/invites/accept", {"token": token})[0], 400)  # single use
+        # viewers read but cannot change the workspace
+        self.assertEqual(mate.call("GET", "/api/workspace")[0], 200)
+        self.assertEqual(mate.call("PUT", "/api/workspace/tuning", {"weights": {}, "caps": {"Cheap": 0.2}})[0], 403)
+        # role changes and ownership transfer
+        mate_id = mate.call("GET", "/api/me")[1]["user"]["id"]
+        self.assertEqual(owner.call("PUT", f"/api/members/{mate_id}", {"role": "admin"})[0], 200)
+        self.assertEqual(mate.call("PUT", "/api/workspace/tuning", {"weights": {}, "caps": {"Cheap": 0.2}})[0], 200)
+        self.assertEqual(owner.call("POST", f"/api/members/{mate_id}/owner")[0], 200)
+        self.assertEqual(owner.call("GET", "/api/me")[1]["role"], "admin")
+        # a new address gets an invitation it can use to sign up straight into the workspace
+        self.assertEqual(owner.call("POST", "/api/members", {"email": "new.person@example.com"})[0], 201)
+        tok2 = self.invite_token("new.person@example.com")
+        newbie = Client(self.port)
+        st, out, _ = newbie.call("POST", "/api/auth/signup", {"email": "other@example.com", "password": "correcthorse", "invite": tok2})
+        self.assertEqual(st, 400)  # must sign up with the invited address
+        self.assertEqual(newbie.call("POST", "/api/auth/signup", {"email": "new.person@example.com", "password": "correcthorse", "invite": tok2})[0], 201)
+        me = newbie.call("GET", "/api/me")[1]
+        self.assertEqual((me["role"], me["workspaces"], me["verified"]), ("member", 1, True))
+        # the audit log records who did what
+        events = [e["type"] for e in mate.call("GET", "/api/audit")[1]["events"]]
+        for t in ("member.invited", "member.joined", "member.role_changed", "workspace.ownership_transferred"):
+            self.assertIn(t, events)
+        self.assertEqual(mate.call("GET", "/api/audit/export?format=csv")[0], 200)  # Team plan exports
+
+    def invite_token(self, email):
+        from modelfit import mail
+        msg = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/invite?token=" in m["text"])
+        return msg["text"].split("/invite?token=")[1].split()[0]
+
+    def test_password_reset_and_email_verification(self):
+        from modelfit import mail
+        email = self.signup()
+        me = self.c.call("GET", "/api/me")[1]
+        self.assertFalse(me["verified"])
+        link = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/verify?token=" in m["text"])["text"]
+        token = link.split("/verify?token=")[1].split()[0]
+        self.assertEqual(self.c.call("POST", "/api/auth/verify", {"token": token})[0], 200)
+        self.assertTrue(self.c.call("GET", "/api/me")[1]["verified"])
+        self.assertEqual(self.c.call("POST", "/api/auth/verify", {"token": token})[0], 400)
+        # forgot password: same answer for unknown addresses; the link resets once and signs out other sessions
+        anon = Client(self.port)
+        st1, out1, _ = anon.call("POST", "/api/auth/forgot", {"email": "nobody@example.com"})
+        st2, out2, _ = anon.call("POST", "/api/auth/forgot", {"email": email})
+        self.assertEqual((st1, out1), (st2, out2))
+        msg = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/reset?token=" in m["text"])["text"]
+        rtok = msg.split("/reset?token=")[1].split()[0]
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "short"})[0], 400)
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "a-new-password"})[0], 200)
+        self.assertEqual(self.c.call("GET", "/api/me")[1]["authenticated"], False)  # the old session was signed out
+        self.assertEqual(anon.call("POST", "/api/auth/reset", {"token": rtok, "password": "again-password"})[0], 400)
+        self.assertEqual(Client(self.port).call("POST", "/api/auth/login", {"email": email, "password": "a-new-password"})[0], 200)
+        # change password from Settings needs the current one
+        ratelimit.AUTH._b.clear()
+        self.assertEqual(anon.call("PUT", "/api/me/password", {"current": "wrong-one", "password": "third-password"})[0], 400)
+        self.assertEqual(anon.call("PUT", "/api/me/password", {"current": "a-new-password", "password": "third-password"})[0], 200)
+
+    def test_workspace_switcher(self):
+        self.signup()
+        st, out, _ = self.c.call("POST", "/api/workspaces", {"name": "Second"})
+        self.assertEqual(st, 201)
+        self.assertEqual(self.c.call("GET", "/api/me")[1]["workspace"]["name"], "Second")
+        self.assertIn("workspace.created", [e["type"] for e in self.c.call("GET", "/api/audit")[1]["events"]])
+        ws = self.c.call("GET", "/api/workspaces")[1]
+        self.assertEqual(len(ws["workspaces"]), 2)
+        first = next(w["id"] for w in ws["workspaces"] if w["name"] != "Second")
+        self.assertEqual(self.c.call("POST", "/api/workspaces/switch", {"id": first})[0], 200)
+        self.assertNotEqual(self.c.call("GET", "/api/me")[1]["workspace"]["name"], "Second")
+        self.assertEqual(self.c.call("POST", "/api/workspaces/switch", {"id": "ws_nope"})[0], 403)
+        self.assertEqual(self.c.call("GET", "/api/audit/export")[0], 402)  # Free: no audit export
 
 
 if __name__ == "__main__":

@@ -103,6 +103,31 @@ MIGRATIONS = [
     CREATE INDEX chooser_log_session ON chooser_log(workspace_id, session_id, id);
     DELETE FROM provider_keys;
     """,
+    # 4: enterprise accounts: email verification, single-use tokens (verify, password reset, invitations),
+    #    API key scopes and expiry, the webhook delivery log, and audit-log queries by type
+    """
+    ALTER TABLE users ADD COLUMN email_verified_at REAL;
+    CREATE TABLE auth_tokens (
+        id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE, email TEXT,
+        workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE, role TEXT, created_by TEXT,
+        created_at REAL NOT NULL, expires_at REAL NOT NULL, used_at REAL
+    );
+    CREATE INDEX auth_tokens_ws ON auth_tokens(workspace_id, kind);
+    CREATE INDEX auth_tokens_user ON auth_tokens(user_id, kind);
+    ALTER TABLE api_keys ADD COLUMN scopes TEXT NOT NULL DEFAULT 'read,choose';
+    ALTER TABLE api_keys ADD COLUMN expires_at REAL;
+    ALTER TABLE api_keys ADD COLUMN created_by TEXT;
+    ALTER TABLE api_keys ADD COLUMN last_used_ip TEXT;
+    CREATE TABLE webhook_deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        event TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, ok INTEGER NOT NULL DEFAULT 0, error TEXT,
+        took_ms INTEGER, attempt INTEGER NOT NULL DEFAULT 1, body TEXT, at REAL NOT NULL
+    );
+    CREATE INDEX webhook_deliveries_ws ON webhook_deliveries(workspace_id, id);
+    CREATE INDEX events_ws_type ON events(workspace_id, type, at);
+    UPDATE users SET email_verified_at = created_at;
+    """,
 ]
 
 _local = threading.local()
@@ -155,6 +180,7 @@ def release():
         except sqlite3.Error:
             pass
     _local.__dict__["conns"] = {}
+    _local.actor = None
 
 
 @contextmanager
@@ -182,8 +208,18 @@ def run(sql, *args):
     return conn().execute(sql, args)
 
 
+def set_actor(user_id, ip=None):
+    """Who is acting in this thread (the server sets it per request): events without a user are attributed to them."""
+    _local.actor = (user_id, ip)
+
+
 def event(type_, workspace_id=None, user_id=None, **data):
     """Audit trail and product analytics in one table (signups, upgrades, key changes, ...)."""
+    actor = getattr(_local, "actor", None)
+    if actor:
+        user_id = user_id or actor[0]
+        if actor[1] and "ip" not in data:
+            data["ip"] = actor[1]
     run("INSERT INTO events (workspace_id, user_id, type, data, at) VALUES (?,?,?,?,?)",
         workspace_id, user_id, type_, json.dumps(data) if data else None, time.time())
 

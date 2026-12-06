@@ -148,6 +148,14 @@
 .auth-card .sub { color: var(--text-secondary); margin-bottom: 26px; }
 .auth-card form { display: grid; gap: 14px; }
 .auth-card input { height: 42px; font-size: 0.95rem; }
+.form-ok { color: var(--good, #16a34a); font-size: 0.9rem; background: var(--good-soft, rgba(22,163,74,.1)); padding: 11px 13px; border-radius: 9px; line-height: 1.5; }
+.label-row { display: flex; justify-content: space-between; align-items: baseline; }
+.label-row a { font-size: 0.8rem; }
+.pw-wrap { position: relative; }
+.pw-wrap input { width: 100%; padding-right: 64px; }
+.pw-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: none; border: 0; color: var(--text-muted); font-size: 0.78rem; font-weight: 600; padding: 6px 8px; cursor: pointer; border-radius: 6px; }
+.pw-toggle:hover { color: var(--text-primary); }
+.auth-card input[readonly] { opacity: .75; }
 .form-error { color: var(--bad); font-size: 0.86rem; background: var(--bad-soft); padding: 9px 12px; border-radius: 9px; }
 .auth-alt { margin-top: 20px; font-size: 0.9rem; color: var(--text-secondary); text-align: center; }
 .fine-print { font-size: 0.78rem; color: var(--text-muted); text-align: center; margin-top: 14px; }

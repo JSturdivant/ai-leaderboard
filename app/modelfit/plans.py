@@ -13,7 +13,7 @@ PLANS = {
         "limits": {"aliases": 5, "api_keys": 2, "api_requests_per_day": 1_000, "fallbacks": 3,
                    "members": 1, "history_days": 30},
         "features": {"routing_controls": False, "custom_weights": True, "custom_aliases": True, "webhooks": False, "csv_export": True,
-                     "pick_history": True, "team": False, "priority_support": False},
+                     "pick_history": True, "team": False, "priority_support": False, "audit_export": False},
         "highlights": ["Live price × benchmark matrix", "Up to 5 model aliases", "Stable routes + 3 fallbacks per alias",
                        "1,000 API and Chooser requests / day", "Custom weights, CSV export, 30-day history"],
     },
@@ -23,7 +23,7 @@ PLANS = {
         "limits": {"aliases": 25, "api_keys": 5, "api_requests_per_day": 10_000, "fallbacks": 3,
                    "members": 1, "history_days": 90},
         "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
-                     "pick_history": True, "team": False, "priority_support": False},
+                     "pick_history": True, "team": False, "priority_support": False, "audit_export": False},
         "highlights": ["Everything in Free", "Up to 25 aliases", "Pin models, set switch thresholds, 3 fallbacks",
                        "Tune every benchmark weight", "Webhooks when a route changes",
                        "10k API and Chooser requests / day", "CSV · 90-day history"],
@@ -34,9 +34,9 @@ PLANS = {
         "limits": {"aliases": 100, "api_keys": 25, "api_requests_per_day": 100_000, "fallbacks": 5,
                    "members": 5, "history_days": 365},
         "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
-                     "pick_history": True, "team": True, "priority_support": True},
+                     "pick_history": True, "team": True, "priority_support": True, "audit_export": True},
         "highlights": ["Everything in Pro", "Shared workspace, 5 seats", "100 aliases · 5 fallbacks · 25 API keys",
-                       "100k API and Chooser requests / day", "1-year history · priority support"],
+                       "100k API and Chooser requests / day", "1-year history · audit export · priority support"],
     },
     # every feature, no limits: one person running their own copy
     "selfhost": {
@@ -46,7 +46,7 @@ PLANS = {
                    "fallbacks": 5,
                    "members": UNLIMITED, "history_days": UNLIMITED},
         "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
-                     "pick_history": True, "team": False, "priority_support": False},
+                     "pick_history": True, "team": False, "priority_support": False, "audit_export": True},
         "highlights": [],
     },
 }
@@ -55,7 +55,7 @@ PAID = ("pro", "team")
 FEATURE_LABELS = {
     "routing_controls": "Route pinning & switch thresholds", "custom_weights": "Custom fit weights", "custom_aliases": "Custom aliases", "webhooks": "Pick-change webhooks",
     "csv_export": "CSV export", "pick_history": "Pick history", "team": "Team workspace",
-    "priority_support": "Priority support",
+    "priority_support": "Priority support", "audit_export": "Audit log export (CSV / JSON)",
 }
 
 

@@ -16,19 +16,23 @@
 <header class="topbar">
     <div class="topbar-in">
         <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word">League of <b>Models</b></span></a>
-        <span class="ws-name" id="wsName" hidden></span>
+        <div class="ws-switch" id="wsSwitch" hidden>
+            <button class="ws-name" id="wsName" aria-haspopup="true" aria-expanded="false" title="Switch workspace"></button>
+            <div class="menu-pop ws-pop" id="wsPop" hidden></div>
+        </div>
+        <span class="pill muted view-only" id="viewOnly" hidden title="You have read-only access to this workspace">View only</span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
-            <a href="#picks" data-nav="picks"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Picks</span></a>
-            <a href="#chooser" data-nav="chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
-            <a href="#deals" data-nav="deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
-            <a href="#matrix" data-nav="matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
-            <a href="#leaderboard" data-nav="leaderboard"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
-            <a href="#methodology" data-nav="methodology"><svg class="i"><use href="/assets/icons.svg#book"/></svg><span>Methodology</span></a>
+            <a href="#picks" data-nav="picks" data-short="Picks"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Picks</span></a>
+            <a href="#chooser" data-nav="chooser" data-short="Chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
+            <a href="#deals" data-nav="deals" data-short="Deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
+            <a href="#matrix" data-nav="matrix" data-short="Matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
+            <a href="#leaderboard" data-nav="leaderboard" data-short="Ranking"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
+            <a href="#methodology" data-nav="methodology" data-short="Method"><svg class="i"><use href="/assets/icons.svg#book"/></svg><span>Methodology</span></a>
         </nav>
         <div class="topbar-right">
             <button class="status-pill" id="statusPill" title="Data freshness" aria-haspopup="true" aria-expanded="false"><span class="dot" id="statusDot"></span><span id="statusText">Loading…</span></button>
             <button class="btn btn-ghost btn-icon" id="refreshBtn" title="Fetch every source now" hidden><svg class="i"><use href="/assets/icons.svg#refresh"/></svg></button>
-            <button class="btn btn-sm btn-grad" id="upgradeBtn" hidden><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>Upgrade</button>
+            <button class="btn btn-sm btn-grad" id="upgradeBtn" hidden aria-label="Upgrade"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span class="lbl-txt">Upgrade</span></button>
             <a class="btn btn-sm btn-primary" id="signupBtn" href="/signup" hidden>Start free</a>
             <a class="btn btn-sm btn-ghost" id="signinBtn" href="/login" hidden>Sign in</a>
             <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Toggle theme"><svg class="i icon-sun"><use href="/assets/icons.svg#sun"/></svg><svg class="i icon-moon"><use href="/assets/icons.svg#moon"/></svg></button>
@@ -36,8 +40,11 @@
                 <button class="avatar" id="avatarBtn" aria-haspopup="true" aria-expanded="false" title="Account"></button>
                 <div class="menu-pop" id="menuPop" hidden>
                     <div class="menu-head"><b id="menuName"></b><span id="menuEmail"></span><span class="pill" id="menuPlan"></span></div>
-                    <a href="#settings" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#settings"/></svg>Settings &amp; billing</a>
+                    <a href="#settings/general" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#settings"/></svg>Settings</a>
+                    <a href="#settings/members" data-nav="settings" data-cloud-only><svg class="i"><use href="/assets/icons.svg#users"/></svg>Members</a>
                     <a href="#settings/api" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#key"/></svg>API keys</a>
+                    <a href="#settings/billing" data-nav="settings" data-cloud-only><svg class="i"><use href="/assets/icons.svg#credit"/></svg>Plan &amp; billing</a>
+                    <a href="#settings/audit" data-nav="settings"><svg class="i"><use href="/assets/icons.svg#book"/></svg>Audit log</a>
                     <a href="/developers" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#code"/></svg>Developers</a>
                     <a href="/docs" target="_blank" rel="noopener"><svg class="i"><use href="/assets/icons.svg#book"/></svg>API docs</a>
                     <button id="logoutBtn" data-cloud-only><svg class="i"><use href="/assets/icons.svg#logout"/></svg>Sign out</button>
@@ -52,6 +59,12 @@
     <svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>
     <span>You're exploring the live data as a guest. <b>Create a free workspace</b> to save your own aliases and caps and get API access.</span>
     <a class="btn btn-sm btn-primary" href="/signup">Start free</a>
+</div>
+
+<div class="guest-bar verify-bar" id="verifyBar" role="status" hidden>
+    <svg class="i"><use href="/assets/icons.svg#info"/></svg>
+    <span>Confirm your email: we sent a link to <b id="verifyEmail"></b>. <span class="muted">Creating API keys and inviting teammates needs a confirmed address.</span></span>
+    <button class="btn btn-sm" id="verifyResend">Resend link</button>
 </div>
 
 <main class="app-main">
