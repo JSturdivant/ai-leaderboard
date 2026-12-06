@@ -533,3 +533,30 @@ body.read-only .alias-card input, body.read-only .alias-card select { pointer-ev
     .tabs-nav a::after { content: attr(data-short); }
 }
 @media (max-width: 1100px) { .st-age { display: none; } }
+
+/* ── batch 3: keys, usage, deliveries ─────────────────────────────────────────── */
+.key-form { display: grid; gap: 14px; max-width: 560px; }
+.key-form fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.key-form .check { display: flex; align-items: baseline; gap: 8px; font-size: 0.88rem; cursor: pointer; }
+.key-form select { max-width: 220px; }
+.stat-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 6px 0 16px; }
+.stat-tiles > div { border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; background: var(--bg-primary); }
+.stat-tiles .lbl { display: block; margin-bottom: 4px; }
+.stat-tiles b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.stat-tiles small { color: var(--text-secondary); font-size: 0.76rem; }
+.usage-chart { width: 100%; height: auto; display: block; }
+.usage-chart rect { fill: var(--accent); opacity: 0.85; }
+.usage-chart rect:hover { opacity: 1; }
+.usage-chart rect.warn { fill: var(--warn, #d97706); }
+.usage-chart rect.over { fill: var(--bad, #dc2626); }
+.usage-chart text { font-size: 10px; fill: var(--text-secondary); }
+.usage-chart .lim { stroke: var(--bad, #dc2626); stroke-dasharray: 4 4; stroke-width: 1; }
+.usage-chart .lim-t { fill: var(--bad, #dc2626); }
+.chart-table { margin-top: 10px; font-size: 0.85rem; }
+.chart-table summary { cursor: pointer; color: var(--text-secondary); }
+.chart-table .table-wrap { max-height: 280px; overflow: auto; margin-top: 8px; }
+.audit-table td.trunc { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quota-bar { background: color-mix(in srgb, var(--warn, #d97706) 12%, var(--bg-primary)); }
+@media (max-width: 760px) { .stat-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.key-form .check { text-transform: none; letter-spacing: normal; font-weight: 400; color: var(--text-primary); font-size: 0.88rem; }
+.key-form .check b { font-weight: 600; }

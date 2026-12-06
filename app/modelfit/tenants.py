@@ -24,6 +24,7 @@ import secrets
 import socket
 import threading
 import time
+import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
@@ -347,7 +348,7 @@ def recompute(ws, snap=None, notify=True):
                ws["id"], alias, frm, to, now)
     if changed and notify and plans.allows(ws, "webhooks") and (data.get("webhook") or {}).get("url"):
         threading.Thread(target=send_webhook, args=(data["webhook"], ws["id"], changed, recs.get("generated_at")),
-                         kwargs={"notes": deal_notes(deal_impact, changed)}, daemon=True).start()
+                         kwargs={"notes": deal_notes(deal_impact, changed), "retries": 2}, daemon=True).start()
     return recs
 
 
@@ -415,26 +416,81 @@ def sign(secret, ts, body):
     return "v1=" + hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
 
 
-def send_webhook(hook, wsid, changed, generated_at, event="picks.changed", notes=None):
+RETRY_DELAYS = (10, 60)  # seconds before the 2nd and 3rd attempts of a pick-change notification
+DELIVERIES_KEPT = 200    # per workspace
+
+
+def send_webhook(hook, wsid, changed, generated_at, event="picks.changed", notes=None, retries=0):
     """POST the change, signed: X-Modelfit-Signature = v1=HMAC-SHA256(secret, "<timestamp>.<body>"). `notes`:
-    {alias: deal} for changes a deal caused (the new model is cheaper than usual and qualifies or ranks higher for it)."""
+    {alias: deal} for changes a deal caused (the new model is cheaper than usual and qualifies or ranks higher for it).
+    Every attempt is recorded in the delivery log; `retries` more attempts follow a failure (on this thread)."""
+    body = json.dumps({"event": event, "workspace": wsid, "generated_at": generated_at,
+                       "changed": {a: {"from": f, "to": t, **({"deal": notes[a]} if (notes or {}).get(a) else {})}
+                                   for a, (f, t) in changed.items()}}).encode()
+    ok, err = deliver(hook, wsid, event, body)
+    for attempt, delay in enumerate(RETRY_DELAYS[:retries], start=2):
+        if ok:
+            break
+        time.sleep(delay)
+        ok, err = deliver(hook, wsid, event, body, attempt=attempt)
+    if ok:
+        db.event("webhook.sent", wsid, aliases=sorted(changed))
+    else:
+        db.event("webhook.failed", wsid, error=err)
+    return ok, err
+
+
+def deliver(hook, wsid, event, body, attempt=1):
+    """One signed POST of `body`, logged to webhook_deliveries. Returns (ok, error)."""
+    status, err, started = None, None, time.time()
     try:
         check_webhook_url(hook["url"])
-        body = json.dumps({"event": event, "workspace": wsid, "generated_at": generated_at,
-                           "changed": {a: {"from": f, "to": t, **({"deal": notes[a]} if (notes or {}).get(a) else {})}
-                                       for a, (f, t) in changed.items()}}).encode()
         ts = str(int(time.time()))
         headers = {"Content-Type": "application/json", "User-Agent": "Modelfit-Webhooks/1.0",
-                   "X-Modelfit-Timestamp": ts, "X-Modelfit-Signature": sign(hook.get("secret") or "", ts, body)}
+                   "X-Modelfit-Timestamp": ts, "X-Modelfit-Signature": sign(hook.get("secret") or "", ts, body),
+                   "X-Modelfit-Event": event}
         if hook.get("legacy_token") and not settings.get().cloud:  # receivers built for the old local sync hook
             headers["X-Sync-Token"] = hook.get("secret") or ""
-        urllib.request.urlopen(urllib.request.Request(hook["url"], data=body, headers=headers), timeout=HOOK_TIMEOUT).read()
-        db.event("webhook.sent", wsid, aliases=sorted(changed))
-        return True, None
+        with urllib.request.urlopen(urllib.request.Request(hook["url"], data=body, headers=headers), timeout=HOOK_TIMEOUT) as r:
+            status = r.status
+            r.read(65536)
+    except urllib.error.HTTPError as exc:
+        status, err = exc.code, f"HTTP {exc.code} {exc.reason}"
     except Exception as exc:  # noqa: BLE001
-        log.warning("webhook for %s failed: %s", wsid, exc)
-        db.event("webhook.failed", wsid, error=str(exc)[:200])
-        return False, str(exc)[:200]
+        err = str(exc)[:200] or exc.__class__.__name__
+    ok = err is None
+    if not ok:
+        log.warning("webhook for %s failed: %s", wsid, err)
+    try:
+        db.run("INSERT INTO webhook_deliveries (workspace_id, event, url, status, ok, error, took_ms, attempt, body, at) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?)", wsid, event, hook.get("url") or "", status, int(ok), err,
+               int((time.time() - started) * 1000), attempt, body.decode()[:20000], started)
+        db.run("DELETE FROM webhook_deliveries WHERE workspace_id=? AND id <= (SELECT id FROM webhook_deliveries "
+               "WHERE workspace_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)", wsid, wsid, DELIVERIES_KEPT)
+    except Exception:  # noqa: BLE001 - the log is best-effort; the self-hosted workspace may have no row
+        log.debug("could not log webhook delivery", exc_info=True)
+    return ok, err
+
+
+def deliveries(wsid, limit=50):
+    rows = db.all_("SELECT id, event, url, status, ok, error, took_ms, attempt, at FROM webhook_deliveries "
+                   "WHERE workspace_id=? ORDER BY id DESC LIMIT ?", wsid, limit)
+    for r in rows:
+        r["ok"] = bool(r["ok"])
+    return rows
+
+
+def redeliver(ws, delivery_id):
+    """Send a logged delivery's payload again (newly signed) to the current webhook URL."""
+    plans.require(ws, "webhooks")
+    row = db.one("SELECT event, body FROM webhook_deliveries WHERE id=? AND workspace_id=?", delivery_id, ws["id"])
+    if not row:
+        return None
+    data, _, _ = get_settings(ws["id"])
+    hook = data.get("webhook") or {}
+    if not hook.get("url"):
+        raise ValueError("Set a webhook URL first")
+    return deliver(hook, ws["id"], row["event"], (row["body"] or "{}").encode())
 
 
 # ── self-hosted: one implicit workspace ──────────────────────────────────────────────

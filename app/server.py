@@ -12,6 +12,7 @@ Standard library only. In production run it behind a TLS-terminating proxy (see 
 import argparse
 import json
 import logging
+import math
 import mimetypes
 import re
 import socket
@@ -24,7 +25,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
+from modelfit import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
 from modelfit.scheduler import Scheduler
 from modelfit.store import load_config, load_status
 
@@ -42,6 +43,7 @@ PAGES = {"/": "index.html", "/pricing": "pricing.html", "/login": "auth.html", "
          "/app": "app.html", "/docs": "docs.html", "/developers": "developers.html"}
 # paths a read-only viewer may still POST/PUT/DELETE: their own account, sessions and workspace membership
 VIEWER_WRITABLE = ("/api/auth/", "/api/me/", "/api/invites/accept", "/api/workspaces")
+QUOTA_WARN = 0.8  # share of the daily API quota that triggers the warning email and banner
 AUDIT_HIDDEN = ("rank", "choose", "webhook.sent", "webhook.failed")  # high-volume events with their own logs
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
@@ -56,8 +58,8 @@ class ApiError(Exception):
 class Ctx:
     """Who is calling: user (None for guests), workspace, role, and how they authenticated."""
 
-    def __init__(self, user=None, ws=None, role=None, via=None, token=None):
-        self.user, self.ws, self.role, self.via, self.token = user, ws, role, via, token
+    def __init__(self, user=None, ws=None, role=None, via=None, token=None, key=None):
+        self.user, self.ws, self.role, self.via, self.token, self.key = user, ws, role, via, token, key
 
     @property
     def admin(self):
@@ -195,13 +197,20 @@ class Handler(SimpleHTTPRequestHandler):
             return Ctx(user, ws, role, "session", token)
         return Ctx()
 
+    def api_key(self, token, hint=""):
+        """Ctx for a workspace API key, or a 401 that says why it was refused."""
+        try:
+            found = auth.find_key(token, self.client_ip())
+        except auth.KeyRejected as e:
+            raise ApiError(HTTPStatus.UNAUTHORIZED, str(e)) from None
+        if not found:
+            raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key" + hint)
+        return Ctx(None, found[0], "api", "key", key=found[1])
+
     def key_context(self):
         hdr = self.headers.get("Authorization") or ""
         if hdr.lower().startswith("bearer "):
-            ws = auth.key_workspace(hdr[7:].strip())
-            if not ws:
-                raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key")
-            return Ctx(None, ws, "api", "key")
+            return self.api_key(hdr[7:].strip())
         ctx = self.context()
         if ctx.ws is None:
             raise ApiError(HTTPStatus.UNAUTHORIZED, "send your API key as 'Authorization: Bearer mf_live_...'")
@@ -217,10 +226,7 @@ class Handler(SimpleHTTPRequestHandler):
             token = hdr[7:].strip()
             if s.beta_enabled and s.beta_key and token == s.beta_key:
                 return Ctx(None, None, "beta", "beta")
-            ws = auth.key_workspace(token)
-            if not ws:
-                raise ApiError(HTTPStatus.UNAUTHORIZED, "invalid or revoked API key" + (f"; the public beta key is {s.beta_key}" if s.beta_enabled else ""))
-            return Ctx(None, ws, "api", "key")
+            return self.api_key(token, f"; the public beta key is {s.beta_key}" if s.beta_enabled else "")
         ctx = self.context()
         if ctx.ws is None:
             hint = f" (free beta: 'Authorization: Bearer {s.beta_key}')" if s.beta_enabled else ""
@@ -268,10 +274,11 @@ class Handler(SimpleHTTPRequestHandler):
                 api_json = auth_ in ("key", "rank") and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json"
                 if writes and not is_webhook and not api_json and (self.headers.get("X-Requested-With") != CSRF_HEADER or not self._origin_ok()):
                     raise ApiError(HTTPStatus.FORBIDDEN, "forbidden")
-                if auth_ == "key":
-                    ctx = self.key_context()
-                elif auth_ == "rank":
-                    ctx = self.rank_context()
+                if auth_ in ("key", "rank"):
+                    ctx = self.key_context() if auth_ == "key" else self.rank_context()
+                    need = "choose" if auth_ == "rank" else "read"
+                    if ctx.key and need not in ctx.key["scopes"]:
+                        raise ApiError(HTTPStatus.FORBIDDEN, f"this API key lacks the '{need}' scope", scope=need)
                 elif is_webhook:
                     ctx = Ctx()
                 else:
@@ -570,7 +577,7 @@ def api_signup(h, ctx):
     else:
         db.run("UPDATE users SET email_verified_at=NULL WHERE id=?", uid)
         auth.send_verification(user, h.base_url())
-    token = auth.create_session(uid, wsid)
+    token = auth.create_session(uid, wsid, h.client_ip(), h.headers.get("User-Agent"))
     return HTTPStatus.CREATED, {"ok": True, "next": "/app?welcome=1"}, {"Set-Cookie": auth.cookie_header(token)}
 
 
@@ -584,7 +591,7 @@ def api_login(h, ctx):
     wsid = auth.default_workspace(u["id"])
     if not wsid:
         raise ApiError(HTTPStatus.FORBIDDEN, "this account has no workspace")
-    token = auth.create_session(u["id"], wsid)
+    token = auth.create_session(u["id"], wsid, h.client_ip(), h.headers.get("User-Agent"))
     db.event("login", wsid, u["id"])
     return HTTPStatus.OK, {"ok": True, "next": "/app"}, {"Set-Cookie": auth.cookie_header(token)}
 
@@ -608,7 +615,7 @@ def api_reset(h, ctx):
     wsid = auth.default_workspace(u["id"])
     if not wsid:
         return {"ok": True, "next": "/login"}
-    token = auth.create_session(u["id"], wsid)
+    token = auth.create_session(u["id"], wsid, h.client_ip(), h.headers.get("User-Agent"))
     return HTTPStatus.OK, {"ok": True, "next": "/app"}, {"Set-Cookie": auth.cookie_header(token)}
 
 
@@ -782,6 +789,25 @@ def api_webhook_test(h, ctx):
     return {"ok": ok, "error": err}
 
 
+@route("GET", "/api/workspace/webhook/deliveries", "user")
+def api_webhook_deliveries(h, ctx):
+    need_admin(ctx)
+    return {"deliveries": tenants.deliveries(ctx.ws["id"])}
+
+
+@route("POST", "/api/workspace/webhook/deliveries/<did>/redeliver", "user")
+def api_webhook_redeliver(h, ctx, did):
+    need_admin(ctx)
+    try:
+        out = tenants.redeliver(ctx.ws, int(did))
+    except ValueError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, str(e)) from None
+    if out is None:
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such delivery")
+    db.event("webhook.redelivered", ctx.ws["id"], ctx.user["id"], delivery=int(did), ok=out[0])
+    return {"ok": out[0], "error": out[1]}
+
+
 @route("GET", "/api/workspace/history", "user")
 def api_history(h, ctx):
     return {"history": tenants.history(ctx.ws), "days": plans.limit(ctx.ws, "history_days")}
@@ -801,7 +827,7 @@ def api_ws_name(h, ctx):
 # ── API keys ────────────────────────────────────────────────────────────────────────────
 @route("GET", "/api/keys", "user")
 def api_keys(h, ctx):
-    return {"keys": auth.list_keys(ctx.ws["id"]), "limit": plans.limit(ctx.ws, "api_keys")}
+    return {"keys": auth.list_keys(ctx.ws["id"]), "limit": plans.limit(ctx.ws, "api_keys"), "scopes": list(auth.SCOPES)}
 
 
 @route("POST", "/api/keys", "user")
@@ -809,8 +835,10 @@ def api_key_create(h, ctx):
     need_verified(ctx)
     need_admin(ctx)
     plans.check_limit(ctx.ws, "api_keys", len(auth.list_keys(ctx.ws["id"])))
-    k = auth.create_key(ctx.ws["id"], h.body().get("name"))
-    db.event("key.created", ctx.ws["id"], ctx.user["id"], key=k["id"])
+    b = h.body()
+    k = auth.create_key(ctx.ws["id"], b.get("name"), b.get("scopes"), b.get("expires_days"), ctx.user["id"])
+    db.event("key.created", ctx.ws["id"], ctx.user["id"], key=k["id"], name=k["name"], scopes=k["scopes"],
+             expires_at=k["expires_at"])
     return HTTPStatus.CREATED, k
 
 
@@ -821,6 +849,52 @@ def api_key_revoke(h, ctx, kid):
         raise ApiError(HTTPStatus.NOT_FOUND, "no such key")
     db.event("key.revoked", ctx.ws["id"], ctx.user["id"], key=kid)
     return {"ok": True}
+
+
+# ── usage ───────────────────────────────────────────────────────────────────────────────
+@route("GET", "/api/usage", "user")
+def api_usage(h, ctx):
+    """Daily API requests for the last N days (per workspace and per key), against the plan's quota."""
+    try:
+        days = max(7, min(90, int(h.query.get("days") or 30)))
+    except ValueError:
+        days = 30
+    wsid = ctx.ws["id"]
+    series = db.usage_series(wsid, "api", days)
+    keys = auth.list_keys(wsid)
+    per_key = []
+    for k in keys:
+        total = sum(c for _, c in db.usage_series(wsid, "api:" + k["id"], days))
+        per_key.append({"id": k["id"], "name": k["name"], "prefix": k["prefix"], "requests": total, "last_used_at": k["last_used_at"]})
+    per_key.sort(key=lambda r: -r["requests"])
+    lim = plans.limit(ctx.ws, "api_requests_per_day")
+    total = sum(c for _, c in series)
+    return {"days": days, "series": [{"day": d, "requests": c} for d, c in series], "per_key": per_key,
+            "limit": lim, "today": series[-1][1] if series else 0, "total": total,
+            "peak": max((c for _, c in series), default=0), "warn_at": QUOTA_WARN}
+
+
+# ── sessions ────────────────────────────────────────────────────────────────────────────
+@route("GET", "/api/me/sessions", "user")
+def api_sessions(h, ctx):
+    if ctx.via != "session":
+        return {"sessions": []}
+    return {"sessions": auth.list_sessions(ctx.user["id"], ctx.token)}
+
+
+@route("DELETE", "/api/me/sessions/<sid>", "user")
+def api_session_end(h, ctx, sid):
+    if ctx.via != "session" or not auth.end_sessions(ctx.user["id"], ctx.token, session_id=sid):
+        raise ApiError(HTTPStatus.NOT_FOUND, "no such session (to end this one, sign out)")
+    db.event("session.revoked", ctx.ws["id"], ctx.user["id"])
+    return {"ok": True}
+
+
+@route("POST", "/api/me/sessions/revoke-others", "user")
+def api_sessions_end_others(h, ctx):
+    n = auth.end_sessions(ctx.user["id"], ctx.token) if ctx.via == "session" else 0
+    db.event("session.revoked", ctx.ws["id"], ctx.user["id"], count=n)
+    return {"ok": True, "ended": n}
 
 
 # ── team ────────────────────────────────────────────────────────────────────────────────
@@ -1006,10 +1080,30 @@ def metered(h, ctx):
     if not ratelimit.API.allow(ctx.ws["id"]):
         raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, "too many requests per minute")
     used = db.bump_usage(ctx.ws["id"], "api")
+    if ctx.key:
+        db.bump_usage(ctx.ws["id"], "api:" + ctx.key["id"])
+    if lim is not None:
+        quota_alert(h, ctx.ws, used, lim)
     if lim is not None and used > lim:
         raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, f"daily limit of {lim} requests reached", upgrade="pro")
     return {"X-RateLimit-Limit": str(lim) if lim is not None else "unlimited",
             "X-RateLimit-Remaining": str(max(0, lim - used)) if lim is not None else "unlimited"}
+
+
+def quota_alert(h, ws, used, lim):
+    """Email the workspace's owners and admins once a day when the API quota passes 80%, and again at 100%."""
+    level = "reached" if used == lim + 1 else "warning" if used == math.ceil(lim * QUOTA_WARN) else None
+    if not level or not settings.get().cloud:
+        return
+    db.event("quota." + level, ws["id"], used=used, limit=lim)
+    pct = "100%" if level == "reached" else f"{int(QUOTA_WARN * 100)}%"
+    what = (f"has used its daily limit of {lim:,} API requests. Further requests are refused with 429 until midnight UTC."
+            if level == "reached" else f"has used {pct} of its daily limit of {lim:,} API requests ({used:,} so far today, UTC).")
+    for r in db.all_("SELECT u.email FROM members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin')",
+                     ws["id"]):
+        mail.send(r["email"], f"{ws['name']}: API quota {pct} used",
+                  f"Your workspace {ws['name']} {what}\n\nSee usage, or upgrade for a higher limit:\n"
+                  f"{h.base_url()}/app#settings/usage" + mail.footer())
 
 
 @route("GET", "/v1/recommendations", "key")

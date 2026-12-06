@@ -106,9 +106,11 @@ def security_page():
         ("shield", "No traffic, no keys", "League of Models only recommends models. Your agents call providers with their "
          "own keys: we never proxy prompts or responses and store no provider or router keys."),
         ("key", "Credentials", "Passwords are hashed with scrypt and a per-user salt and compared in constant time. "
-         "Session tokens and API keys are 256-bit random values stored only as an HMAC-SHA256."),
+         "Session tokens and API keys are 256-bit random values stored only as an HMAC-SHA256. API keys carry "
+         "scopes (read, choose) and an optional expiry, and record when and from where they were last used."),
         ("lock", "Sessions", "HttpOnly, SameSite=Lax cookies, Secure and HSTS on HTTPS. State-changing requests need a "
-         "CSRF header and a same-origin check. Sign-in and sign-up are rate-limited per IP."),
+         "CSRF header and a same-origin check. Sign-in and sign-up are rate-limited per IP. Users can see their "
+         "active sessions and sign any of them out."),
         ("terminal", "Browser hardening", "A strict Content-Security-Policy (no inline script), X-Frame-Options DENY, nosniff "
          "and a strict referrer policy on every page. Showdown apps run in a sandboxed frame with no network."),
         ("users", "Access control", "Workspaces are isolated tenants. Roles (owner, admin, member, viewer) control who can "

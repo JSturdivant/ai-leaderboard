@@ -188,6 +188,85 @@ class CloudTests(ServerCase):
         self.c.call("DELETE", f"/api/keys/{k['id']}")
         self.assertEqual(anon.call("GET", "/v1/models", headers={"Authorization": f"Bearer {k['key']}"})[0], 401)
 
+    def test_key_scopes_expiry_and_usage(self):
+        from modelfit import mail
+        email = self.signup()
+        bad = self.c.call("POST", "/api/keys", {"name": "none", "scopes": []})
+        self.assertEqual(bad[0], 400)
+        self.assertEqual(self.c.call("POST", "/api/keys", {"name": "x", "expires_days": 7})[0], 400)
+        st, k, _ = self.c.call("POST", "/api/keys", {"name": "reader", "scopes": ["read"], "expires_days": 30})
+        self.assertEqual((st, k["scopes"]), (201, ["read"]))
+        self.assertAlmostEqual(k["expires_at"] - time.time(), 30 * 86400, delta=60)
+        anon, hdr = Client(self.port), {"Authorization": f"Bearer {k['key']}"}
+        self.assertEqual(anon.call("GET", "/v1/models", headers=hdr)[0], 200)
+        st, out, _ = anon.call("POST", "/v1/rank", {"task": "write code"}, headers={**hdr, "Content-Type": "application/json"})
+        self.assertEqual((st, out.get("scope")), (403, "choose"))
+        listed = self.c.call("GET", "/api/keys")[1]["keys"][0]
+        self.assertEqual((listed["scopes"], listed["created_by"], listed["expired"]), (["read"], email, False))
+        self.assertTrue(listed["last_used_ip"])
+        usage = self.c.call("GET", "/api/usage")[1]
+        self.assertEqual((usage["days"], len(usage["series"]), usage["today"], usage["limit"]), (30, 30, 1, 1000))
+        self.assertEqual(usage["per_key"][0]["requests"], 1)
+        # quota warning at 80%: one email to the owner
+        ws = self.c.call("GET", "/api/me")[1]["workspace"]["id"]
+        db.run("UPDATE usage SET count=798 WHERE workspace_id=? AND metric='api'", ws)
+        before = len([m for m in mail.OUTBOX if m["to"] == email])
+        anon.call("GET", "/v1/models", headers=hdr)
+        anon.call("GET", "/v1/models", headers=hdr)
+        quota = [m for m in mail.OUTBOX if m["to"] == email][before:]
+        self.assertEqual(len(quota), 1)
+        self.assertIn("80%", quota[0]["subject"])
+        # an expired key says so
+        db.run("UPDATE api_keys SET expires_at=? WHERE id=?", time.time() - 1, k["id"])
+        st, out, _ = anon.call("GET", "/v1/models", headers=hdr)
+        self.assertEqual(st, 401)
+        self.assertIn("expired", out["error"])
+        self.assertTrue(self.c.call("GET", "/api/keys")[1]["keys"][0]["expired"])
+
+    def test_sessions_list_and_revoke(self):
+        email = self.signup()
+        other = Client(self.port)
+        self.assertEqual(other.call("POST", "/api/auth/login", {"email": email, "password": "correcthorse"})[0], 200)
+        sessions = self.c.call("GET", "/api/me/sessions")[1]["sessions"]
+        self.assertEqual(len(sessions), 2)
+        self.assertEqual(sum(s["current"] for s in sessions), 1)
+        theirs = next(s for s in sessions if not s["current"])
+        self.assertEqual(self.c.call("DELETE", f"/api/me/sessions/{theirs['id']}")[0], 200)
+        self.assertFalse(other.call("GET", "/api/me")[1]["authenticated"])
+        self.assertTrue(self.c.call("GET", "/api/me")[1]["authenticated"])
+        mine = next(s for s in sessions if s["current"])
+        self.assertEqual(self.c.call("DELETE", f"/api/me/sessions/{mine['id']}")[0], 404)  # sign out instead
+        third = Client(self.port)
+        third.call("POST", "/api/auth/login", {"email": email, "password": "correcthorse"})
+        self.assertEqual(self.c.call("POST", "/api/me/sessions/revoke-others")[1]["ended"], 1)
+        self.assertFalse(third.call("GET", "/api/me")[1]["authenticated"])
+
+    def test_webhook_delivery_log_and_redeliver(self):
+        from modelfit import tenants
+        self.signup()
+        self.c.call("POST", "/api/billing/checkout", {"plan": "pro"})
+        guard = mock.patch.object(tenants, "check_webhook_url")  # no DNS in tests
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.assertEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/hook"})[0], 200)
+        with mock.patch.object(tenants.urllib.request, "urlopen", side_effect=OSError("connection refused")):
+            out = self.c.call("POST", "/api/workspace/webhook/test")[1]
+        self.assertFalse(out["ok"])
+        log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
+        self.assertEqual((len(log), log[0]["event"], log[0]["ok"]), (1, "test", False))
+        self.assertIn("connection refused", log[0]["error"])
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.status = 200
+        with mock.patch.object(tenants.urllib.request, "urlopen", return_value=resp) as op:
+            out = self.c.call("POST", f"/api/workspace/webhook/deliveries/{log[0]['id']}/redeliver")[1]
+        self.assertTrue(out["ok"])
+        req = op.call_args[0][0]
+        self.assertTrue(req.get_header("X-modelfit-signature").startswith("v1="))
+        log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
+        self.assertEqual([d["ok"] for d in log], [True, False])
+        self.assertEqual(log[0]["status"], 200)
+        self.assertEqual(self.c.call("POST", "/api/workspace/webhook/deliveries/999999/redeliver")[0], 404)
+
     def test_workspaces_are_isolated(self):
         self.signup()
         self.c.call("PUT", "/api/workspace/tuning", {"weights": {}, "caps": {"Cheap": 0.2}})

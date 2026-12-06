@@ -107,12 +107,50 @@ def default_workspace(user_id):
 
 
 # ── sessions ─────────────────────────────────────────────────────────────────────────
-def create_session(user_id, workspace_id):
+def create_session(user_id, workspace_id, ip=None, user_agent=None):
     token = secrets.token_urlsafe(32)
     now = time.time()
-    db.run("INSERT INTO sessions (token_hash, user_id, workspace_id, created_at, expires_at) VALUES (?,?,?,?,?)",
-           _token_hash(token), user_id, workspace_id, now, now + SESSION_DAYS * 86400)
+    db.run("INSERT INTO sessions (token_hash, user_id, workspace_id, created_at, expires_at, ip, user_agent, last_seen_at) "
+           "VALUES (?,?,?,?,?,?,?,?)", _token_hash(token), user_id, workspace_id, now, now + SESSION_DAYS * 86400,
+           ip, (user_agent or "")[:300] or None, now)
     return token
+
+
+def session_id(token):
+    """A stable, non-secret handle for a session (to list and revoke it without exposing the cookie)."""
+    return _token_hash(token)[:16]
+
+
+def list_sessions(user_id, current_token=None):
+    now = time.time()
+    rows = db.all_("SELECT token_hash, created_at, last_seen_at, ip, user_agent, expires_at FROM sessions "
+                   "WHERE user_id=? AND expires_at>? ORDER BY COALESCE(last_seen_at, created_at) DESC", user_id, now)
+    cur = _token_hash(current_token) if current_token else None
+    return [{"id": r["token_hash"][:16], "created_at": r["created_at"], "last_seen_at": r["last_seen_at"] or r["created_at"],
+             "ip": r["ip"], "device": describe_agent(r["user_agent"]), "current": r["token_hash"] == cur} for r in rows]
+
+
+def end_sessions(user_id, keep_token=None, session_id=None):
+    """End one session (by its id) or every session but `keep_token`. Returns how many ended."""
+    keep = _token_hash(keep_token) if keep_token else ""
+    if session_id:
+        cur = db.run("DELETE FROM sessions WHERE user_id=? AND substr(token_hash, 1, 16)=? AND token_hash<>?",
+                     user_id, session_id, keep)
+    else:
+        cur = db.run("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", user_id, keep)
+    return cur.rowcount
+
+
+def describe_agent(ua):
+    """'Chrome on macOS' from a User-Agent string; a rough label is all the sessions list needs."""
+    if not ua:
+        return "Unknown device"
+    ua_l = ua.lower()
+    browser = next((name for key, name in (("edg/", "Edge"), ("opr/", "Opera"), ("firefox/", "Firefox"), ("chrome/", "Chrome"),
+                                           ("safari/", "Safari"), ("curl/", "curl"), ("python", "Python")) if key in ua_l), "Browser")
+    os_ = next((name for key, name in (("iphone", "iOS"), ("ipad", "iPadOS"), ("android", "Android"), ("mac os", "macOS"),
+                                       ("windows", "Windows"), ("cros", "ChromeOS"), ("linux", "Linux")) if key in ua_l), "")
+    return f"{browser} on {os_}" if os_ else browser
 
 
 def session(token):
@@ -122,6 +160,8 @@ def session(token):
     s = db.one("SELECT * FROM sessions WHERE token_hash=?", _token_hash(token))
     if not s or s["expires_at"] < time.time():
         return None
+    if (s.get("last_seen_at") or 0) < time.time() - 300:
+        db.run("UPDATE sessions SET last_seen_at=? WHERE token_hash=?", time.time(), s["token_hash"])
     m = db.one("SELECT role FROM members WHERE workspace_id=? AND user_id=?", s["workspace_id"], s["user_id"])
     if not m:  # removed from the workspace since signing in: move to another of theirs, if any
         other = default_workspace(s["user_id"])
@@ -148,18 +188,40 @@ def cookie_header(token, max_age=SESSION_DAYS * 86400):
 
 
 # ── API keys ─────────────────────────────────────────────────────────────────────────
-def create_key(workspace_id, name):
+SCOPES = ("read", "choose")  # read: the /v1 data endpoints and MCP; choose: /v1/rank, /v1/triage, /v1/choose
+EXPIRY_DAYS = (None, 30, 90, 365)
+
+
+def create_key(workspace_id, name, scopes=None, expires_days=None, created_by=None):
     name = (name or "").strip()[:60] or "API key"
+    scopes = [x for x in SCOPES if x in (SCOPES if scopes is None else scopes)]
+    if not scopes:
+        raise AuthError("Choose at least one scope")
+    try:
+        expires_days = int(expires_days) if expires_days not in (None, "", 0, "0", "never") else None
+    except (TypeError, ValueError):
+        raise AuthError("Expiry must be a number of days") from None
+    if expires_days not in EXPIRY_DAYS:
+        raise AuthError("Expiry must be 30, 90 or 365 days, or never")
+    now = time.time()
+    expires_at = now + expires_days * 86400 if expires_days else None
     raw = "mf_live_" + secrets.token_urlsafe(24)
     kid = db.new_id("key")
-    db.run("INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, created_at) VALUES (?,?,?,?,?,?)",
-           kid, workspace_id, name, raw[:12], _token_hash(raw), time.time())
-    return {"id": kid, "name": name, "prefix": raw[:12], "key": raw}
+    db.run("INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, created_at, scopes, expires_at, created_by) "
+           "VALUES (?,?,?,?,?,?,?,?,?)", kid, workspace_id, name, raw[:12], _token_hash(raw), now, ",".join(scopes),
+           expires_at, created_by)
+    return {"id": kid, "name": name, "prefix": raw[:12], "key": raw, "scopes": scopes, "expires_at": expires_at}
 
 
 def list_keys(workspace_id):
-    return db.all_("SELECT id, name, prefix, created_at, last_used_at FROM api_keys "
-                   "WHERE workspace_id=? AND revoked_at IS NULL ORDER BY created_at", workspace_id)
+    rows = db.all_("SELECT k.id, k.name, k.prefix, k.created_at, k.last_used_at, k.last_used_ip, k.scopes, k.expires_at, "
+                   "u.email AS created_by FROM api_keys k LEFT JOIN users u ON u.id = k.created_by "
+                   "WHERE k.workspace_id=? AND k.revoked_at IS NULL ORDER BY k.created_at", workspace_id)
+    now = time.time()
+    for r in rows:
+        r["scopes"] = [x for x in (r["scopes"] or "").split(",") if x]
+        r["expired"] = bool(r["expires_at"] and r["expires_at"] < now)
+    return rows
 
 
 def revoke_key(workspace_id, key_id):
@@ -168,15 +230,34 @@ def revoke_key(workspace_id, key_id):
     return cur.rowcount > 0
 
 
-def key_workspace(raw):
-    """The workspace an API key belongs to (and marks it used), or None."""
+class KeyRejected(Exception):
+    pass
+
+
+def find_key(raw, ip=None):
+    """(workspace, key row) for a live API key, marking it used; None for an unknown or revoked key.
+    Raises KeyRejected for a key that has expired, so the caller can say so."""
     if not raw or not raw.startswith("mf_") or len(raw) > 100:
         return None
-    k = db.one("SELECT id, workspace_id FROM api_keys WHERE key_hash=? AND revoked_at IS NULL", _token_hash(raw))
+    k = db.one("SELECT id, workspace_id, name, scopes, expires_at FROM api_keys WHERE key_hash=? AND revoked_at IS NULL",
+               _token_hash(raw))
     if not k:
         return None
-    db.run("UPDATE api_keys SET last_used_at=? WHERE id=?", time.time(), k["id"])
-    return db.one("SELECT * FROM workspaces WHERE id=?", k["workspace_id"])
+    if k["expires_at"] and k["expires_at"] < time.time():
+        raise KeyRejected(f"API key '{k['name']}' expired; create a new one in Settings → API")
+    db.run("UPDATE api_keys SET last_used_at=?, last_used_ip=COALESCE(?, last_used_ip) WHERE id=?", time.time(), ip, k["id"])
+    k["scopes"] = [x for x in (k["scopes"] or "").split(",") if x]
+    ws = db.one("SELECT * FROM workspaces WHERE id=?", k["workspace_id"])
+    return (ws, k) if ws else None
+
+
+def key_workspace(raw, ip=None):
+    """The workspace an API key belongs to (and marks it used), or None (also for an expired key)."""
+    try:
+        found = find_key(raw, ip)
+    except KeyRejected:
+        return None
+    return found[0] if found else None
 
 
 # ── single-use tokens: email verification, password reset, invitations ──────────────────

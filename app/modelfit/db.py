@@ -128,6 +128,13 @@ MIGRATIONS = [
     CREATE INDEX events_ws_type ON events(workspace_id, type, at);
     UPDATE users SET email_verified_at = created_at;
     """,
+    # 5: where each session signed in from (for the active-sessions list) and quota alerts already sent
+    """
+    ALTER TABLE sessions ADD COLUMN ip TEXT;
+    ALTER TABLE sessions ADD COLUMN user_agent TEXT;
+    ALTER TABLE sessions ADD COLUMN last_seen_at REAL;
+    CREATE INDEX sessions_user ON sessions(user_id);
+    """,
 ]
 
 _local = threading.local()
@@ -231,6 +238,15 @@ def bump_usage(workspace_id, metric, n=1, day=None):
         workspace_id, day, metric, n)
     r = one("SELECT count FROM usage WHERE workspace_id=? AND day=? AND metric=?", workspace_id, day, metric)
     return r["count"] if r else n
+
+
+def usage_series(workspace_id, metric, days):
+    """[(day, count)] for the last `days` UTC days, oldest first, with zero-filled gaps."""
+    now = time.time()
+    keys = [time.strftime("%Y-%m-%d", time.gmtime(now - i * 86400)) for i in range(days - 1, -1, -1)]
+    rows = {r["day"]: r["count"] for r in all_("SELECT day, count FROM usage WHERE workspace_id=? AND metric=? AND day>=?",
+                                                  workspace_id, metric, keys[0])}
+    return [(d, rows.get(d, 0)) for d in keys]
 
 
 def usage_today(workspace_id, metric):

@@ -1322,6 +1322,11 @@
         $("viewOnly").hidden = guest || ME.role !== "viewer";
         document.body.classList.toggle("read-only", !guest && ME.role === "viewer");
         $("verifyBar").hidden = guest || !cloud() || ME.verified !== false;
+        const qLim = !guest && ME.workspace ? ME.workspace.entitlements.limits.api_requests_per_day : null, qUsed = (ME.usage || {}).api_requests_today || 0;
+        const qShow = cloud() && qLim && qUsed >= qLim * 0.8 && $("verifyBar").hidden;
+        $("quotaBar").hidden = !qShow;
+        if (qShow) $("quotaText").innerHTML = qUsed >= qLim ? `<b>Daily API limit reached.</b> Requests get 429 until midnight UTC. ${isAdmin() ? "Upgrade for a higher limit." : "Ask an admin to upgrade."}`
+            : `<b>${Math.round((qUsed / qLim) * 100)}% of today's API quota used</b> (${qUsed.toLocaleString()} of ${qLim.toLocaleString()} requests).`;
         if (ME.user) $("verifyEmail").textContent = ME.user.email || "";
         if (ws) {
             $("wsName").textContent = ws.name;
@@ -1473,8 +1478,8 @@
     // ── settings: sub-pages with a left nav (#settings/<page>) ──────────────────────
     const SETTINGS_PAGES = [
         ["general", "General", "settings"], ["members", "Members", "users"], ["providers", "Approved providers", "shield"],
-        ["api", "API keys", "key"], ["webhooks", "Webhooks", "zap"], ["billing", "Plan & usage", "credit"],
-        ["audit", "Audit log", "book"], ["history", "Pick history", "history"],
+        ["security", "Security", "lock"], ["api", "API keys", "key"], ["webhooks", "Webhooks", "zap"],
+        ["usage", "Usage", "chart"], ["billing", "Plan & billing", "credit"], ["audit", "Audit log", "book"], ["history", "Pick history", "history"],
     ];
     const SETTINGS_ALIAS = { plan: "billing", team: "members", webhook: "webhooks", keys: "api" };
     let settingsPage = "general";
@@ -1487,7 +1492,8 @@
         "providers.updated": "Changed approved providers", "webhook.updated": "Changed the webhook", "webhook.tested": "Sent a test webhook", "alias.added": "Added an alias", "alias.removed": "Removed an alias",
         "tuning.saved": "Changed weights or caps", "route.configured": "Changed a route", "chooser_log.clear": "Cleared the Chooser log", "password.changed": "Changed their password",
         "password.reset": "Reset their password", "password.reset_requested": "Asked for a password reset", "email.verified": "Confirmed their email", "profile.updated": "Updated their profile",
-        "audit.exported": "Exported the audit log",
+        "audit.exported": "Exported the audit log", "session.revoked": "Signed out other sessions", "webhook.redelivered": "Redelivered a webhook",
+        "quota.warning": "API quota 80% used", "quota.reached": "API quota reached",
     };
     function meter(label, used, lim) {
         const pct = lim ? Math.min(100, (used / lim) * 100) : 4;
@@ -1497,7 +1503,7 @@
     const lockNote = (feature, text) => `<div class="lock-note">${icon("lock")}<span>${esc(text)}</span><button class="btn btn-sm btn-primary" data-upgrade="${feature}">Upgrade</button></div>`;
     const isAdmin = () => ["owner", "admin"].includes(ME.role);
     function settingsNav() {
-        const pages = SETTINGS_PAGES.filter(([k]) => cloud() || !["members", "billing", "audit"].includes(k) || k === "audit");
+        const pages = SETTINGS_PAGES.filter(([k]) => cloud() || !["members", "billing", "security", "usage"].includes(k));
         return `<nav class="set-nav" aria-label="Settings">${pages.map(([k, label, ic]) => `<a href="#settings/${k}" class="${k === settingsPage ? "on" : ""}" ${k === settingsPage ? 'aria-current="page"' : ""}>${icon(ic)}<span>${esc(label)}</span></a>`).join("")}</nav>`;
     }
     async function renderSettings() {
@@ -1530,17 +1536,13 @@
                 <form class="stack-form" id="profileForm"><label class="field"><span class="lbl">Name</span><input type="text" id="profileName" maxlength="80" value="${esc(u.name || "")}" autocomplete="name"></label>
                 <label class="field"><span class="lbl">Email</span><input type="email" value="${esc(u.email)}" disabled></label>
                 <div class="row-gap">${ME.verified ? '<span class="pill good">email confirmed</span>' : '<span class="pill warn">email not confirmed</span> <button class="btn btn-sm" type="button" data-resend-verify>Resend link</button>'}<span style="flex:1"></span><button class="btn btn-primary" type="submit">Save profile</button></div></form></div>`;
-            const pw = `<div class="card set-card"><h2>${icon("lock")}Password</h2><p>Changing it signs you out of every other session.</p>
-                <form class="stack-form" id="pwForm"><label class="field"><span class="lbl">Current password</span><input type="password" id="pwCurrent" autocomplete="current-password" required></label>
-                <label class="field"><span class="lbl">New password</span><input type="password" id="pwNew" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
-                <div><button class="btn btn-primary" type="submit">Change password</button></div></form></div>`;
             let list = { workspaces: [] };
             try { list = await getJSON("/api/workspaces"); } catch (e) { /* optional */ }
             const wsRows = list.workspaces.map((w) => `<div class="list-row">${icon("layers")}<div class="grow"><b>${esc(w.name)}</b><div class="meta">${esc(w.role)} · ${esc(w.plan)} plan</div></div>${w.id === ws.id ? '<span class="pill good">current</span>' : `<button class="btn btn-sm" data-switch-ws="${esc(w.id)}">Switch</button>`}</div>`).join("");
             const wsList = `<div class="card set-card"><h2>${icon("layers")}Your workspaces</h2><p>Keep separate products, teams or environments apart. Each workspace has its own plan.</p>
                 <div class="list">${wsRows}</div><form class="inline-form" id="newWsForm" style="margin-top:12px"><input type="text" id="newWsName" maxlength="60" placeholder="New workspace name" required><button class="btn" type="submit">${icon("plus")}Create</button></form></div>`;
             const leave = ME.role !== "owner" ? `<div class="card set-card danger-zone"><h2>${icon("logout")}Leave workspace</h2><p>You lose access to ${esc(ws.name)} until someone invites you again.</p><button class="btn btn-danger" data-leave-ws>Leave ${esc(ws.name)}</button></div>` : "";
-            return `<div class="set-cols">${wsCard}${profile}${pw}${wsList}${leave}</div>`;
+            return `<div class="set-cols">${wsCard}${profile}${wsList}${leave}</div>`;
         },
         async members() {
             const admin = isAdmin(), owner = ME.role === "owner";
@@ -1569,6 +1571,8 @@
             PROV = await getJSON("/api/providers"); provDraft = keepDraft || new Set(PROV.approved);
             return providersCard();
         },
+        async security() { return securityPage(); },
+        async usage() { return usagePage(); },
         async api() { return apiKeysPage(); },
         async webhooks() { return webhooksPage(); },
         async billing() { return billingPage(); },
@@ -1580,23 +1584,82 @@
         },
     };
 
+    async function securityPage() {
+        const pw = `<div class="card set-card"><h2>${icon("lock")}Password</h2><p>Changing it signs you out of every other session.</p>
+            <form class="stack-form" id="pwForm"><label class="field"><span class="lbl">Current password</span><input type="password" id="pwCurrent" autocomplete="current-password" required></label>
+            <label class="field"><span class="lbl">New password</span><input type="password" id="pwNew" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
+            <div><button class="btn btn-primary" type="submit">Change password</button></div></form></div>`;
+        const ss = (await getJSON("/api/me/sessions")).sessions;
+        const contact = (await getJSON("/api/config").catch(() => ({}))).contact_email || "sales@modelfit.ai";
+        const rows = ss.map((x) => `<div class="list-row">${icon(x.current ? "check" : "terminal")}<div class="grow"><b>${esc(x.device)}</b>${x.current ? ' <span class="pill good">this session</span>' : ""}
+            <div class="meta">${x.ip ? esc(x.ip) + " · " : ""}signed in ${fmtDate(x.created_at)} · active ${relTime(x.last_seen_at)}</div></div>
+            ${x.current ? "" : `<button class="btn btn-sm btn-ghost" data-end-session="${esc(x.id)}">Sign out</button>`}</div>`).join("");
+        const sessions = `<div class="card set-card"><h2>${icon("shield")}Active sessions</h2><p>Where your account is signed in. Sign out anything you don't recognise, then change your password.</p>
+            <div class="list">${rows || '<div class="list-empty">No other sessions.</div>'}</div>
+            ${ss.length > 1 ? `<div style="margin-top:12px"><button class="btn" id="endOthers">${icon("logout")}Sign out all other sessions</button></div>` : ""}</div>`;
+        const sso = `<div class="card set-card"><h2>${icon("users")}Single sign-on and provisioning</h2><p>SAML 2.0 / OIDC single sign-on with your identity provider (Okta, Entra ID, Google Workspace), enforced SSO, and SCIM user provisioning are available on Enterprise agreements.</p>
+            <dl class="kv"><dt>SAML / OIDC SSO</dt><dd><span class="pill muted">Enterprise</span></dd><dt>SCIM provisioning</dt><dd><span class="pill muted">Enterprise</span></dd><dt>Audit log export</dt><dd>${can("audit_export") ? '<span class="pill good">included</span>' : '<span class="pill muted">Team</span>'}</dd></dl>
+            <div style="margin-top:12px"><a class="btn" href="mailto:${esc(contact)}?subject=Enterprise%20SSO">Talk to us about Enterprise</a> <a class="btn btn-ghost" href="/security" target="_blank" rel="noopener">Security overview</a></div></div>`;
+        return `<div class="set-cols">${pw}${sessions}${sso}</div>`;
+    }
+    const SCOPE_INFO = { read: "Routes, picks, market data and MCP (GET /v1/…)", choose: "The Chooser: /v1/choose, /v1/rank, /v1/triage" };
     async function apiKeysPage() {
         const admin = isAdmin(), base = location.origin;
         if (!cloud()) return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Self-hosted: requests from this machine need no key.</p><div class="code-snip">curl ${esc(base)}/v1/recommendations</div></div>`;
         const keys = await getJSON("/api/keys");
-        const keyRows = keys.keys.map((k) => `<div class="list-row">${icon("key")}<div class="grow"><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code><div class="meta">created ${fmtDate(k.created_at)} · last used ${k.last_used_at ? relTime(k.last_used_at) : "never"}</div></div>${admin ? `<button class="btn btn-sm btn-danger" data-revoke="${esc(k.id)}">Revoke</button>` : ""}</div>`).join("");
-        return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Agents and services read routes from <code>/v1/routes</code> and ask the Chooser at <code>/v1/choose</code>. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
+        const keyRows = keys.keys.map((k) => {
+            const exp = k.expired ? '<span class="pill bad">expired</span>' : k.expires_at ? `<span class="pill ${k.expires_at - Date.now() / 1000 < 7 * 86400 ? "warn" : "muted"}" title="${esc(new Date(k.expires_at * 1000).toLocaleString())}">expires ${fmtDate(k.expires_at)}</span>` : "";
+            return `<div class="list-row${k.expired ? " pending" : ""}">${icon("key")}<div class="grow"><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code> ${k.scopes.map((x) => `<span class="tag" title="${esc(SCOPE_INFO[x] || "")}">${esc(x)}</span>`).join(" ")} ${exp}
+                <div class="meta">created ${fmtDate(k.created_at)}${k.created_by ? ` by ${esc(k.created_by)}` : ""} · last used ${k.last_used_at ? `<span title="${esc(new Date(k.last_used_at * 1000).toLocaleString())}">${relTime(k.last_used_at)}</span>${k.last_used_ip ? ` from ${esc(k.last_used_ip)}` : ""}` : "never"}</div></div>
+                ${admin ? `<button class="btn btn-sm btn-danger" data-revoke="${esc(k.id)}">Revoke</button>` : ""}</div>`;
+        }).join("");
+        const full = keys.limit != null && keys.keys.length >= keys.limit;
+        const form = admin ? `<form class="key-form" id="keyForm"><label class="field"><span class="lbl">Name</span><input type="text" id="keyName" placeholder="e.g. production router" maxlength="60" required></label>
+            <fieldset class="field"><legend class="lbl">Scopes</legend>${Object.entries(SCOPE_INFO).map(([x, d]) => `<label class="check"><input type="checkbox" name="keyScope" value="${x}" checked> <b>${x}</b> <span class="muted small">${esc(d)}</span></label>`).join("")}</fieldset>
+            <label class="field"><span class="lbl">Expires</span><select id="keyExpiry"><option value="">Never</option><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In 1 year</option></select></label>
+            <div>${full ? `<button class="btn btn-primary" type="button" data-upgrade="">${icon("lock")}Key limit reached · upgrade</button>` : `<button class="btn btn-primary" type="submit">${icon("plus")}Create key</button>`} <span class="muted small">${keys.keys.length} of ${keys.limit == null ? "unlimited" : keys.limit} keys</span></div></form>` : "";
+        return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Agents and services read routes from <code>/v1/routes</code> and ask the Chooser at <code>/v1/choose</code>. Give each service its own key with only the scopes it needs. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
             <div class="list">${keyRows || '<div class="list-empty">No keys yet.</div>'}</div>
-            ${admin ? `<form class="inline-form" id="keyForm" style="margin-top:12px"><input type="text" id="keyName" placeholder="Key name, e.g. production router" maxlength="60"><button class="btn btn-primary" type="submit">${icon("plus")}Create key</button></form>` : ""}
-            <div class="code-snip" style="margin-top:14px">curl ${esc(base)}/v1/routes \\\n  -H "Authorization: Bearer mf_live_…"</div></div>`;
+            <div class="code-snip" style="margin-top:14px">curl ${esc(base)}/v1/routes \\\n  -H "Authorization: Bearer mf_live_…"</div></div>
+            ${admin ? `<div class="card set-card"><h2>${icon("plus")}Create a key</h2>${form}</div>` : ""}`;
     }
     async function webhooksPage() {
         const admin = isAdmin(), hook = WS.webhook || {};
-        return `<div class="card set-card"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick or route changes.</p>
-            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"}><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
+        const head = `<div class="card set-card"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick or route changes, and retry twice (after 10 s and 60 s) if your endpoint fails. <a href="/docs#webhooks" target="_blank" rel="noopener">Verify signatures</a></p>
+            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
                 <div class="w-actions" style="margin-top:12px">${hook.has_secret ? `<span class="muted" style="font-size:.8rem">Signing secret ends in <code>${esc(hook.secret_hint)}</code></span>` : ""}<span style="flex:1"></span>
                 ${admin && hook.url ? `<button class="btn btn-sm" id="hookTest">Send test</button><button class="btn btn-sm" id="hookRotate">Rotate secret</button>` : ""}</div>`
             : lockNote("webhooks", "Webhooks are part of Pro.")}</div>`;
+        if (!can("webhooks") || !admin) return head;
+        const log = (await getJSON("/api/workspace/webhook/deliveries")).deliveries;
+        const rows = log.map((d) => `<tr><td class="nowrap" title="${esc(new Date(d.at * 1000).toLocaleString())}">${relTime(d.at)}</td><td><code>${esc(d.event)}</code>${d.attempt > 1 ? ` <span class="meta">attempt ${d.attempt}</span>` : ""}</td>
+            <td>${d.ok ? `<span class="pill good">${d.status || "ok"}</span>` : `<span class="pill bad" title="${esc(d.error || "")}">${d.status || "failed"}</span>`}</td><td class="meta trunc" title="${esc(d.error || d.url)}">${esc(d.error || d.url)}</td>
+            <td class="num nowrap">${d.took_ms != null ? d.took_ms + " ms" : "—"}</td><td><button class="btn btn-sm btn-ghost" data-redeliver="${d.id}">Redeliver</button></td></tr>`).join("");
+        return head + `<div class="card set-card"><h2>${icon("history")}Recent deliveries</h2><p>The last 200 attempts, newest first. Redeliver sends the same payload, freshly signed, to the current URL.</p>
+            ${rows ? `<div class="table-wrap"><table class="audit-table"><thead><tr><th>When</th><th>Event</th><th>Status</th><th>Detail</th><th class="num">Time</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="list-empty">No deliveries yet. Send a test to check your endpoint.</div>'}</div>`;
+    }
+    async function usagePage() {
+        const u = await getJSON("/api/usage?days=30"), lim = u.limit;
+        const limOnScale = lim && u.peak >= lim * 0.25;  // otherwise a tiny workload would be a flat line under the limit
+        const max = Math.max(limOnScale ? lim : 0, Math.ceil(u.peak * 1.15), 10), W = 720, H = 180, pad = 32, bw = (W - pad) / u.series.length;
+        const y = (v) => H - 18 - (v / max) * (H - 30);
+        const bars = u.series.map((d, i) => {
+            const cls = lim && d.requests > lim ? "over" : lim && d.requests >= lim * u.warn_at ? "warn" : "";
+            return `<rect class="${cls}" x="${pad + i * bw + 1}" y="${y(d.requests)}" width="${Math.max(1, bw - 2)}" height="${Math.max(0, H - 18 - y(d.requests))}" rx="2"><title>${esc(d.day)}: ${d.requests.toLocaleString()} requests</title></rect>`;
+        }).join("");
+        const limLine = limOnScale ? `<line class="lim" x1="${pad}" x2="${W}" y1="${y(lim)}" y2="${y(lim)}"/><text class="lim-t" x="${W - 4}" y="${y(lim) - 4}" text-anchor="end">daily limit ${lim.toLocaleString()}</text>` : "";
+        const ticks = [0, Math.round(max / 2), max].map((v) => `<text x="${pad - 6}" y="${y(v) + 3}" text-anchor="end">${v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + "k" : v}</text>`).join("");
+        const xl = [0, Math.floor(u.series.length / 2), u.series.length - 1].map((i) => `<text x="${pad + i * bw + bw / 2}" y="${H - 3}" text-anchor="${i === 0 ? "start" : i === u.series.length - 1 ? "end" : "middle"}">${esc(u.series[i].day.slice(5))}</text>`).join("");
+        const chart = `<svg class="usage-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Daily API requests, last ${u.days} days">${ticks}${bars}${limLine}${xl}</svg>`;
+        const table = `<details class="chart-table"><summary>Show as a table</summary><div class="table-wrap"><table class="audit-table"><thead><tr><th>Day (UTC)</th><th class="num">Requests</th></tr></thead><tbody>${u.series.slice().reverse().map((d) => `<tr><td>${esc(d.day)}</td><td class="num">${d.requests.toLocaleString()}</td></tr>`).join("")}</tbody></table></div></details>`;
+        const tiles = `<div class="stat-tiles"><div><span class="lbl">Today</span><b>${u.today.toLocaleString()}</b><small>${lim ? `of ${lim.toLocaleString()} (${Math.round((u.today / lim) * 100)}%)` : "no daily limit"}</small></div>
+            <div><span class="lbl">Last ${u.days} days</span><b>${u.total.toLocaleString()}</b><small>requests</small></div><div><span class="lbl">Busiest day</span><b>${u.peak.toLocaleString()}</b><small>requests</small></div>
+            <div><span class="lbl">Daily average</span><b>${(u.total / u.days < 10 ? (u.total / u.days).toFixed(1) : Math.round(u.total / u.days).toLocaleString())}</b><small>requests</small></div></div>`;
+        const keyRows = u.per_key.map((k) => `<tr><td><b>${esc(k.name)}</b> <code>${esc(k.prefix)}…</code></td><td class="num">${k.requests.toLocaleString()}</td><td class="num">${u.total ? Math.round((k.requests / u.total) * 100) + "%" : "—"}</td><td class="meta">${k.last_used_at ? relTime(k.last_used_at) : "never"}</td></tr>`).join("");
+        return `<div class="card set-card"><h2>${icon("chart")}API usage</h2><p>Requests to <code>/v1</code> and MCP, per UTC day. Owners and admins get an email at ${Math.round(u.warn_at * 100)}% and 100% of the daily limit.</p>
+            ${tiles}${chart}${lim && !limOnScale ? `<p class="muted small">Your daily limit of ${lim.toLocaleString()} is off the scale of this chart.</p>` : ""}${table}${ME.workspace.effective_plan !== "team" && lim ? `<p class="muted small" style="margin-top:10px">Need more? <button class="btn btn-sm" data-upgrade="">Compare plans</button></p>` : ""}</div>
+            <div class="card set-card"><h2>${icon("key")}By API key</h2><p>Requests per key over the last ${u.days} days (keys created before this release start counting now).</p>
+            ${keyRows ? `<div class="table-wrap"><table class="audit-table"><thead><tr><th>Key</th><th class="num">Requests</th><th class="num">Share</th><th>Last used</th></tr></thead><tbody>${keyRows}</tbody></table></div>` : '<div class="list-empty">No API keys yet.</div>'}</div>`;
     }
     async function billingPage() {
         const ws = ME.workspace, e = ws.entitlements, u = ME.usage || {}, admin = isAdmin();
@@ -1617,6 +1680,10 @@
         if (d.approved) bits.push(`${d.approved.length} providers`);
         if (d.mode) bits.push(`mode ${esc(d.mode)}`);
         if (d.rows != null) bits.push(`${d.rows} rows`);
+        if (d.scopes) bits.push(`scopes ${d.scopes.map(esc).join(", ")}`);
+        if (d.expires_at) bits.push(`expires ${fmtDate(d.expires_at)}`);
+        if (d.used != null && d.limit != null) bits.push(`${d.used.toLocaleString()} of ${d.limit.toLocaleString()} requests`);
+        if (d.count != null) bits.push(`${d.count} sessions`);
         return bits.join(" · ");
     }
     function auditRowHtml(ev) {
@@ -1749,13 +1816,18 @@
             else if (t.dataset.switchWs) { try { await api("POST", "/api/workspaces/switch", { id: t.dataset.switchWs }); location.hash = "#picks"; location.reload(); } catch (err) { apiFail(err); } }
             else if (t.dataset.leaveWs !== undefined && await confirmDialog(`Leave ${ME.workspace.name}?`, "You lose access until someone invites you again.", "Leave", true)) { try { await api("DELETE", "/api/members/" + ME.user.id); location.href = "/app"; } catch (err) { apiFail(err); } }
             else if (t.dataset.resendVerify !== undefined) { try { await api("POST", "/api/auth/verify/resend"); toast("Confirmation link sent to " + ME.user.email); } catch (err) { apiFail(err); } }
+            else if (t.dataset.endSession) await settingsAction(() => api("DELETE", "/api/me/sessions/" + t.dataset.endSession), "Session signed out");
+            else if (t.id === "endOthers" && await confirmDialog("Sign out every other session?", "Every browser and device except this one is signed out.", "Sign out others", true)) await settingsAction(() => api("POST", "/api/me/sessions/revoke-others"), "Other sessions signed out");
+            else if (t.dataset.redeliver) { const r = await settingsAction(() => api("POST", `/api/workspace/webhook/deliveries/${t.dataset.redeliver}/redeliver`)); if (r) toast(r.ok ? "Delivered" : "Delivery failed: " + r.error); }
             else if (t.id === "auditMore") { const html = await auditPage(true); $("setMain").innerHTML = html; }
             else if (t.id === "hookTest") { const r = await settingsAction(() => api("POST", "/api/workspace/webhook/test")); if (r) toast(r.ok ? "Test event delivered" : "Delivery failed: " + r.error); }
             else if (t.id === "hookRotate" && await confirmDialog("Rotate the signing secret?", "Your receiver must switch to the new secret, or it will reject events.", "Rotate")) { const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: (WS.webhook || {}).url, rotate: true })); if (r) showSecret(r.secret); }
             else if (t.id === "portalBtn") { try { const r = await api("POST", "/api/billing/portal"); location.href = r.url; } catch (err) { apiFail(err); } }
         });
     }
-    function keyFormBody() { return { name: $("keyName").value }; }
+    function keyFormBody() {
+        return { name: $("keyName").value, scopes: [...document.querySelectorAll('input[name="keyScope"]:checked')].map((c) => c.value), expires_days: $("keyExpiry").value || null };
+    }
     // a styled replacement for window.confirm(): resolves true when the action button is pressed
     function confirmDialog(title, body, action = "Confirm", danger = false) {
         return new Promise((resolve) => {
