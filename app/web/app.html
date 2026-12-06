@@ -23,7 +23,7 @@
         <a class="brand" href="/" aria-label="League of Models home"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 1.3L12.76 3.35L14.95 3.44L13.24 4.8L13.82 6.91L12 5.7L10.18 6.91L10.76 4.8L9.05 3.44L11.24 3.35Z" fill="#fff"/><rect x="9.25" y="9" width="5.5" height="12" rx="1.2" fill="#fff"/><rect x="3" y="13" width="5.5" height="8" rx="1.2" fill="#fff" fill-opacity=".72"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.2" fill="#fff" fill-opacity=".72"/></svg></span><span class="brand-word">League of <b>Models</b></span></a>
         <span class="ws-name" id="wsName" hidden></span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
-            <a href="#picks" data-nav="picks"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Picks</span></a>
+            <a href="#modes" data-nav="modes"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Modes</span></a>
             <a href="#chooser" data-nav="chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
             <a href="#deals" data-nav="deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
             <a href="#matrix" data-nav="matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
@@ -67,18 +67,18 @@
     </div>
 
     <div id="mainContent" hidden>
-        <!-- Picks -->
-        <section class="view" data-section="picks">
+        <!-- Modes (formerly Picks; #picks still works) -->
+        <section class="view" data-section="modes">
             <div class="view-head">
                 <div>
-                    <h1>Model picks <span class="save-state" id="saveState" aria-live="polite"></span></h1>
-                    <p>The three best-fitting models for each alias, under its cost cap and requirements. Click a <b>fit</b> score to see exactly how it was calculated.</p>
+                    <h1>Chooser modes <span class="save-state" id="saveState" aria-live="polite"></span></h1>
+                    <p>A mode is a named way of choosing a model: what matters (the weights), a performance / cost / speed tradeoff, constraints, and a default model that is also its Hermes model alias. Pick the <b>default mode</b> for when nobody says otherwise; in Hermes use <code>/chooser &lt;mode&gt;</code>. Click a <b>fit</b> score to see how it was calculated.</p>
                 </div>
                 <div class="view-actions">
                     <label class="inline-field"><span>Cost basis</span><select class="blend-select" aria-label="Cost basis">
                         <option value="3:1">Blended 3:1</option><option value="1:1">Blended 1:1</option><option value="1:0">Input only</option><option value="0:1">Output only</option>
                     </select></label>
-                    <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add alias</button>
+                    <button class="btn btn-primary" id="addAliasBtn"><svg class="i"><use href="/assets/icons.svg#plus"/></svg>Add mode</button>
                 </div>
             </div>
             <div class="alias-grid" id="aliasGrid"></div>

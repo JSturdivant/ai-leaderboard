@@ -27,7 +27,7 @@
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
     const PREF_KEY = "modelfit-prefs-v1";
-    const VIEWS = ["picks", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
+    const VIEWS = ["modes", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
     const $ = (id) => document.getElementById(id);
@@ -406,6 +406,7 @@
     function applyWorkspace(ws) {
         if (!ws || !DATA) return;
         DATA.config.aliases = ws.alias_defs;
+        ensureModeAliases();
         DATA.config.current_models = ws.current_models || {};
         if (P.dim.startsWith("alias:") && !ws.alias_defs[P.dim.slice(6)]) P.dim = "cat:coding";  // that alias is gone
     }
@@ -605,7 +606,7 @@
     }
 
     let chartsStale = true;
-    const currentView = () => (VIEWS.includes(P.view) ? P.view : "picks");
+    const currentView = () => (VIEWS.includes(P.view) ? P.view : "modes");
     // Charts only draw while the matrix is on screen (a hidden canvas has no size); otherwise they redraw on show.
     function renderCharts() { if (currentView() === "matrix" && !$("mainContent").hidden) drawCharts(); else chartsStale = true; }
     const renderChartsIfVisible = renderCharts;
@@ -622,6 +623,315 @@
             const cv = document.createElement("canvas"); d.appendChild(cv); box.appendChild(d);
             buildChart(cv, "cat:" + cat, true);
         }
+    }
+
+    // ── chooser modes: each alias card is a Chooser mode ─────────────────────────────
+    // Mode fit (weights, cap, requirements) is the alias tuning above. The Chooser part (tradeoff, constraints, options)
+    // is edited here and saved to PUT /api/workspace/chooser; the default mode is chosen with the star on each card.
+    let MODES = null;                    // GET /api/chooser/modes: {default_mode, data: [mode]}
+    const CH = {};                       // editable drafts per mode name
+    const EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
+    const TR_KEYS = [["performance", "Performance"], ["cost", "Cost"], ["speed", "Speed"]];
+    const TR_PRESETS = [["Quality", 80, 10, 10], ["Balanced", 50, 30, 20], ["Thrifty", 20, 70, 10], ["Fast", 30, 20, 50]];
+    const modeOf = (name) => (MODES && MODES.data ? MODES.data.find((m) => m.name === name) : null);
+    const chRO = () => isGuest();
+    const chId = (name, k) => "ch-" + String(name).replace(/[^\w-]/g, "_") + "-" + k;
+    async function loadModes() {
+        try { MODES = await getJSON("/api/chooser/modes"); } catch (e) { MODES = null; }
+        ensureModeAliases();
+    }
+    // A preset mode the workspace has not saved (the virtual Default) still gets a card, scored from the preset's definition.
+    function ensureModeAliases() {
+        if (!DATA || !MODES || !MODES.data) return;
+        const al = DATA.config.aliases, add = {};
+        for (const m of MODES.data) if (m.source === "preset" && !al[m.name] && PRESETS[m.name]) add[m.name] = PRESETS[m.name];
+        if (Object.keys(add).length) DATA.config.aliases = { ...add, ...al };
+    }
+    function pctTriple(t) {
+        const s = (t.performance || 0) + (t.cost || 0) + (t.speed || 0) || 1;
+        const p = Math.round(100 * (t.performance || 0) / s), c = Math.round(100 * (t.cost || 0) / s);
+        return { performance: p, cost: c, speed: Math.max(0, 100 - p - c) };
+    }
+    function chDraft(name) {
+        if (!CH[name]) {
+            const m = modeOf(name) || {}, c = m.constraints || {}, o = m.options || {}, arr = (x) => (Array.isArray(x) ? [...x] : []);
+            CH[name] = {
+                tradeoff: m.tradeoff ? pctTriple(m.tradeoff) : null,
+                constraints: { models: arr(c.models), exclude_models: arr(c.exclude_models), vendors: arr(c.vendors), exclude_vendors: arr(c.exclude_vendors),
+                    countries: arr(c.countries), exclude_countries: arr(c.exclude_countries), max_cost_per_request: c.max_cost_per_request ?? null, providers: Array.isArray(c.providers) ? [...c.providers] : null },
+                options: { reasoning_effort: o.reasoning_effort || "auto", max_reasoning_effort: o.max_reasoning_effort || null, min_switch_gain: o.min_switch_gain ?? null,
+                    sufficiency: o.sufficiency == null ? "auto" : o.sufficiency },
+            };
+        }
+        return CH[name];
+    }
+    function chPayload(name) {
+        const d = chDraft(name), t = d.tradeoff;
+        return { tradeoff: t ? { performance: t.performance / 100, cost: t.cost / 100, speed: t.speed / 100 } : null, constraints: JSON.parse(JSON.stringify(d.constraints)), options: { ...d.options } };
+    }
+    function approvedProviderIds() {
+        const p = DATA.config.providers || {};
+        const cat = Object.keys((p.catalog || {}));
+        return p.all || !Array.isArray(p.approved) ? cat : p.approved;
+    }
+    // A stacked bar for a tradeoff (null = automatic).
+    function tradeoffBar(t) {
+        if (!t) return `<div class="tbar-auto" title="The Chooser weighs performance, cost and speed by how hard each request looks">Automatic · by task complexity</div>`;
+        const p = pctTriple(t);
+        return `<div class="tbar" role="img" aria-label="Performance ${p.performance}%, cost ${p.cost}%, speed ${p.speed}%" title="Performance ${p.performance}% · Cost ${p.cost}% · Speed ${p.speed}%">
+            <i class="tb-p" style="width:${p.performance}%"></i><i class="tb-c" style="width:${p.cost}%"></i><i class="tb-s" style="width:${p.speed}%"></i></div>
+            <div class="tbar-legend"><span><i class="tb-p"></i>Perf ${p.performance}%</span><span><i class="tb-c"></i>Cost ${p.cost}%</span><span><i class="tb-s"></i>Speed ${p.speed}%</span></div>`;
+    }
+    function defaultModelText(dm) {
+        if (!dm) return `<span class="muted">none yet</span>`;
+        const m = byId[dm.model], nm = m ? shortName(m) : bareName(dm.model);
+        return `<b data-model="${esc(dm.model)}" class="dm-name" title="${esc(dm.model)}">${esc(nm)}</b>${dm.provider ? ` <span class="muted">via ${esc(dm.provider)}</span>` : ""}${dm.pinned ? ` <span class="badge lock" title="You pinned this model for the alias">Pinned</span>` : ""}`;
+    }
+    function modeHead(name) {
+        const m = modeOf(name);
+        if (!m) return "";
+        const def = m.is_default || (MODES && MODES.default_mode === name);
+        return `${m.source === "preset" ? `<span class="badge lock" title="Built-in preset, not saved to your workspace yet. Changing any setting saves it.">Preset</span>` : ""}`
+            + (def ? `<span class="pill good" title="Used when a request names no mode">Default mode</span>` : "");
+    }
+    function modeStar(name) {
+        const m = modeOf(name);
+        if (!m) return "";
+        const def = m.is_default || (MODES && MODES.default_mode === name);
+        return `<button type="button" class="btn btn-ghost btn-icon defmode" data-defmode="${esc(name)}" aria-pressed="${def}" ${chRO() ? "disabled" : ""} title="${def ? "This is the default mode" : "Make " + esc(name) + " the default mode"}" aria-label="Default mode: ${esc(name)}${def ? " (selected)" : ""}">${icon("star")}</button>`;
+    }
+    function modeDefaultLine(name) {
+        const m = modeOf(name);
+        if (!m) return "";
+        return `<div class="ac-default"><span class="lbl">Default model · Hermes alias <code>${esc(name)}</code></span><div class="ad-row">${defaultModelText(m.default_model)}</div>${tradeoffBar(chDraft(name).tradeoff)}</div>`;
+    }
+    function refreshModeMarks() {
+        document.querySelectorAll("#aliasGrid .alias-card").forEach((card) => {
+            const name = card.dataset.alias;
+            const h = card.querySelector("[data-modehead]"), s = card.querySelector("[data-modestar]"), d = card.querySelector("[data-modedm]");
+            if (h) h.innerHTML = modeHead(name);
+            if (s) s.innerHTML = modeStar(name);
+            if (d) d.innerHTML = modeDefaultLine(name);
+        });
+    }
+
+    // — the Chooser section of the tune panel —
+    function chipsField(name, key, label, kind, placeholder) {
+        const vals = chDraft(name).constraints[key], ro = chRO();
+        return `<div class="ch-field"><span class="lbl">${esc(label)}</span><div class="chips-in" data-chname="${esc(name)}" data-chkey="${esc(key)}" data-kind="${kind}">
+            ${vals.map((v) => `<span class="ch-chip">${esc(v)}<button type="button" data-chdel="${esc(v)}" aria-label="Remove ${esc(v)} from ${esc(label)}" ${ro ? "disabled" : ""}>×</button></span>`).join("")}
+            <input type="text" class="chip-add" ${kind === "model" ? 'list="modelList"' : ""} placeholder="${esc(placeholder)}" aria-label="${esc(label)}: add" autocomplete="off" ${ro ? "disabled" : ""}></div></div>`;
+    }
+    function tradeoffRows(name) {
+        const d = chDraft(name), t = d.tradeoff || { performance: 50, cost: 30, speed: 20 }, auto = !d.tradeoff, ro = chRO();
+        const rows = TR_KEYS.map(([k, l]) => `<div class="w-row tr-row"><label class="w-name" for="${chId(name, k)}">${l}</label>
+            <input type="range" min="0" max="100" step="1" value="${t[k]}" id="${chId(name, k)}" data-chtr="${esc(name)}|${k}" aria-valuetext="${l} ${t[k]} percent" ${auto || ro ? "disabled" : ""}>
+            <span class="w-val" data-chtrval="${k}">${t[k]}%</span></div>`).join("");
+        const presets = TR_PRESETS.map(([l, p, c, s]) => `<button type="button" class="chip" data-chpreset="${esc(name)}|${p}|${c}|${s}" title="${l}: performance ${p}%, cost ${c}%, speed ${s}%" ${ro ? "disabled" : ""}>${l}</button>`).join("");
+        return `<label class="check"><input type="checkbox" data-chauto="${esc(name)}" ${auto ? "checked" : ""} ${ro ? "disabled" : ""}> Automatic <span class="muted">(by task complexity)</span></label>
+            <div data-chtrrows="${esc(name)}">${rows}</div><div class="chip-row tr-presets" aria-label="Tradeoff presets">${presets}</div>`;
+    }
+    function chooserPanel(name) {
+        const m = modeOf(name);
+        if (!m) return "";
+        const d = chDraft(name), c = d.constraints, o = d.options, ro = chRO(), approved = approvedProviderIds();
+        const provSel = new Set(c.providers || approved);
+        const provs = approved.length ? approved.map((id) => `<label class="check prov-opt"><input type="checkbox" data-chprov="${esc(name)}|${esc(id)}" ${provSel.has(id) ? "checked" : ""} ${ro ? "disabled" : ""}><span>${esc(providerLabel(id))}</span></label>`).join("") : `<span class="muted">No approved providers.</span>`;
+        const eff = (cur, withAuto, none) => `${none ? `<option value="" ${cur == null ? "selected" : ""}>${none}</option>` : ""}${withAuto ? `<option value="auto" ${cur === "auto" ? "selected" : ""}>Auto</option><option value="off" ${cur === "off" ? "selected" : ""}>Off</option>` : ""}${EFFORTS.map((e) => `<option value="${e}" ${cur === e ? "selected" : ""}>${e}</option>`).join("")}`;
+        const suff = o.sufficiency, mode = typeof suff === "number" ? "custom" : suff === "off" ? "off" : "auto", sv = typeof suff === "number" ? suff : 0.5;
+        return `<div class="ch-panel" data-chpanel="${esc(name)}">
+            <div class="tune-head"><b>${icon("route")} Chooser</b><span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
+            ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
+            <fieldset class="ch-set"><legend>Performance / cost / speed</legend>
+                <p class="w-hint">How the Chooser trades quality against price and latency among the models that fit. The three always add up to 100%.</p>
+                ${tradeoffRows(name)}</fieldset>
+            <fieldset class="ch-set"><legend>Constraints</legend>
+                <div class="ch-grid">${chipsField(name, "models", "Only these models", "model", "model id…")}${chipsField(name, "exclude_models", "Never these models", "model", "model id…")}
+                ${chipsField(name, "vendors", "Only these vendors", "vendor", "e.g. anthropic")}${chipsField(name, "exclude_vendors", "Never these vendors", "vendor", "e.g. x-ai")}
+                ${chipsField(name, "countries", "Only these countries", "country", "ISO-2, e.g. US")}${chipsField(name, "exclude_countries", "Never these countries", "country", "ISO-2, e.g. CN")}</div>
+                <label class="field ch-cost"><span class="lbl">Max cost per request ($)</span><input type="number" min="0" step="0.001" data-chcost="${esc(name)}" value="${c.max_cost_per_request == null ? "" : c.max_cost_per_request}" placeholder="no limit" ${ro ? "disabled" : ""}></label>
+                <details class="ch-field ch-provs" ${c.providers ? "open" : ""}><summary><span class="lbl">Providers</span> <span class="muted" data-chprovsum>${c.providers ? c.providers.length + " of " + approved.length + " approved" : "any approved provider"}</span></summary><div class="prov-grid">${provs}</div></details></fieldset>
+            <fieldset class="ch-set"><legend>Options</legend>
+                <div class="row2"><label class="field"><span class="lbl">Reasoning effort</span><select data-chopt="${esc(name)}|reasoning_effort" ${ro ? "disabled" : ""}>${eff(o.reasoning_effort, true)}</select></label>
+                <label class="field"><span class="lbl">Max reasoning effort</span><select data-chopt="${esc(name)}|max_reasoning_effort" ${ro ? "disabled" : ""}>${eff(o.max_reasoning_effort, false, "No limit")}</select></label></div>
+                <div class="field"><span class="lbl">Sufficiency</span>
+                    <div class="seg" role="radiogroup" aria-label="Sufficiency">${[["auto", "Auto"], ["off", "Off"], ["custom", "Strictness"]].map(([v, l]) => `<label class="tab ${mode === v ? "active" : ""}"><input type="radio" class="sr-only" name="${chId(name, "suff")}" value="${v}" data-chsuffmode="${esc(name)}" ${mode === v ? "checked" : ""} ${ro ? "disabled" : ""}>${l}</label>`).join("")}</div>
+                    <div class="w-row suff-row" ${mode === "custom" ? "" : "hidden"} style="margin-top:8px"><label class="w-name" for="${chId(name, "sv")}">Strictness</label><input type="range" min="0" max="1" step="0.05" value="${sv}" id="${chId(name, "sv")}" data-chsuff="${esc(name)}" aria-valuetext="Strictness ${sv}" ${ro ? "disabled" : ""}><span class="w-val" data-chsuffval>${sv.toFixed(2)}</span></div>
+                    <p class="w-hint">Prefer cheaper models that clear the bar this request needs.</p></div></fieldset>
+        </div>`;
+    }
+
+    // — saving —
+    let chTimer = null, chSaving = false, chRetry = 5000;
+    const chPending = new Set();
+    function chDirty(name) { chPending.add(name); scheduleChSave(); }
+    function scheduleChSave(delay = 400) {
+        if (isGuest()) return;
+        clearTimeout(chTimer);
+        setSaveState("saving", "Saving…");
+        chTimer = setTimeout(() => chSaveNow(), delay);
+    }
+    async function chPut(body, keepalive = false) {
+        const r = await fetch("/api/workspace/chooser", { method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: JSON.stringify(body) });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) throw Object.assign(new Error(out.error || r.statusText), { status: r.status, body: out });
+        return out;
+    }
+    async function chAdopt(out) {
+        lastOwnSave = Date.now();
+        if (out && Array.isArray(out.data)) { MODES = out; ensureModeAliases(); }
+        refreshModeMarks();
+        try { knownVersion = (await getJSON("/api/workspace/version")).version; } catch (e) { /* the watcher catches up */ }
+    }
+    async function chSaveNow(keepalive = false) {
+        clearTimeout(chTimer);
+        if (!chPending.size || isGuest()) return;
+        if (chSaving) { chTimer = setTimeout(() => chSaveNow(keepalive), 150); return; }  // one request at a time
+        const names = [...chPending];
+        chPending.clear(); chSaving = true;
+        try {
+            const out = await chPut({ modes: Object.fromEntries(names.map((n) => [n, chPayload(n)])) }, keepalive);
+            chRetry = 5000;
+            await chAdopt(out);
+            if (!chPending.size) setSaveState("saved", "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+        } catch (e) {
+            if (e.status && e.status < 500) { setSaveState("error", "Not saved"); apiFail(e); return; }
+            names.forEach((n) => chPending.add(n));
+            setSaveState("error", `Not saved (${e.message}). Retrying…`);
+            chTimer = setTimeout(() => chSaveNow(), chRetry); chRetry = Math.min(chRetry * 2, 60000);
+        } finally { chSaving = false; }
+    }
+    async function setDefaultMode(name) {
+        if (isGuest()) return;
+        setSaveState("saving", "Saving…");
+        try {
+            await chAdopt(await chPut({ default_mode: name }));
+            setSaveState("saved", "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+            toast(`${name} is now the default mode`);
+        } catch (e) { setSaveState("error", "Not saved"); apiFail(e); }
+    }
+
+    // — editing —
+    function setTradeoff(name, key, value) {
+        const d = chDraft(name), t = d.tradeoff || (d.tradeoff = { performance: 50, cost: 30, speed: 20 });
+        const others = TR_KEYS.map(([k]) => k).filter((k) => k !== key), rest = 100 - value, s = t[others[0]] + t[others[1]];
+        t[key] = value;
+        if (s <= 0) { t[others[0]] = Math.round(rest / 2); t[others[1]] = rest - t[others[0]]; }
+        else { t[others[0]] = Math.round(t[others[0]] * rest / s); t[others[1]] = rest - t[others[0]]; }
+    }
+    function syncTradeoffUI(name) {
+        const card = aliasCardEl(name);
+        if (!card) return;
+        const d = chDraft(name), t = d.tradeoff || { performance: 50, cost: 30, speed: 20 }, auto = !d.tradeoff;
+        const box = card.querySelector(`[data-chtrrows]`);
+        TR_KEYS.forEach(([k, l]) => {
+            const inp = card.querySelector(`[data-chtr="${CSS.escape(name)}|${k}"]`), val = box.querySelector(`[data-chtrval="${k}"]`);
+            if (inp) { inp.value = t[k]; inp.disabled = auto || chRO(); inp.setAttribute("aria-valuetext", `${l} ${t[k]} percent`); }
+            if (val) val.textContent = t[k] + "%";
+        });
+        const a = card.querySelector("[data-chauto]"); if (a) a.checked = auto;
+        const dm = card.querySelector("[data-modedm]"); if (dm) dm.innerHTML = modeDefaultLine(name);
+    }
+    function addChip(box, raw) {
+        const name = box.dataset.chname, key = box.dataset.chkey, kind = box.dataset.kind;
+        let v = String(raw || "").trim().replace(/,$/, "").trim();
+        if (!v) return false;
+        if (kind === "country") v = v.toUpperCase();
+        if (kind === "vendor") v = v.toLowerCase();
+        if (kind === "country" && !/^[A-Z]{2}$/.test(v)) { toast("Countries are two-letter ISO codes, e.g. US or FR"); return false; }
+        const list = chDraft(name).constraints[key];
+        if (list.includes(v)) return true;
+        list.push(v);
+        const chip = document.createElement("span");
+        chip.className = "ch-chip"; chip.innerHTML = `${esc(v)}<button type="button" data-chdel="${esc(v)}" aria-label="Remove ${esc(v)}">×</button>`;
+        box.insertBefore(chip, box.querySelector("input"));
+        chDirty(name);
+        return true;
+    }
+    function chInput(e) {
+        const t = e.target;
+        if (t.dataset.chtr) {
+            const [name, key] = t.dataset.chtr.split("|");
+            lastSliderInput = Date.now();
+            setTradeoff(name, key, Number(t.value)); syncTradeoffUI(name); chDirty(name); return true;
+        }
+        if (t.dataset.chsuff) {
+            const name = t.dataset.chsuff, v = Number(t.value);
+            chDraft(name).options.sufficiency = v; t.setAttribute("aria-valuetext", `Strictness ${v}`);
+            const val = t.parentElement.querySelector("[data-chsuffval]"); if (val) val.textContent = v.toFixed(2);
+            lastSliderInput = Date.now(); chDirty(name); return true;
+        }
+        if (t.classList && t.classList.contains("chip-add")) {  // picking from the datalist fires input without Enter
+            const ie = e.inputType;
+            if ((ie === undefined || ie === "insertReplacementText") && t.value && byId[t.value] && addChip(t.closest(".chips-in"), t.value)) t.value = "";
+            return true;
+        }
+        return false;
+    }
+    function chChange(e) {
+        const t = e.target;
+        if (t.dataset.chauto) {
+            const name = t.dataset.chauto, d = chDraft(name);
+            if (t.checked && d.tradeoff) d._last = { ...d.tradeoff };
+            d.tradeoff = t.checked ? null : (d._last || { performance: 50, cost: 30, speed: 20 });
+            syncTradeoffUI(name); chDirty(name); return true;
+        }
+        if (t.dataset.chprov) {
+            const [name, id] = t.dataset.chprov.split("|"), c = chDraft(name).constraints, approved = approvedProviderIds();
+            const sel = new Set(c.providers || approved);
+            if (t.checked) sel.add(id); else sel.delete(id);
+            if (!sel.size) { t.checked = true; toast("Keep at least one provider ticked"); return true; }
+            c.providers = approved.every((p) => sel.has(p)) ? null : approved.filter((p) => sel.has(p));
+            const sm = t.closest("details").querySelector("[data-chprovsum]"); if (sm) sm.textContent = c.providers ? `${c.providers.length} of ${approved.length} approved` : "any approved provider";
+            chDirty(name); return true;
+        }
+        if (t.dataset.chcost !== undefined && t.dataset.chcost) {
+            const name = t.dataset.chcost, v = t.value.trim(), n = Number(v);
+            chDraft(name).constraints.max_cost_per_request = v === "" ? null : Number.isFinite(n) && n >= 0 ? n : null;
+            if (v !== "" && !(Number.isFinite(n) && n >= 0)) t.value = "";
+            chDirty(name); return true;
+        }
+        if (t.dataset.chopt) {
+            const [name, key] = t.dataset.chopt.split("|");
+            chDraft(name).options[key] = t.value === "" ? null : t.value; chDirty(name); return true;
+        }
+        if (t.dataset.chsuffmode) {
+            const name = t.dataset.chsuffmode, o = chDraft(name).options, panel = t.closest("[data-chpanel]");
+            const row = panel.querySelector(".suff-row"), sl = panel.querySelector("[data-chsuff]");
+            o.sufficiency = t.value === "custom" ? Number(sl.value) : t.value;
+            row.hidden = t.value !== "custom";
+            panel.querySelectorAll(`input[data-chsuffmode]`).forEach((r) => r.parentElement.classList.toggle("active", r.checked));
+            chDirty(name); return true;
+        }
+        if (t.classList && t.classList.contains("chip-add")) { if (addChip(t.closest(".chips-in"), t.value)) t.value = ""; return true; }
+        return false;
+    }
+    function chKey(e) {
+        const t = e.target;
+        if (!(t.classList && t.classList.contains("chip-add"))) return;
+        const box = t.closest(".chips-in");
+        if (e.key === "Enter" || e.key === ",") { e.preventDefault(); if (addChip(box, t.value)) t.value = ""; }
+        else if (e.key === "Backspace" && !t.value) {
+            const last = box.querySelector(".ch-chip:last-of-type button[data-chdel]");
+            if (last) last.click();
+        }
+    }
+    function chClick(e) {
+        const t = e.target.closest("button, .chips-in");
+        if (!t) return false;
+        if (t.dataset.defmode) { setDefaultMode(t.dataset.defmode); return true; }
+        if (t.dataset.chdel !== undefined) {
+            const box = t.closest(".chips-in"), name = box.dataset.chname, list = chDraft(name).constraints[box.dataset.chkey], i = list.indexOf(t.dataset.chdel);
+            if (i >= 0) list.splice(i, 1);
+            t.parentElement.remove(); chDirty(name); return true;
+        }
+        if (t.dataset.chpreset) {
+            const [name, p, c, s] = t.dataset.chpreset.split("|");
+            chDraft(name).tradeoff = { performance: +p, cost: +c, speed: +s };
+            syncTradeoffUI(name); chDirty(name); return true;
+        }
+        if (t.classList.contains("chips-in") && e.target === t) { const i = t.querySelector("input"); if (i) i.focus(); return true; }
+        return false;
     }
 
     // ── alias cards ──────────────────────────────────────────────────────────────────
@@ -721,7 +1031,7 @@
     function weightsDetails(name) {
         // collapsed by default; remembered per card
         const open = !!P.wOpen[name];
-        return `<div class="tune" data-wdetails="${esc(name)}" ${open ? "" : "hidden"}><div class="w-panel" data-wpanel="${esc(name)}">${weightsPanelInner(name)}</div></div>`;
+        return `<div class="tune" data-wdetails="${esc(name)}" ${open ? "" : "hidden"}><div class="w-panel" data-wpanel="${esc(name)}">${weightsPanelInner(name)}</div>${chooserPanel(name)}</div>`;
     }
     const aliasCardEl = (name) => $("aliasGrid").querySelector(`[data-alias="${CSS.escape(name)}"]`);
     function updateWeightLabels(name) {
@@ -797,6 +1107,7 @@
         } catch (e) { ME = { authenticated: false, mode: "cloud" }; }
         try { adoptWorkspace(await getJSON("/api/workspace")); } catch (e) { adoptWorkspace({ alias_defs: PRESETS, weights: {}, caps: {}, floors: {}, current_models: {}, version: 0 }); }
         renderChrome();
+        await loadModes();
         if (!isGuest()) startWorkspaceWatcher();
         if (isGuest()) setSaveState("preview", "Preview · sign up to save");
         else if (!can("custom_weights") && Object.keys(P.weights).length) setSaveState("preview", "Custom weights paused on your plan");
@@ -873,6 +1184,7 @@
             const rc = recommendationChanges(WS && WS.recommendations, ws.recommendations);
             const provChanged = JSON.stringify((WS || {}).approved_providers) !== JSON.stringify(ws.approved_providers);
             adoptWorkspace(ws);
+            await loadModes(); for (const k of Object.keys(CH)) delete CH[k];
             if (provChanged) await loadData();  // the workspace's slice of the market is different now
             invalidateFit(); rerenderViews(); renderSettings(); renderDeals();
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
@@ -911,7 +1223,8 @@
             <div class="cap-marks"><span style="left:0">free</span>${marks}<span style="left:100%">no cap</span></div></div>`;
         const custom = P.weights[name] ? `<span class="badge${can("custom_weights") ? "" : " lock"}" data-wbadge title="${can("custom_weights") ? "Custom weights" : "Custom weights (preview)"}">custom</span>` : `<span class="badge" data-wbadge hidden>custom</span>`;
         return `<div class="card alias-card ${P.dim === "alias:" + name ? "viewing" : ""}" data-alias="${esc(name)}">
-            <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}</div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div></div>
+            <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}<span class="mode-badges" data-modehead>${modeHead(name)}</span></div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div><span data-modestar>${modeStar(name)}</span></div>
+            <div data-modedm>${modeDefaultLine(name)}</div>
             <div class="ac-cost">${capUI}${slider}</div>
             <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             ${weightsDetails(name)}
@@ -924,7 +1237,7 @@
     function addCard() {
         const lim = ent().limits.aliases, n = Object.keys(DATA.config.aliases).length;
         const note = isGuest() ? "Sign up to build your own" : lim == null ? "From a preset or from scratch" : `${n} of ${lim} on your plan`;
-        return `<button class="add-card" data-addalias><div><div class="plus">${icon("plus")}</div><b>Add an alias</b><small>${esc(note)}</small></div></button>`;
+        return `<button class="add-card" data-addalias><div><div class="plus">${icon("plus")}</div><b>Add a mode</b><small>${esc(note)}</small></div></button>`;
     }
     function renderAliases() {
         $("aliasGrid").innerHTML = Object.keys(DATA.config.aliases).map(aliasCard).join("") + addCard();
@@ -1294,7 +1607,8 @@
 
     // ── views (hash routing) ─────────────────────────────────────────────────────────
     function showView(v, sub) {
-        P.view = VIEWS.includes(v) ? v : "picks"; savePrefs();
+        if (v === "picks") v = "modes";  // the tab was called Picks; old links and saved prefs still work
+        P.view = VIEWS.includes(v) ? v : "modes"; savePrefs();
         document.querySelectorAll(".view").forEach((el) => el.classList.toggle("on", el.dataset.section === P.view));
         document.querySelectorAll("#viewNav [data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === P.view));
         if (P.view === "matrix" && DATA && chartsStale) requestAnimationFrame(drawCharts);
@@ -1307,7 +1621,7 @@
         const [v, sub] = location.hash.replace(/^#/, "").split("/");
         if (v === "glossary") { showView("methodology"); return; }
         if (v === "routing") { location.replace("#chooser"); return; }  // the retired gateway's tab
-        showView(v || P.view || "picks", sub);
+        showView(v || P.view || "modes", sub);
     }
 
     // ── chrome: account menu, plan badge, guest bar ──────────────────────────────────
@@ -1372,7 +1686,7 @@
         const have = new Set(Object.keys(DATA.config.aliases));
         const presets = Object.entries(PRESETS).map(([k, a]) => `<button type="button" class="preset" data-preset="${esc(k)}" ${have.has(k) ? "disabled" : ""}><b>${esc(k)}</b><span>${esc(a.note || "")}</span></button>`).join("");
         const cats = Object.entries(DATA.config.categories).map(([c, d]) => `<label class="field"><span class="lbl">${esc(d.short)} weight</span><input type="number" min="0" max="1" step="0.05" name="w_${esc(c)}" value="${c === "chat" ? 0.4 : ["agentic", "coding", "reasoning"].includes(c) ? 0.2 : 0}"></label>`).join("");
-        openDialog(`<div class="dlg"><h2>Add an alias</h2><p>An alias is a model slot in your product, like <i>Summarizer</i> or <i>Code review</i>. Start from a preset or define your own.</p>
+        openDialog(`<div class="dlg"><h2>Add a mode</h2><p>A mode is a model slot and a way of choosing, like <i>Summarizer</i> or <i>Code review</i>; it is also a Hermes model alias. Start from a preset or define your own.</p>
             <form id="aliasForm">
                 <div class="field"><span class="lbl">Start from a preset</span><div class="preset-grid">${presets}<button type="button" class="preset on" data-preset=""><b>Custom</b><span>Set the budget, requirements and weights yourself.</span></button></div></div>
                 <div class="field"><label for="aName">Name</label><input type="text" id="aName" maxlength="32" placeholder="e.g. Summarizer" required></div>
@@ -1384,7 +1698,7 @@
                     <div class="row2" style="margin-top:12px">${cats}</div>
                 </div>
                 <div class="form-error" id="aliasErr" hidden style="color:var(--bad);font-size:.86rem"></div>
-                <div class="actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit">Add alias</button></div>
+                <div class="actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit">Add mode</button></div>
             </form></div>`);
         let preset = "";
         $("dialogBody").querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
@@ -1402,7 +1716,7 @@
                 body.definition = { max_cost: num("cap"), min_cost: num("floor"), min_context: num("ctx"), require: ["tools", "reasoning", "free"].filter((r) => f[r].checked),
                     weights: Object.fromEntries(Object.keys(DATA.config.categories).map((c) => [c, Number(f["w_" + c].value) || 0])), note: "Custom alias" };
             }
-            try { const ws = await api("POST", "/api/workspace/aliases", body); closeDialog(); adoptWorkspace(ws); invalidateFit(); rerenderViews(); refreshMe(); toast(`Added ${body.name}`); }
+            try { const ws = await api("POST", "/api/workspace/aliases", body); closeDialog(); adoptWorkspace(ws); await loadModes(); invalidateFit(); rerenderViews(); refreshMe(); toast(`Added ${body.name}`); }
             catch (err) { if (err.status === 402) { closeDialog(); apiFail(err); } else { $("aliasErr").textContent = err.message; $("aliasErr").hidden = false; } }
         });
     }
@@ -1443,7 +1757,7 @@
     }
     async function removeAlias(name) {
         if (!confirm(`Remove the ${name} alias? Its weights, cap and current model are removed too.`)) return;
-        try { const ws = await api("DELETE", "/api/workspace/aliases/" + encodeURIComponent(name)); adoptWorkspace(ws); invalidateFit(); if (P.dim === "alias:" + name) P.dim = "cat:coding"; rerenderViews(); refreshMe(); toast(`Removed ${name}`); }
+        try { const ws = await api("DELETE", "/api/workspace/aliases/" + encodeURIComponent(name)); adoptWorkspace(ws); delete CH[name]; await loadModes(); invalidateFit(); if (P.dim === "alias:" + name) P.dim = "cat:coding"; rerenderViews(); refreshMe(); toast(`Removed ${name}`); }
         catch (e) { apiFail(e); }
     }
     async function setCurrent(alias, model) {
@@ -1599,21 +1913,45 @@
     let CHOOSER = null, chooserFilter = { decision: "", session: "" }, chooserOpen = null;
     const DECISION_PILL = { switch: "warn", choose: "good", stay: "muted", none: "muted" };
     const usd6 = (v) => (v == null ? "—" : "$" + (Math.abs(v) < 0.01 ? v.toFixed(5) : v.toFixed(4)));
-    function chooserSetup() {
-        const lines = ["hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser",
-            `export MODELFIT_API_KEY=${cloud() ? "mf_live_…   # Settings → API keys" : "local"}`];
-        if (!cloud() || location.hostname !== "modelfit.ai") lines.push(`export MODELFIT_BASE_URL=${location.origin}`);
-        lines.push("hermes plugins enable modelfit-chooser", "", "# then, in a Hermes session:", "/chooser                  # status and savings",
-            "/chooser profile Coding   # use a Picks alias for this session", "/chooser set weights.cost=0.6 constraints.max_cost_per_request=0.05");
-        return lines.join("\n");
+    const installCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key ${cloud() ? "mf_live_…" : "local"}`;
+    const CHAT_CMDS = [["/chooser", "status and savings for this session"], ["/chooser <mode>", "use a mode, e.g. /chooser coding"], ["/chooser modes", "list the modes and the default"], ["/chooser default", "back to the default mode"],
+        ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"]];
+    function connectCard() {
+        return `<div class="card set-card full gw" id="connectHermes"><div class="gw-grid"><div>
+            <h2>${icon("terminal")}Connect Hermes</h2>
+            <p>One command installs the Chooser plugin and enables it. Before every model call it asks which model, provider and reasoning level to use, following your <a href="#modes">default mode</a>. Your agent keeps its own provider keys: League of Models stores none.</p>
+            <div class="code-wrap"><div class="code-snip" id="installCmd" tabindex="0" aria-label="Install command">${esc(installCmd())}</div>
+                <button class="btn btn-sm" data-copyinstall="1" aria-label="Copy the install command">${icon("copy")}Copy</button></div>
+            <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}Using a Hermes profile? Add <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>.</p>
+            </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
+            <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>
+            <p style="margin-top:10px;font-size:.84rem"><a href="/developers#chooser" target="_blank" rel="noopener">API reference</a> · <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/HERMES.md" target="_blank" rel="noopener">Plugin guide</a></p></div></div></div>`;
     }
+    function modesSummary() {
+        if (!MODES || !MODES.data || !MODES.data.length) return "";
+        const rows = MODES.data.map((m) => {
+            const def = m.is_default || MODES.default_mode === m.name;
+            return `<div class="list-row ms-row"><div class="ms-name"><b>${esc(m.name)}</b>${def ? ` <span class="pill good">${icon("star")}Default</span>` : ""}${m.source === "preset" ? ` <span class="badge lock">Preset</span>` : ""}</div>
+                <div class="ms-model">${defaultModelText(m.default_model)}</div><div class="ms-bar">${m.tradeoff ? tradeoffBar(m.tradeoff) : tradeoffBar(null)}</div></div>`;
+        }).join("");
+        return `<div class="card set-card full" id="modesSummary"><div class="ms-head"><h2>${icon("target")}Modes</h2><a class="btn btn-sm" href="#modes">${icon("sliders")}Edit modes</a></div>
+            <p>The default mode applies when an agent names none. In Hermes, <code>/chooser &lt;mode&gt;</code> switches for a session.</p><div class="list">${rows}</div></div>`;
+    }
+    function fitInfoLine(f) {
+        if (f == null) return "";
+        const suf = f.sufficiency;
+        if (suf == null) return "";
+        const txt = typeof suf === "object" ? Object.entries(suf).map(([k, v]) => `${esc(k.replace(/_/g, " "))}: <b>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</b>`).join(" · ") : `<b>${esc(suf)}</b>`;
+        return `<p class="cl-why">${icon("check")}<span>Sufficiency: ${txt}</span></p>`;
+    }
+    const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
         return `<tr class="cl-row${chooserOpen === x.id ? " open" : ""}" data-logid="${x.id}">
             <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
             <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
             <td>${esc(x.category || "—")}${x.complexity ? `<small>${esc(x.complexity)}</small>` : ""}</td>
-            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${x.profile ? `<small>${esc(x.profile)}</small>` : ""}</td>
+            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}</td>
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
@@ -1625,7 +1963,7 @@
         if (isGuest()) {
             box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>
                 <p>The Chooser runs before each LLM call your agent makes and recommends the model, provider and reasoning level for that call, within your constraints and budget. It recommends only: your agent calls the provider itself, and League of Models never holds your provider keys.</p>
-                <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Profiles from your Picks, or session-only preferences</li><li>${icon("check")}A full audit log of every request and answer</li></ul>
+                <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Chooser modes you tune here, or session-only preferences</li><li>${icon("check")}A full audit log of every request and answer</li></ul>
                 <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="/developers#chooser" target="_blank" rel="noopener">Read the docs</a></div></div>`;
             return;
         }
@@ -1634,17 +1972,14 @@
         if (chooserFilter.session) q.set("session", chooserFilter.session);
         if (append && CHOOSER && CHOOSER.next_before) q.set("before", CHOOSER.next_before);
         let page;
+        await loadModes();
         try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Chooser log (${esc(e.message)}).</div>`; return; }
         CHOOSER = append && CHOOSER ? { ...page, items: CHOOSER.items.concat(page.items) } : page;
         const st = CHOOSER.stats.last_24h, admin = ["owner", "admin"].includes(ME.role);
         const stat = (label, val) => `<div class="meter"><span class="lbl">${esc(label)}</span><b>${val}</b></div>`;
-        const setup = `<div class="card set-card full gw"><div class="gw-grid"><div>
-                <h2>${icon("terminal")}Connect an agent</h2>
-                <p>Install the Hermes Agent plugin. Before every model call it asks <code>POST /v1/choose</code> which model, provider and reasoning level to use. On OpenRouter and Nous Portal it applies the answer in place; elsewhere it only advises. Your agent keeps its own provider keys: League of Models stores none.</p>
-                <div class="meters" style="margin:16px 0 0">${stat("Requests (24 h)", (st.requests || 0).toLocaleString())}${stat("Switches", (st.switches || 0).toLocaleString())}${stat("Expected saving", usd6(st.saved_usd || 0))}${stat("Avg decision", st.took_ms ? st.took_ms.toFixed(1) + " ms" : "—")}</div>
-                <p class="muted" style="font-size:.78rem;margin-top:10px">${(st.sessions || 0)} agent session${st.sessions === 1 ? "" : "s"} in the last 24 h · requests and answers are kept ${CHOOSER.stats.retention.days} days (newest ${CHOOSER.stats.retention.rows.toLocaleString()}).</p>
-            </div><div><div class="code-snip">${esc(chooserSetup())}</div>
-                <p style="margin-top:10px;font-size:.84rem"><a href="/developers#chooser" target="_blank" rel="noopener">API reference</a> · <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/HERMES.md" target="_blank" rel="noopener">Plugin guide</a></p></div></div></div>`;
+        const setup = connectCard() + `<div class="card set-card full"><h2>${icon("zap")}Last 24 hours</h2>
+                <div class="meters" style="margin:12px 0 0">${stat("Requests (24 h)", (st.requests || 0).toLocaleString())}${stat("Switches", (st.switches || 0).toLocaleString())}${stat("Expected saving", usd6(st.saved_usd || 0))}${stat("Avg decision", st.took_ms ? st.took_ms.toFixed(1) + " ms" : "—")}</div>
+                <p class="muted" style="font-size:.78rem;margin-top:10px">${(st.sessions || 0)} agent session${st.sessions === 1 ? "" : "s"} in the last 24 h · requests and answers are kept ${CHOOSER.stats.retention.days} days (newest ${CHOOSER.stats.retention.rows.toLocaleString()}).</p></div>`;
         const sessions = CHOOSER.stats.sessions || [];
         const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
         const filters = `<div class="cl-filters">
@@ -1656,7 +1991,7 @@
         const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
                 ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
             : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
-        box.innerHTML = setup + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
+        box.innerHTML = setup + modesSummary() + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
         if (chooserOpen) openChooserEntry(chooserOpen, true);
     }
     async function openChooserEntry(id, keep) {
@@ -1671,8 +2006,8 @@
         let e;
         try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
         const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
-        const r = e.response || {}, why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
-        det.innerHTML = `<td colspan="9">${why}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
+        det.innerHTML = `<td colspan="9">${modeLine}${why}${fitInfoLine(r.fit)}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {
@@ -1680,7 +2015,8 @@
         box.addEventListener("click", async (e) => {
             const b = e.target.closest("button");
             if (b) {
-                if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
+                if (b.dataset.copyinstall) { navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it")); }
+                else if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
                 else if (b.dataset.clmore) renderChooser(true);
                 else if (b.dataset.clclear && confirm("Delete every Chooser log entry in this workspace? This cannot be undone.")) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
                 return;
@@ -1804,6 +2140,7 @@
         });
         $("aliasGrid").addEventListener("input", (e) => {
             const t = e.target;
+            if (chInput(e)) return;
             if (t.dataset.wdim || t.dataset.wmet) return onWeightInput(t);
             if (!t.dataset.capslider) return;
             lastSliderInput = Date.now();
@@ -1811,8 +2148,11 @@
             P.capOverride[name] = cap === null ? "none" : cap;
             scheduleSave(); refreshAlias(name, { skipSlider: true }); redrawChartsSoon();
         });
+        $("aliasGrid").addEventListener("click", chClick);
+        $("aliasGrid").addEventListener("keydown", chKey);
         $("aliasGrid").addEventListener("change", (e) => {
             const t = e.target;
+            if (chChange(e)) return;
             if (t.dataset.cap) {
                 const name = t.dataset.cap, v = t.value.trim(), n = Number(v);
                 if (v === "") P.capOverride[name] = "none";
@@ -1872,7 +2212,7 @@
         Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
         if (/[?&]debug\b/.test(location.search)) window.__lb = { computeFit, aliasWeights, getData: () => DATA };  // console/test handle
         // pending edits are flushed when the tab is hidden or closed (keepalive lets the request outlive the page)
-        const flush = () => { if (dirty) saveNow(true); };
+        const flush = () => { if (dirty) saveNow(true); if (chPending.size) chSaveNow(true); };
         window.addEventListener("pagehide", flush);
         document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
         // remember a slider drag in progress so a background refresh never swaps the page under it
