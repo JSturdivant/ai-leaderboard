@@ -101,6 +101,19 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 
 Public API reference: `/docs` on any running instance.
 
+## Deploying the EC2 host
+
+```sh
+scripts/deploy-modelfit.sh --key ~/.ssh/<key>.pem --host ec2-user@<host>
+```
+
+It deploys `app/` **and** the plugin source `integrations/hermes/modelfit-chooser/`, then points
+`MODELFIT_PLUGIN_DIR` at it, restarts `modelfit.service` and verifies `/healthz` plus the plugin manifest.
+Deploy the app on its own (`git archive <ref>:app`) and `/v1/choose/client`, `/downloads/modelfit-chooser.tar.gz` and the
+one-line installer all answer 404 — the server serves the plugin from disk, so the plugin tree has to be there too.
+The server looks for it in `$MODELFIT_PLUGIN_DIR`, `<app>/../integrations/hermes/`, `<app>/integrations/hermes/`,
+`/var/www/modelfit-plugin/` and `/srv/integrations/hermes/`, in that order.
+
 ## Plans
 
 Free (unlimited aliases and API requests during the beta, 5 fallbacks) · Pro $19/mo (25 aliases, 10k API and Chooser

@@ -1489,11 +1489,35 @@ _plugin_cache = {"sig": None, "tar": None, "files": None}
 _plugin_lock = threading.Lock()
 
 
-def plugin_dir():
-    """The Hermes plugin source: $MODELFIT_PLUGIN_DIR, the repo's integrations/ (development), or the Docker image's."""
+def plugin_candidates():
+    """Every place the plugin source may live, in the order we try them.
+
+    $MODELFIT_PLUGIN_DIR is a *candidate*, not an override: a deploy that sets it to a path which no longer exists must
+    not hide a plugin that is in fact deployed somewhere else, or every /v1/choose/client answers 404 while the files
+    sit right there.
+    """
     env = os.environ.get("MODELFIT_PLUGIN_DIR")
-    cands = [Path(env)] if env else [ROOT.parent / "integrations" / "hermes" / PLUGIN_NAME, Path("/srv/integrations/hermes") / PLUGIN_NAME]
-    return next((c for c in cands if c.is_dir()), None)
+    cands = [Path(env)] if env else []
+    cands += [
+        ROOT.parent / "integrations" / "hermes" / PLUGIN_NAME,   # whole repo deployed, app at <repo>/app
+        ROOT / "integrations" / "hermes" / PLUGIN_NAME,          # integrations shipped inside the app tree
+        ROOT / "plugin" / PLUGIN_NAME,
+        Path("/var/www/modelfit-plugin") / PLUGIN_NAME,          # EC2 layout: app at /var/www/modelfit, plugin beside it
+        Path("/srv/integrations/hermes") / PLUGIN_NAME,          # the Docker image's
+    ]
+    return cands
+
+
+def plugin_dir():
+    """The Hermes plugin source, or None. A stale $MODELFIT_PLUGIN_DIR never counts as 'not deployed'."""
+    d = next((c for c in plugin_candidates() if c.is_dir()), None)
+    if d is None:
+        log.warning("Hermes plugin source not found; tried: %s", ", ".join(str(c) for c in plugin_candidates()))
+    return d
+
+
+PLUGIN_MISSING = (f"the Hermes plugin is not available on this server: its source is not deployed here "
+                  f"(deploy integrations/hermes/{PLUGIN_NAME} or set MODELFIT_PLUGIN_DIR)")
 
 
 def _plugin_files(d):
@@ -1595,7 +1619,7 @@ def v1_choose_client(h, ctx):
     """Manifest of the Hermes plugin: version, tarball and per-file sha256."""
     bundle = plugin_bundle()
     if bundle is None:
-        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+        raise ApiError(HTTPStatus.NOT_FOUND, PLUGIN_MISSING)
     tar, files, version = bundle
     return {"name": PLUGIN_NAME, "version": version, "min_hermes": PLUGIN_MIN_HERMES,
             "tarball": {"url": f"/downloads/{PLUGIN_NAME}.tar.gz", "sha256": hashlib.sha256(tar).hexdigest()}, "files": files}
@@ -1605,7 +1629,7 @@ def v1_choose_client(h, ctx):
 def download_plugin(h, ctx):
     bundle = plugin_bundle()
     if bundle is None:
-        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+        raise ApiError(HTTPStatus.NOT_FOUND, PLUGIN_MISSING)
     h._bytes(bundle[0], "application/gzip")
     return None
 

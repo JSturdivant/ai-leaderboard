@@ -389,11 +389,52 @@ class PluginDeliveryTests(ServerCase):
             self.assertEqual(st, 404)
             self.assertIn(b"not available", body)
 
+    def test_missing_plugin_says_how_to_fix_it(self):
+        with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": "/nonexistent/plugin"}), \
+                mock.patch.object(server, "plugin_dir", return_value=None):
+            st, body, _ = self.c.call("GET", "/v1/choose/client")
+            self.assertEqual(st, 404)
+            self.assertIn("MODELFIT_PLUGIN_DIR", body["error"])
+            self.assertIn("integrations/hermes/modelfit-chooser", body["error"])
+
     def test_missing_plugin_is_a_404(self):
         with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": "/nonexistent/plugin"}), \
                 mock.patch.object(server, "plugin_dir", return_value=None):
             self.assertEqual(self.c.call("GET", "/v1/choose/client")[0], 404)
             self.assertEqual(self.c.call("GET", "/downloads/modelfit-chooser.tar.gz")[0], 404)
+
+
+class PluginDirResolutionTests(unittest.TestCase):
+    """Where server.plugin_dir() looks: a stale MODELFIT_PLUGIN_DIR must never hide a deployed plugin."""
+
+    def test_env_dir_wins_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "plugin-here"
+            d.mkdir()
+            with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": str(d)}):
+                self.assertEqual(server.plugin_dir(), d)
+
+    def test_stale_env_dir_falls_back_to_a_deployed_integrations_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "integrations" / "hermes" / "modelfit-chooser"
+            d.mkdir(parents=True)
+            (d / "plugin.yaml").write_text('name: modelfit-chooser\nversion: "1.0.0"\n')
+            with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": str(Path(t) / "gone")}), \
+                    mock.patch.object(server, "ROOT", Path(t) / "app"):
+                self.assertEqual(server.plugin_dir(), d)
+
+    def test_bundle_served_from_the_fallback_dir(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "integrations" / "hermes" / "modelfit-chooser"
+            d.mkdir(parents=True)
+            (d / "__init__.py").write_text("print('hi')\n")
+            (d / "plugin.yaml").write_text('name: modelfit-chooser\nversion: "1.0.0"\n')
+            with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": str(Path(t) / "gone")}), \
+                    mock.patch.object(server, "ROOT", Path(t) / "app"):
+                server._plugin_cache.update(sig=None, tar=None, files=None)
+                tar, files, version = server.plugin_bundle()
+            self.assertEqual(version, "1.0.0")
+            self.assertEqual(sorted(f["path"] for f in files), ["__init__.py", "plugin.yaml"])
 
 
 if __name__ == "__main__":

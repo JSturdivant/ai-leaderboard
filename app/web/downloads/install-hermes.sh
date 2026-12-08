@@ -245,13 +245,22 @@ fi
 
 if command -v curl >/dev/null 2>&1; then
   fetch() { curl -fsSL --retry 2 --connect-timeout 10 -o "$2" "$1"; }
+  # like fetch, but never fails: prints the HTTP status and keeps the response body, so a 404 that carries a JSON
+  # {"error": "..."} can be reported instead of a bare "could not fetch".
+  fetch_status() { curl -sS --retry 2 --connect-timeout 10 -o "$2" -w '%{http_code}' "$1" 2>/dev/null || true; }
   post_json() { curl -sS --connect-timeout 10 -X POST -H 'Content-Type: application/json' --data "$2" -o "$3" -w '%{http_code}' "$1"; }
 elif command -v wget >/dev/null 2>&1; then
   fetch() { wget -q -O "$2" "$1"; }
+  fetch_status() {
+    wget -q -S -O "$2" "$1" 2>"$2.hdr" || true
+    sed -n 's|.*HTTP/[0-9.]*[[:space:]]\{1,\}\([0-9][0-9][0-9]\).*|\1|p' "$2.hdr" 2>/dev/null | tail -n 1
+  }
   post_json() { if wget -q --header='Content-Type: application/json' --post-data="$2" -O "$3" "$1"; then printf 200; else printf 400; fi; }
 else
   die "need curl or wget"
 fi
+# json_field NAME FILE -> the string value of "NAME": "..." in FILE (empty when absent); good enough for one-line bodies.
+json_field() { [ -f "$2" ] || return 0; tr -d '\n\r' < "$2" | sed -n 's/.*"'"$1"'" *: *"\([^"]*\)".*/\1/p'; }
 command -v tar >/dev/null 2>&1 || die "need tar"
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
 elif command -v shasum >/dev/null 2>&1; then sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -264,7 +273,18 @@ trap cleanup EXIT INT TERM
 
 # ── manifest ─────────────────────────────────────────────────────────────────────
 say "Installing the League of Models Chooser into profile $LABEL"
-fetch "$BASE_URL/v1/choose/client" "$TMP/manifest.json" || die "could not fetch $BASE_URL/v1/choose/client"
+STATUS="$(fetch_status "$BASE_URL/v1/choose/client" "$TMP/manifest.json" || true)"
+[ -n "$STATUS" ] || STATUS=000
+if [ "$STATUS" != 200 ]; then
+  ERR="$(json_field error "$TMP/manifest.json" || true)"
+  case "$ERR" in
+    *"not available"*)
+      die "the server at $BASE_URL does not ship the Hermes plugin: $ERR
+  That is a problem with the server, not with your key or your profile: re-run once the League of Models
+  server has been deployed with its integrations/hermes/$PLUGIN source." ;;
+  esac
+  die "could not fetch the plugin manifest from $BASE_URL/v1/choose/client (HTTP $STATUS)${ERR:+: $ERR}"
+fi
 if command -v python3 >/dev/null 2>&1; then
   parsed="$(python3 -I -c '
 import json, sys

@@ -765,6 +765,24 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(cfg.count("modelfit-chooser"), 1)
         self.assertIn("enabled:", cfg)
 
+    def test_a_server_without_the_plugin_says_so_and_installs_nothing(self):
+        self.srv.routes["/v1/choose/client"] = (404, {"Content-Type": "application/json"}, json.dumps(
+            {"error": "the Hermes plugin is not available on this server: its source is not deployed here "
+                      "(deploy integrations/hermes/modelfit-chooser or set MODELFIT_PLUGIN_DIR)"}).encode())
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not ship the Hermes plugin", r.stderr)
+        self.assertIn("not with your key", r.stderr)
+        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
+        self.assertFalse((self.hh / ".env").exists())
+
+    def test_a_broken_manifest_fetch_reports_the_http_status(self):
+        self.srv.routes["/v1/choose/client"] = (500, {}, b"boom")
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("HTTP 500", r.stderr)
+        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
+
     def test_key_file_txt_and_csv(self):
         key = "mf_live_" + "Ab3_-x" * 5
         txt = Path(self.tmp) / "key.txt"
