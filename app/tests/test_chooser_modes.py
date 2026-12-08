@@ -229,6 +229,37 @@ class CloudModesTests(ServerCase):
         self.assertEqual(st, 201, k)
         return c, {"Authorization": f"Bearer {k['key']}", "X-Requested-With": ""}
 
+    def test_install_code_is_single_use_and_becomes_a_key(self):
+        c, _ = self.key()
+        st, out, _ = c.call("POST", "/api/hermes/install-code", {})
+        self.assertEqual(st, 201, out)
+        self.assertTrue(out["code"].startswith("mfi_"))
+        self.assertIn(f"/install/hermes | sh -s -- --code {out['code']}", out["command"])
+        self.assertEqual(out["expires_in"], 900)
+        anon = Client(self.port)
+        hdrs = {"X-Requested-With": ""}                                     # what curl sends: JSON, no CSRF header
+        st, k, _ = anon.call("POST", "/v1/choose/install", {"code": out["code"], "profile": "work", "host": "box;rm -rf"}, headers=hdrs)
+        self.assertEqual(st, 200, k)
+        self.assertTrue(k["key"].startswith("mf_live_"))
+        self.assertEqual(k["name"], "Hermes · work · boxrm-rf")
+        keys = c.call("GET", "/api/keys")[1]["keys"]
+        self.assertIn("Hermes · work · boxrm-rf", [x["name"] for x in keys])
+        st, modes, _ = anon.call("GET", "/v1/choose/modes", headers={"Authorization": f"Bearer {k['key']}", **hdrs})
+        self.assertEqual(st, 200, modes)
+        st, again, _ = anon.call("POST", "/v1/choose/install", {"code": out["code"]}, headers=hdrs)
+        self.assertEqual(st, 400)
+        self.assertIn("already used or expired", again["error"])
+        self.assertEqual(anon.call("POST", "/v1/choose/install", {"code": "mfi_nope"}, headers=hdrs)[0], 400)
+        self.assertEqual(anon.call("POST", "/api/hermes/install-code", {})[0], 401)
+
+    def test_install_code_expires(self):
+        c, _ = self.key()
+        code = c.call("POST", "/api/hermes/install-code", {})[1]["code"]
+        from modelfit import db
+        db.run("UPDATE auth_tokens SET expires_at=? WHERE kind='install'", 1.0)
+        st, out, _ = Client(self.port).call("POST", "/v1/choose/install", {"code": code}, headers={"X-Requested-With": ""})
+        self.assertEqual(st, 400, out)
+
     def test_beta_key_gets_presets_only_and_cannot_save(self):
         hdrs = {"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""}
         st, out, _ = Client(self.port).call("GET", "/v1/choose/modes", headers=hdrs)

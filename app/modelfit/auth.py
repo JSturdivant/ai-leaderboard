@@ -263,7 +263,7 @@ def key_workspace(raw, ip=None):
 # ── single-use tokens: email verification, password reset, invitations ──────────────────
 ROLES = ("owner", "admin", "member", "viewer")
 INVITE_ROLES = ("admin", "member", "viewer")
-TTL = {"verify": 3 * 86400, "reset": 3600, "invite": 7 * 86400}
+TTL = {"verify": 3 * 86400, "reset": 3600, "invite": 7 * 86400, "install": 900}  # install: a Hermes chat install code
 
 
 def create_token(kind, user_id=None, email=None, workspace_id=None, role=None, created_by=None):
@@ -287,6 +287,11 @@ def find_token(kind, raw):
 
 def use_token(tid):
     db.run("UPDATE auth_tokens SET used_at=? WHERE id=?", time.time(), tid)
+
+
+def claim_token(tid):
+    """Mark a token used, once: False if another request used it first."""
+    return db.run("UPDATE auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL", time.time(), tid).rowcount > 0
 
 
 def is_verified(user_id):

@@ -39,6 +39,10 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   loosen the caps and exclusions in config.yaml. Only use it when the user asks.
 - **Turn it off or advisory-only:** `/chooser off`, `/chooser advise` (recommend, never switch), `/chooser apply`.
   These last for the running process. For a permanent change, set `mode` in config.
+- **Turn it off for good, or remove it (this Hermes profile only):** tell the user to send `/chooser disable` (stops it now
+  and it does not load after a restart; files and key stay) or `/chooser uninstall confirm` (also deletes the plugin;
+  add `purge` to remove the key from `.env`), then `/restart` in a gateway chat. To install it in another profile, they
+  can get a chat install message in the League of Models app (Chooser → Connect Hermes).
 - **Updates:** the plugin syncs modes in the background and checks once a day for a newer version; `/chooser status`
   shows "update available" when auto-update is off.
 - **Permanent defaults:** `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml`:

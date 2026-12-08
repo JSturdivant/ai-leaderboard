@@ -278,7 +278,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if auth_ == "gone":  # a retired API endpoint: answer every client with the same 410, whatever it sends
                     return fn(self, Ctx())
                 # API calls (agents, SDKs) cannot send our CSRF header; a JSON body is preflight-protected instead
-                api_json = auth_ in ("key", "rank") and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json"
+                api_json = auth_ in ("key", "rank", "code") and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json"
                 if writes and not is_webhook and not api_json and (self.headers.get("X-Requested-With") != CSRF_HEADER or not self._origin_ok()):
                     raise ApiError(HTTPStatus.FORBIDDEN, "forbidden")
                 if auth_ in ("key", "rank"):
@@ -286,7 +286,7 @@ class Handler(SimpleHTTPRequestHandler):
                     need = "choose" if auth_ == "rank" else "read"
                     if ctx.key and need not in ctx.key["scopes"]:
                         raise ApiError(HTTPStatus.FORBIDDEN, f"this API key lacks the '{need}' scope", scope=need)
-                elif is_webhook:
+                elif is_webhook or auth_ == "code":  # code: the request carries its own single-use secret
                     ctx = Ctx()
                 else:
                     ctx = self.context()
@@ -1608,6 +1608,50 @@ def download_plugin(h, ctx):
         raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
     h._bytes(bundle[0], "application/gzip")
     return None
+
+
+# ── install codes: install the plugin from a Hermes chat without pasting an API key into it ──
+INSTALL_CODE_PREFIX = "mfi_"
+
+
+@route("POST", "/api/hermes/install-code", "user")
+def api_hermes_install_code(h, ctx):
+    """A single-use code, valid 15 minutes, that the installer (--code) trades for a new API key.
+
+    It is what goes into a chat message (Telegram, Discord, Slack...), so the long-lived key never sits in chat history."""
+    _need_ws(ctx)
+    need_verified(ctx)
+    need_admin(ctx)
+    plans.check_limit(ctx.ws, "api_keys", len(auth.list_keys(ctx.ws["id"])))
+    tid, raw = auth.create_token("install", workspace_id=ctx.ws["id"], created_by=ctx.user["id"] if ctx.user else None)
+    code = INSTALL_CODE_PREFIX + raw
+    db.event("hermes.install_code", ctx.ws["id"], token=tid)
+    base = public_base(h)
+    return HTTPStatus.CREATED, {"code": code, "expires_in": auth.TTL["install"], "expires_at": time.time() + auth.TTL["install"],
+                                "command": f"curl -fsSL {base}/install/hermes | sh -s -- --code {code}"}
+
+
+@route("POST", "/v1/choose/install", "code")
+def v1_choose_install(h, ctx):
+    """Redeem an install code (once) for a new API key, scoped read+choose, named after the Hermes profile and host."""
+    _auth_limit(h)
+    b = h.body()
+    code = str(b.get("code") or "").strip()
+    raw = code[len(INSTALL_CODE_PREFIX):] if code.startswith(INSTALL_CODE_PREFIX) else code
+    t = auth.find_token("install", raw)
+    if not t or not auth.claim_token(t["id"]):
+        raise ApiError(HTTPStatus.BAD_REQUEST, "this install code is invalid, already used or expired: create a new one in the app")
+    ws = db.one("SELECT * FROM workspaces WHERE id=?", t["workspace_id"])
+    if not ws:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "this install code's workspace no longer exists")
+    plans.check_limit(ws, "api_keys", len(auth.list_keys(ws["id"])))
+    clean = lambda v: re.sub(r"[^A-Za-z0-9._-]", "", str(v or ""))[:40]
+    profile, host = clean(b.get("profile")) or "default", clean(b.get("host"))
+    name = f"Hermes · {profile}" + (f" · {host}" if host else "")
+    k = auth.create_key(ws["id"], name, ["read", "choose"], None, t["created_by"])
+    db.event("key.created", ws["id"], t["created_by"], key=k["id"], name=k["name"], scopes=k["scopes"], expires_at=None,
+             via="install_code")
+    return {"key": k["key"], "name": k["name"], "prefix": k["prefix"], "base_url": public_base(h)}
 
 
 INSTALLER = WEB / "downloads" / "install-hermes.sh"

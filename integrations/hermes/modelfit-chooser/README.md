@@ -5,15 +5,22 @@ bases the choice on the task, your preferences, benchmarks, live prices and prom
 and realized savings, and it fails open. It only recommends: Hermes still calls the provider itself with its own
 keys, and League of Models never stores provider keys.
 
-**One line** (installs into the active Hermes home, writes the key to its `.env`, enables the plugin):
+**One line** (installs into one Hermes profile only, writes the key to its `.env`, enables the plugin there):
 
 ```bash
 curl -fsSL https://<your-server>/install/hermes | sh -s -- --key mf_live_...
 ```
 
-Options: `--profile NAME` (a Hermes profile under `~/.hermes/profiles/`, `--create` to make it), `--mode NAME` (default
-Chooser mode), `--hermes-home DIR`, `--base-url URL`, `--no-auto-update`, `--uninstall`. It verifies the download's
-sha256, replaces the plugin atomically, never duplicates `.env` lines, and is safe to re-run.
+The profile: `--profile NAME` (`default` is `~/.hermes`), else the one Hermes is running in (`HERMES_HOME`), else the
+sticky one (`hermes profile use`), else the default. Other options: `--code CODE` (a one-time code from the app instead
+of a key), `--create`, `--mode NAME` (default Chooser mode), `--hermes-home DIR`, `--base-url URL`, `--no-auto-update`,
+`--disable` / `--enable`, `--uninstall [--purge]`. It verifies the download's sha256, replaces the plugin atomically,
+never duplicates `.env` lines, and is safe to re-run.
+
+**From a gateway chat** (Telegram, Discord, Slack...): in the app, *Chooser → Connect Hermes → Get a chat install
+message*. Paste the message into the chat and approve the command. The agent installs the plugin into its own profile
+with a one-time code, so your API key never goes into the chat. Then send `/restart`. To remove it later from the chat:
+`/chooser disable` or `/chooser uninstall confirm`.
 
 Manual install, if you prefer:
 

@@ -2269,14 +2269,32 @@
     const usd6 = (v) => (v == null ? "—" : "$" + (Math.abs(v) < 0.01 ? v.toFixed(5) : v.toFixed(4)));
     const installCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key ${cloud() ? "mf_live_…" : "local"}`;
     const CHAT_CMDS = [["/chooser", "status and savings for this session"], ["/chooser <mode>", "use a mode, e.g. /chooser coding"], ["/chooser modes", "list the modes and the default"], ["/chooser default", "back to the default mode"],
-        ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"]];
+        ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"],
+        ["/chooser disable", "turn it off in this profile"], ["/chooser uninstall", "remove it from this profile"]];
+    const chatMessage = (cmd, once) => `Please install the League of Models Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
+    async function openChatInstall() {
+        let cmd = `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key local`, once = false;
+        if (cloud()) {
+            try { cmd = (await api("POST", "/api/hermes/install-code", {})).command; once = true; } catch (e) { return apiFail(e); }
+        }
+        openDialog(`<div class="dlg"><h2>Install from a chat</h2>
+            <p>Send this to your agent in the gateway chat (Telegram, Discord, Slack…) of the profile you want. The agent runs the installer in that profile only. Approve the command when Hermes asks, then send <code>/restart</code>.</p>
+            <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
+            ${once ? `<p class="muted" style="font-size:.8rem">The message holds a one-time code, not your API key. The code expires in 15 minutes. Running it creates a new key named after the profile, so you can revoke it in <a href="#settings/api">Settings → API keys</a>.</p>` : ""}
+            <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
+        const btn = $("copyChatMsg");
+        if (btn) btn.addEventListener("click", () => navigator.clipboard.writeText($("chatMsg").textContent).then(() => toast("Message copied: paste it into the chat"), () => toast("Select the message and copy it")));
+    }
     function connectCard() {
         return `<div class="card set-card full gw" id="connectHermes"><div class="gw-grid"><div>
             <h2>${icon("terminal")}Connect Hermes</h2>
             <p>One command installs the Chooser plugin and enables it. Before every model call it asks which model, provider and reasoning level to use, following your <a href="#modes">default mode</a>. Your agent keeps its own provider keys: League of Models stores none.</p>
             <div class="code-wrap"><div class="code-snip" id="installCmd" tabindex="0" aria-label="Install command">${esc(installCmd())}</div>
                 <button class="btn btn-sm" data-copyinstall="1" aria-label="Copy the install command">${icon("copy")}Copy</button></div>
-            <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}Using a Hermes profile? Add <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>.</p>
+            <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}It installs into one Hermes profile: the active one, or the one you name with <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>. Turn it off later with <code>--disable</code>, or remove it with <code>--uninstall</code>.</p>
+            <div class="lbl" style="margin:14px 0 6px">From a chat</div>
+            <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord or Slack? Get a message to paste into that chat. Your agent installs the plugin into its own profile${cloud() ? ", using a one-time code instead of your API key" : ""}.</p>
+            ${cloud() && !isAdmin() ? `<p class="muted" style="font-size:.8rem">Ask a workspace admin: install codes create an API key.</p>` : `<button class="btn btn-sm" data-chatinstall="1">${icon("copy")}Get a chat install message</button>`}
             </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
             <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>
             <p style="margin-top:10px;font-size:.84rem"><a href="/developers#chooser" target="_blank" rel="noopener">API reference</a> · <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/HERMES.md" target="_blank" rel="noopener">Plugin guide</a></p></div></div></div>`;
@@ -2370,6 +2388,7 @@
             const b = e.target.closest("button");
             if (b) {
                 if (b.dataset.copyinstall) { navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it")); }
+                else if (b.dataset.chatinstall) openChatInstall();
                 else if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
                 else if (b.dataset.clmore) renderChooser(true);
                 else if (b.dataset.clclear && await confirmDialog("Clear the Chooser log?", "Every Chooser log entry in this workspace is deleted. This can't be undone.", "Clear log", true)) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
