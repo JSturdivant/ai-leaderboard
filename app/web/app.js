@@ -2276,9 +2276,7 @@
             const id = e.target.id;
             if (id === "keyForm") {
                 const k = await settingsAction(() => api("POST", "/api/keys", keyFormBody()));
-                if (k && k.key) openDialog(`<div class="dlg"><h2>Your new API key</h2><p>Copy it now: for your security it won't be shown again.</p>
-                    <div class="key-reveal"><code id="newKey">${esc(k.key)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
-                    <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
+                if (k && k.key) openNewKey(k);
             } else if (id === "hookForm") {
                 const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: $("hookUrl").value }), "Webhook saved");
                 if (r && r.secret) showSecret(r.secret);
@@ -2333,6 +2331,45 @@
             else if (t.id === "portalBtn") { try { const r = await api("POST", "/api/billing/portal"); location.href = r.url; } catch (err) { apiFail(err); } }
         });
     }
+    // ── a new key, shown once: copy it, or download it as a key file to upload to a Hermes gateway chat ──
+    const keyFileCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of the uploaded file>"`;
+    const keyFileChatMessage = () => `I've attached a League of Models API key file. Please install the League of Models Chooser plugin into this Hermes profile only, reading the key from that file. Don't print the key or paste it anywhere. Run this in your terminal:\n\n${keyFileCmd()}\n\nThen delete the file and tell me which profile it installed into.`;
+    function keyFile(k, fmt) {
+        const exp = k.expires_at ? new Date(k.expires_at * 1000).toISOString().slice(0, 10) : "never";
+        const scopes = (k.scopes || []).join(" ");
+        if (fmt === "csv") {
+            const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+            return ["name,key,scopes,expires,server", [k.name || "", k.key, scopes, exp, location.origin].map(q).join(",")].join("\r\n") + "\r\n";
+        }
+        return [`League of Models API key`, ``, `Name:    ${k.name || ""}`, `Key:     ${k.key}`, `Scopes:  ${scopes}`, `Expires: ${exp}`, `Server:  ${location.origin}`, ``,
+            `To install the Chooser plugin into one Hermes profile, run this in that profile's terminal, then delete this file:`, ``,
+            `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of this file>"`, ``,
+            `Keep this file secret. If it leaks, revoke the key in Settings > API keys.`, ``].join("\n");
+    }
+    function downloadKeyFile(k, fmt) {
+        const slug = String(k.name || "key").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "key";
+        const blob = new Blob([keyFile(k, fmt)], { type: fmt === "csv" ? "text/csv" : "text/plain" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = `league-of-models-key-${slug}.${fmt}`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        toast(`Key file downloaded (.${fmt})`);
+    }
+    function openNewKey(k) {
+        openDialog(`<div class="dlg"><h2>Your new API key</h2><p>Copy or download it now: for your security it won't be shown again.</p>
+            <div class="key-reveal"><code id="newKey">${esc(k.key)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
+            <div class="w-actions" style="margin:10px 0 4px"><button class="btn btn-sm" data-keyfile="txt">${icon("download")}Download .txt</button><button class="btn btn-sm" data-keyfile="csv">${icon("download")}Download .csv</button></div>
+            <div class="lbl" style="margin:14px 0 6px">Send it through a gateway chat</div>
+            <ol class="steps" style="margin:6px 0 10px 20px"><li><b>Download</b> the key as a file.</li><li><b>Upload</b> the file to the Hermes gateway chat (Telegram, Discord, Slack…) of the profile you want, with this message:</li></ol>
+            <div class="key-reveal"><code id="keyFileMsg" style="white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere">${esc(keyFileChatMessage())}</code><button class="btn btn-sm" id="copyKeyFileMsg">${icon("copy")}Copy</button></div>
+            <ol class="steps" start="3" style="margin:10px 0 10px 20px"><li><b>Approve</b> the command when Hermes asks, then send <code>/restart</code>.</li><li><b>Delete</b> the upload from the chat and the file from your computer.</li></ol>
+            <p class="muted" style="font-size:.8rem">The installer reads the key from the file, so it never appears in a command line or a chat message. The file still sits in the chat's history until you delete it. For nothing secret in the chat at all, use <a href="#chooser" data-close-dialog>Chooser → Get a chat install message</a> (a one-time code).</p>
+            <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
+        const dlg = $("dialog");
+        dlg.querySelectorAll("[data-keyfile]").forEach((b) => b.addEventListener("click", () => downloadKeyFile(k, b.dataset.keyfile)));
+        const mb = $("copyKeyFileMsg");
+        if (mb) mb.addEventListener("click", () => navigator.clipboard.writeText($("keyFileMsg").textContent).then(() => toast("Message copied: send it with the file"), () => toast("Select the message and copy it")));
+    }
     function keyFormBody() {
         return { name: $("keyName").value, scopes: [...document.querySelectorAll('input[name="keyScope"]:checked')].map((c) => c.value), expires_days: $("keyExpiry").value || null };
     }
@@ -2382,7 +2419,7 @@
         }
         openDialog(`<div class="dlg"><h2>Install from a chat</h2>
             ${chatSteps(true)}
-            <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
+            <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
             ${once ? `<p class="muted" style="font-size:.8rem">The message holds a one-time code, not your API key. The code expires in 15 minutes. Running it creates a new key named after the profile, so you can revoke it in <a href="#settings/api">Settings → API keys</a>.</p>` : ""}
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
         const btn = $("copyChatMsg");
@@ -2398,6 +2435,7 @@
             <div class="lbl" style="margin:14px 0 6px">From a gateway chat</div>
             <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord, Slack or another gateway? Install without a terminal of your own:</p>
             ${chatSteps()}
+            <p class="muted" style="font-size:.8rem">Or upload a key file: create a key in <a href="#settings/api">Settings → API keys</a>, download it as <code>.txt</code> or <code>.csv</code>, and send it to the chat with the message shown there. The installer reads it with <code>--key-file</code>.</p>
             ${cloud() && !isAdmin() ? `<p class="muted" style="font-size:.8rem">Ask a workspace admin: install codes create an API key.</p>` : `<button class="btn btn-sm" data-chatinstall="1">${icon("copy")}Get a chat install message</button>`}
             </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
             <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>

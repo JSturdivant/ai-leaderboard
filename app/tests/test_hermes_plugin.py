@@ -765,6 +765,28 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(cfg.count("modelfit-chooser"), 1)
         self.assertIn("enabled:", cfg)
 
+    def test_key_file_txt_and_csv(self):
+        key = "mf_live_" + "Ab3_-x" * 5
+        txt = Path(self.tmp) / "key.txt"
+        txt.write_text(f"League of Models API key\n\nName:    work\nKey:     {key}\nScopes:  read choose\n")
+        r = self.run_sh("--key-file", str(txt), "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"MODELFIT_API_KEY={key}", (self.hh / ".env").read_text().splitlines())
+        self.assertNotIn(key, r.stdout + r.stderr)                           # only the prefix is echoed
+        key2 = "mf_live_" + "Zz9" * 10
+        csv = Path(self.tmp) / "key.csv"
+        csv.write_text(f'name,key,scopes,expires,server\r\n"work","{key2}","read choose","never","{self.srv.url}"\r\n')
+        r = self.run_sh(f"--key-file={csv}", "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"MODELFIT_API_KEY={key2}", (self.hh / ".env").read_text().splitlines())
+        bad = Path(self.tmp) / "bad.txt"
+        bad.write_text("no key here\n")
+        r = self.run_sh("--key-file", str(bad), "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no League of Models API key", r.stderr)
+        r = self.run_sh("--key-file", str(Path(self.tmp) / "missing.txt"), "--hermes-home", str(self.hh))
+        self.assertIn("cannot read the key file", r.stderr)
+
     def test_checksum_mismatch_installs_nothing(self):
         self.set_manifest("f" * 64)
         r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
