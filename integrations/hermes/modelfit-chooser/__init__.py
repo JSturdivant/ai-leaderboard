@@ -151,6 +151,7 @@ def on_post_api_request(session_id=None, api_request_id=None, response=None, res
     if usage:
         sess.last_prompt_tokens = usage.get("prompt_tokens") or (
             (usage.get("input_tokens") or 0) + (usage.get("cache_read_tokens") or 0) + (usage.get("cache_write_tokens") or 0))
+        sess.note_cache(model, sess.last_prompt_tokens, sess.last_upstream, now=sess.last_at)
     led = sess.ledger
     led.calls += 1
     if prev and model and prev != model:

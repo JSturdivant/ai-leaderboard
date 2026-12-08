@@ -60,7 +60,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
               "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
-               "session_spend_usd", "session_id", "platform", "cache_provider"}
+               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -409,8 +409,10 @@ def parse(body, profiles=None, modes=None, default_mode=None):
                                     "seconds_since_last_request": meta.get("seconds_since_last_request"),
                                     "expected_turns": opt.get("horizon_turns") or meta.get("expected_turns"),
                                     "tokens_per_turn": meta.get("tokens_per_turn"),
-                                    "provider": meta.get("cache_provider")}.items() if v is not None},
+                                    "provider": meta.get("cache_provider"),
+                                    "model_caches": meta.get("model_caches")}.items() if v is not None},
         "min_switch_gain": gain,
+        "cost_scale": "anchored", "quality_gate": True,
         "expected_output_tokens": exp_out if exp_out is not None else None,
         "limit": ranker.MAX_LIMIT, "dedupe": True, "explain": explain,
     }
@@ -427,7 +429,12 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     if max_out is not None and exp_out is None:
         ranker._num(max_out, "metadata.max_output_tokens", 1, 2_000_000)
     rank_body = {k: v for k, v in rank_body.items() if v is not None}
-    req = ranker.parse(rank_body)
+    try:
+        req = ranker.parse(rank_body)
+    except ranker.RankError as e:
+        if e.field.startswith("cache.model_caches"):
+            raise ChooseError("metadata." + e.field.split(".", 1)[1], str(e).split(": ", 1)[-1]) from None
+        raise
     if max_out is not None and req["expected_output_tokens"] is None:
         req["_max_output_tokens"] = float(max_out)
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
@@ -688,6 +695,16 @@ def _fit(out, chosen, ctx):
             "weights_basis": ctx.get("weights_basis", "auto"), "sufficiency": suff}
 
 
+def switching_view(sw, decision):
+    """The stay/switch comparison against the current model, in dollars (ranker._ledger), or None without one."""
+    if not sw or not sw.get("ledger"):
+        return None
+    return {"recommendation": sw["recommendation"], "decision": decision, "best_alternative": sw.get("best_alternative"),
+            "score_gain": sw.get("score_gain"), "threshold": sw.get("min_switch_gain"), "ledger": sw["ledger"],
+            "breakeven_turn": sw.get("breakeven_turn"), "cheaper_equivalent": sw.get("cheaper_equivalent"),
+            "cache": sw.get("cache")}
+
+
 def triage_view(tri, cached=False):
     """The triage, as the response and the Chooser log show it: what was read (the ask, how much the conversation
     counted and why), what the classifier concluded, and what drove the complexity."""
@@ -825,6 +842,7 @@ def choose(snapshot, req, ctx):
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
     resp["triage"] = triage_view(tri, cached)
+    resp["switching"] = switching_view(sw, decision)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

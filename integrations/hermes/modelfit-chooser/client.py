@@ -391,6 +391,9 @@ def build_payload(config, request, *, default_model, provider, session, api_call
             meta["cached_tokens"] = session.last_prompt_tokens
         if session.last_upstream:
             meta["cache_provider"] = session.last_upstream
+    caches = session.model_caches()
+    if caches:
+        meta["model_caches"] = caches
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -581,6 +584,10 @@ class Ledger:
                 "expected_saved_usd": round(self.expected_saved, 6), "by_model": dict(self.by_model)}
 
 
+MAX_MODEL_CACHES = 16          # the server accepts at most this many entries in metadata.model_caches
+CACHE_MEMORY_SECONDS = 3600    # forget a model's cache after this; no vendor keeps one longer
+
+
 class Session:
     def __init__(self, sid):
         self.id = sid
@@ -592,8 +599,38 @@ class Session:
         self.last_decision = None
         self.turn_decision = None   # reused inside a tool loop when every_call is off
         self.pending = {}           # api_request_id -> decision (until post_api_request)
+        self.caches = {}            # model -> {tokens, at, upstream}: the prompt cache each model holds for this session
         self.ledger = Ledger()
         self.prefs = _empty_layer()  # this session's own overrides (/chooser set, the chooser_preferences tool)
+
+    def note_cache(self, model, tokens, upstream=None, now=None):
+        """Remember that `model` now holds `tokens` of this conversation in its prompt cache."""
+        if not model or not tokens:
+            return
+        now = time.time() if now is None else now
+        if any(c["tokens"] > tokens * 1.05 for c in self.caches.values()):
+            self.caches.clear()                            # the prompt shrank: history was compressed, old prefixes are gone
+        self.caches.pop(model, None)                       # newest last
+        self.caches[model] = {"tokens": int(tokens), "at": now, "upstream": upstream}
+        for k in [k for k, v in self.caches.items() if now - v["at"] > CACHE_MEMORY_SECONDS]:
+            del self.caches[k]
+        while len(self.caches) > MAX_MODEL_CACHES:
+            self.caches.pop(next(iter(self.caches)))
+
+    def model_caches(self, now=None):
+        """The caches other models still hold, newest first, for metadata.model_caches. The server prices each warm
+        while the vendor's cache TTL allows, so going back to a model re-sends only what was added since."""
+        now = time.time() if now is None else now
+        out = []
+        for model, c in reversed(list(self.caches.items())):
+            age = now - c["at"]
+            if model == self.last_model or "/" not in model or age > CACHE_MEMORY_SECONDS:
+                continue
+            e = {"model": model[:120], "cached_tokens": c["tokens"], "seconds_since_last_request": round(max(0.0, age), 1)}
+            if c.get("upstream"):
+                e["provider"] = str(c["upstream"])[:80]
+            out.append(e)
+        return out[:MAX_MODEL_CACHES]
 
     def set_pref(self, group, field, value):
         self.prefs[group][field] = value

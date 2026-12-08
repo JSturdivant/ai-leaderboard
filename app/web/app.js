@@ -2481,7 +2481,20 @@
         return `<p class="cl-why">${icon("layers")}<span>Triage of the ask ${ask}${s.in_tool_loop ? " (inside a tool loop)" : ""}: ${types} · complexity <b>${esc(t.complexity)}</b> (${esc(t.complexity_score)}; ${drivers}).</span></p>
             <p class="cl-why">${icon("info")}<span>${ctx}${sig ? ` Signals: ${sig}.` : ""}${t.cached ? ' <span class="muted">(triage cached)</span>' : ""}</span></p>`;
     }
-    function switchLines(sw) { return ""; }
+    function switchLines(sw) {
+        const L = sw && sw.ledger;
+        if (!L) return "";
+        const st = L.stay || {}, to = L.switch || {}, sc = L.score || {};
+        const parts = Object.entries(sc).filter(([k]) => k !== "total" && k !== "threshold" && sc[k])
+            .map(([k, v]) => `${esc(k)} ${v > 0 ? "+" : ""}${esc(v)}`).join(", ");
+        const net = L.net_usd == null ? "" : L.net_usd >= 0 ? `saves <b>${usd6(L.net_usd)}</b>` : `costs <b>${usd6(-L.net_usd)}</b> more`;
+        const nums = `Context ${(L.context_tokens || 0).toLocaleString()} tok: stay reads ${usd6(st.context_usd)} from cache, ` +
+            `${esc(bareName((byId[to.model] || {}).name || to.model || "the alternative"))} pays ${usd6(L.transport_usd)} to port it` +
+            `${to.cached_tokens ? ` (${to.cached_tokens.toLocaleString()} still cached there)` : ""}` +
+            `${to.return_usd ? `, ${usd6(to.return_usd)} to come back` : ""} · switching ${net} per call (${esc(L.basis)}, ${esc(L.horizon_turns)} turns)` +
+            `${parts ? ` · ${parts} = <b>${esc(sc.total)}</b> vs ${esc(sc.threshold)}` : ""}.`;
+        return `<p class="cl-why">${icon("route")}<span>${nums}</span></p>`;
+    }
     const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";

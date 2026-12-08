@@ -191,6 +191,44 @@ class PluginUnitTests(unittest.TestCase):
         plugin.on_session_end(session_id="s1")
         self.assertEqual(plugin._state["sessions"].get("s1").ledger.calls, 0)
 
+    def test_the_session_remembers_each_models_cache_for_a_return_trip(self):
+        self.stub(decision("coder/pro"), decision("small/coder"), decision("coder/pro"))
+        usage = lambda n: {"usage": {"prompt_tokens": n, "output_tokens": 50}}
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response=usage(80_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r2", response=usage(81_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)
+        p = plugin._state["client"].payloads[2]
+        self.assertEqual(p["incumbent"]["model"], "small/coder")
+        self.assertEqual(p["metadata"]["cached_tokens"], 81_000)
+        caches = p["metadata"]["model_caches"]                       # coder/pro still holds the first 80k
+        self.assertEqual([(c["model"], c["cached_tokens"]) for c in caches], [("coder/pro", 80_000)])
+        self.assertEqual(caches[0]["provider"], "FastHost")
+        self.assertLess(caches[0]["seconds_since_last_request"], 5)
+
+    def test_model_caches_are_bounded_and_forgotten(self):
+        s, now = rc.Session("x"), 1_000_000.0
+        for i in range(rc.MAX_MODEL_CACHES + 4):
+            s.note_cache(f"v/m{i}", 1000 + i, now=now)
+        self.assertEqual(len(s.caches), rc.MAX_MODEL_CACHES)
+        self.assertEqual(s.model_caches(now=now)[0]["model"], f"v/m{rc.MAX_MODEL_CACHES + 3}")   # newest first
+        self.assertEqual(s.model_caches(now=now + rc.CACHE_MEMORY_SECONDS + 1), [])
+        s.note_cache("native-id-without-vendor", 5000, now=now)
+        self.assertNotIn("native-id-without-vendor", [c["model"] for c in s.model_caches(now=now)])
+        s.note_cache("v/after-compression", 300, now=now)            # the prompt shrank: older prefixes are gone
+        self.assertEqual(list(s.caches), ["v/after-compression"])
+
+    def test_trimmed_messages_keep_the_ask_through_a_long_tool_loop(self):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "fix the flaky retry test"}]
+        for i in range(40):
+            msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function",
+                                                                          "function": {"name": "terminal", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": "ok " * 50}]
+        out = rc.trim_messages(msgs)
+        self.assertIn({"role": "user", "content": "fix the flaky retry test"}, [{k: m[k] for k in ("role", "content")} for m in out])
+        self.assertLessEqual(len(out), 1 + rc.TRIAGE_MESSAGES + 1)
+
     def test_pin_upstream_on_openrouter(self):
         self.cfg.pin_upstream = True
         new = rc.apply_decision(self.cfg, dict(REQ), decision("coder/pro"), "openrouter")
