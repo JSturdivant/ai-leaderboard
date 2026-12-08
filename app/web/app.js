@@ -2366,13 +2366,22 @@
         ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"],
         ["/chooser disable", "turn it off in this profile"], ["/chooser uninstall", "remove it from this profile"]];
     const chatMessage = (cmd, once) => `Please install the League of Models Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
+    // numbered steps for installing from a Hermes gateway chat (Connect Hermes card and the chat-install dialog)
+    function chatSteps(inDialog) {
+        const steps = [
+            inDialog ? `<b>Copy</b> the message below.` : `Click <b>Get a chat install message</b> and copy it.${cloud() ? " It holds a one-time code (single use, 15 minutes), not your API key, so no key lands in the chat history." : ""}`,
+            `<b>Paste it</b> into the gateway chat of the Hermes profile you want. The agent runs the installer with its terminal tool, in that profile only.`,
+            `<b>Approve</b> the command when Hermes asks: it pipes a download to <code>sh</code>.`,
+            `Send <b><code>/restart</code></b> to restart the gateway and load the plugin, then <b><code>/chooser</code></b> to check it is on.`];
+        return `<ol class="steps" style="margin:6px 0 10px 20px">${steps.map((x) => `<li>${x}</li>`).join("")}</ol>`;
+    }
     async function openChatInstall() {
         let cmd = `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key local`, once = false;
         if (cloud()) {
             try { cmd = (await api("POST", "/api/hermes/install-code", {})).command; once = true; } catch (e) { return apiFail(e); }
         }
         openDialog(`<div class="dlg"><h2>Install from a chat</h2>
-            <p>Send this to your agent in the gateway chat (Telegram, Discord, Slack…) of the profile you want. The agent runs the installer in that profile only. Approve the command when Hermes asks, then send <code>/restart</code>.</p>
+            ${chatSteps(true)}
             <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
             ${once ? `<p class="muted" style="font-size:.8rem">The message holds a one-time code, not your API key. The code expires in 15 minutes. Running it creates a new key named after the profile, so you can revoke it in <a href="#settings/api">Settings → API keys</a>.</p>` : ""}
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
@@ -2386,8 +2395,9 @@
             <div class="code-wrap"><div class="code-snip" id="installCmd" tabindex="0" aria-label="Install command">${esc(installCmd())}</div>
                 <button class="btn btn-sm" data-copyinstall="1" aria-label="Copy the install command">${icon("copy")}Copy</button></div>
             <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}It installs into one Hermes profile: the active one, or the one you name with <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>. Turn it off later with <code>--disable</code>, or remove it with <code>--uninstall</code>.</p>
-            <div class="lbl" style="margin:14px 0 6px">From a chat</div>
-            <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord or Slack? Get a message to paste into that chat. Your agent installs the plugin into its own profile${cloud() ? ", using a one-time code instead of your API key" : ""}.</p>
+            <div class="lbl" style="margin:14px 0 6px">From a gateway chat</div>
+            <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord, Slack or another gateway? Install without a terminal of your own:</p>
+            ${chatSteps()}
             ${cloud() && !isAdmin() ? `<p class="muted" style="font-size:.8rem">Ask a workspace admin: install codes create an API key.</p>` : `<button class="btn btn-sm" data-chatinstall="1">${icon("copy")}Get a chat install message</button>`}
             </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
             <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>
