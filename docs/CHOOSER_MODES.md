@@ -12,6 +12,8 @@
   performance mix (`weights` → `performance`), `max_cost` (→ `constraints.max_blended_cost`), `min_context`,
   `require` (`free`, `tools`, `reasoning`). The Chooser part (new, stored under `chooser.modes[<alias>]`) supplies:
   * `tradeoff`: `{performance, cost, speed}`, non-negative, normalised to sum 1; `null` = automatic (by complexity).
+    Soft priorities: they weigh the models that pass the hard limits. `constraints.max_blended_cost` (the price cap) is
+    a filter that is never exceeded. A request's `tradeoff: "auto"` ignores the mode's tradeoff for that request.
   * `constraints`: `models` (whitelist), `exclude_models` (blacklist), `vendors`, `exclude_vendors`, `countries`,
     `exclude_countries`, `max_cost_per_request` (USD), `providers` (subset of the workspace's approved providers).
   * `options`: `reasoning_effort` (`auto`|`off`|level), `max_reasoning_effort`, `min_switch_gain`, `sufficiency`

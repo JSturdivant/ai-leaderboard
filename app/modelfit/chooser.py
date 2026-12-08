@@ -267,11 +267,14 @@ def apply_mode(body, mode, selected_by, default_mode=None):
 
 
 def parse_tradeoff(v, field="tradeoff"):
-    """{performance, cost, speed}: non-negative, normalised to sum 1. None when absent."""
+    """{performance, cost, speed}: non-negative, normalised to sum 1. None when absent. "auto": automatic for this
+    request, even when the mode sets a tradeoff (the weights then follow the request's difficulty)."""
     if v is None:
         return None
+    if isinstance(v, str) and v.strip().lower() == "auto":
+        return "auto"
     if not isinstance(v, dict) or not v:
-        raise ChooseError(field, 'must be an object like {"performance": 0.6, "cost": 0.3, "speed": 0.1}')
+        raise ChooseError(field, 'must be "auto" or an object like {"performance": 0.6, "cost": 0.3, "speed": 0.1}')
     for k, x in v.items():
         if k not in TRADEOFF_KEYS:
             raise ChooseError(f"{field}.{k}", "unknown key (expected performance, cost, speed)")
@@ -319,7 +322,9 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     elif body.get("mode") is None:
         body, profile = apply_profile(body, profiles)
     weights, weights_basis = body.get("weights"), "weights" if body.get("weights") is not None else "auto"
-    if request_tradeoff is not None:
+    if request_tradeoff == "auto":
+        pass                      # automatic: the mode's tradeoff was skipped in apply_mode
+    elif request_tradeoff is not None:
         weights, weights_basis = _tradeoff_weights(request_tradeoff, weights), "tradeoff"
     elif body.get("_mode_tradeoff"):
         weights, weights_basis = _tradeoff_weights(body["_mode_tradeoff"], None), "mode"
@@ -391,7 +396,9 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         "prompt": body.get("prompt"), "messages": _window(body.get("messages")), "task": body.get("task"),
         "tools": body.get("tools"), "response_format": body.get("response_format"),
         "weights": weights, "performance": body.get("performance"),
-        "performance_prior": body.get("_performance_prior"), "sufficiency": sufficiency,
+        "performance_prior": body.get("_performance_prior"),
+        "performance_prior_explicit": bool(body.get("_performance_prior")) and (mode_summary or {}).get("selected_by") in ("request", "default"),
+        "sufficiency": sufficiency,
         "filters": {k: v for k, v in filters.items() if v is not None},
         "limits": {k: v for k, v in {"max_cost_per_request": max_req, "max_input_cost": con.get("max_input_cost"),
                                      "max_output_cost": con.get("max_output_cost"),

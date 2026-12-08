@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 CLIENT = f"modelfit-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -60,7 +60,7 @@ FIELDS = {
                                  "cost", "price", "speed", "uptime", "coding", "agentic", "reasoning", "math", "chat",
                                  "multimodal", "enterprise")},
     "performance": {k: NUM for k in ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")},
-    "tradeoff": {"performance": NUM, "cost": NUM, "speed": NUM},
+    "tradeoff": {"performance": NUM, "cost": NUM, "speed": NUM, "auto": BOOL},
     "session": {"profile": TEXT, "chooser_mode": TEXT, "task": TEXT, "mode": MODES + tuple(MODE_ALIASES), "every_call": BOOL},
 }
 CAPS = ("max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost", "session_budget_usd")
@@ -242,6 +242,15 @@ class Config:
         return hit if hit and "error" not in hit else None
 
 
+def wire_tradeoff(t):
+    """The request's `tradeoff`: "auto" (automatic, ignoring the mode's), {performance, cost, speed}, or None (the mode's)."""
+    t = t or {}
+    if t.get("auto"):
+        return "auto"
+    nums = {k: v for k, v in t.items() if k in ("performance", "cost", "speed")}
+    return nums or None
+
+
 def effective(config, session=None):
     """The settings one request uses: config defaults <- profile <- the session's own overrides.
     Returns a dict with constraints, options, weights, performance, task, mode, every_call, profile and
@@ -390,7 +399,7 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         "weights": eff["weights"] or None,
         "performance": eff["performance"] or None,
         "mode": eff["server_mode"],
-        "tradeoff": eff["tradeoff"] or None,
+        "tradeoff": wire_tradeoff(eff["tradeoff"]),
         "task": eff["task"],
         "options": {"explain": False, "alternatives": 2, **eff["options"]},
         "agent": {"name": agent, "version": agent_version, "client": CLIENT},

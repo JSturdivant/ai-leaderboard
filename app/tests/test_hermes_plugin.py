@@ -322,7 +322,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.3.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.4.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -502,6 +502,51 @@ class ModeCommandTests(ModeBase):
         self.assertIn("Cheap", json.loads(tool({"action": "modes"}, session_id="s1"))["result"])
 
 
+class TradeoffCommandTests(ModeBase):
+    def setUp(self):
+        super().setUp()
+        self.make()
+        self.call()
+        plugin.handle_command("coding")            # Coding's own tradeoff: performance 70 / cost 20 / speed 10
+
+    def sent(self, n):
+        self.call(n=n)
+        return plugin._state["client"].payloads[-1].get("tradeoff")
+
+    def test_show_reports_the_modes_priorities_and_that_they_are_soft(self):
+        out = plugin.handle_command("tradeoff")
+        self.assertIn("performance 70% · cost 20% · latency 10%", out)
+        self.assertIn("mode Coding", out)
+        self.assertIn("price cap is never exceeded", out)
+
+    def test_three_numbers_and_slash_form(self):
+        self.assertIn("performance 50% · cost 30% · latency 20%", plugin.handle_command("tradeoff 50/30/20"))
+        self.assertEqual(self.sent(2), {"performance": 0.5, "cost": 0.3, "speed": 0.2})
+        plugin.handle_command("tradeoff 2 1 1")
+        self.assertEqual(self.sent(3), {"performance": 0.5, "cost": 0.25, "speed": 0.25})
+
+    def test_one_key_rebalances_the_others_proportionally(self):
+        plugin.handle_command("tradeoff cost=60")               # perf:speed stays 7:1 over the remaining 40%
+        self.assertEqual(self.sent(2), {"performance": 0.35, "cost": 0.6, "speed": 0.05})
+        plugin.handle_command("priorities latency=0.2 perf=50")
+        self.assertEqual(self.sent(3), {"performance": 0.5, "cost": 0.3, "speed": 0.2})
+        self.assertIn("more than 100%", plugin.handle_command("tradeoff cost=80 speed=30"))
+        self.assertIn("cannot read", plugin.handle_command("tradeoff colour=3"))
+
+    def test_presets_auto_and_reset(self):
+        plugin.handle_command("tradeoff thrifty")
+        self.assertEqual(self.sent(2), {"performance": 0.25, "cost": 0.65, "speed": 0.1})
+        self.assertIn("automatic", plugin.handle_command("tradeoff auto"))
+        self.assertEqual(self.sent(3), "auto")                 # overrides the mode's tradeoff on the server
+        self.assertIn("mode Coding", plugin.handle_command("tradeoff reset"))
+        self.assertIsNone(self.sent(4))                        # the mode's own applies again
+
+    def test_the_tool_tradeoff_action(self):
+        out = json.loads(plugin.chooser_preferences_tool({"action": "tradeoff", "tradeoff": "fast"}, session_id="s1"))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(plugin._state["sessions"].get("s1").prefs["tradeoff"]["speed"], 0.5)
+
+
 class ModeSaveTests(ModeBase):
     def setUp(self):
         super().setUp()
@@ -548,6 +593,16 @@ class ModeSaveTests(ModeBase):
         self.srv.post_status, self.srv.post_body = 201, {"name": "Coding"}
         self.assertIn("saved mode 'Coding'", plugin.handle_command("save Coding --overwrite"))
         self.assertIs(self.posts()[-1]["overwrite"], True)
+
+    def test_tradeoff_save_overwrites_the_active_mode(self):
+        plugin.handle_command("coding")
+        self.srv.post_status, self.srv.post_body = 200, {"name": "Coding"}
+        out = plugin.handle_command("tradeoff 40/40/20 --save")
+        self.assertIn("saved priorities performance 40% · cost 40% · latency 20% in mode 'Coding'", out)
+        self.assertEqual(self.posts()[-1], {"name": "Coding", "base": "Coding", "overwrite": True,
+                                            "tradeoff": {"performance": 0.4, "cost": 0.4, "speed": 0.2}})
+        plugin.handle_command("tradeoff auto --save")
+        self.assertIsNone(self.posts()[-1]["tradeoff"])          # automatic, stored as null
 
     def test_tool_save_mode(self):
         out = json.loads(plugin.chooser_preferences_tool({"action": "save_mode", "name": "Mine", "note": "n"}, session_id="t"))
@@ -642,13 +697,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.3.0")
+        srv, up = self.setup_update(version="1.4.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_3_0(self):
-        self.assertEqual(rc.VERSION, "1.3.0")
-        self.assertIn('version: "1.3.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_4_0(self):
+        self.assertEqual(rc.VERSION, "1.4.0")
+        self.assertIn('version: "1.4.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"

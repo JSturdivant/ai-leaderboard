@@ -177,7 +177,7 @@ cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
 ```
-League of Models Chooser v1.3.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.4.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -270,7 +270,7 @@ plugins:
 | `MODELFIT_CHOOSER_VERBOSE` | `verbose` | `1` |
 
 The 1.0 names (`MODELFIT_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
-set it in `config.yaml`, or per session with `/chooser set tradeoff.cost=0.6`.
+set it in `config.yaml`, or per session with `/chooser tradeoff 50/30/20`.
 
 **Modes sync.** The plugin keeps the workspace's Chooser modes locally. A background thread fetches
 `GET /v1/choose/modes` at start and then every `poll_seconds` (the server says 900; the plugin keeps the value between 60
@@ -323,6 +323,7 @@ In a Hermes session (the same works through the `chooser_preferences` tool):
 | `/chooser modes` | List the workspace's modes, with the default marked. |
 | `/chooser default` | Go back to the workspace default mode. |
 | `/chooser save <name> [note] [--overwrite]` | Save this session's effective settings as a new mode (`POST /v1/choose/modes`) and switch to it. An existing name is refused unless `--overwrite` is given. |
+| `/chooser tradeoff [50/30/20 \| cost=60 \| quality\|balanced\|thrifty\|fast \| auto \| reset] [--save]` | Show or set the soft performance / cost / latency priorities (aliases `priorities`, `priority`). Three numbers set all three; `cost=60` sets one and rebalances the others in proportion; presets are 80/10/10, 50/30/20, 25/65/10 and 30/20/50; `auto` leans by request difficulty; `reset` drops the session's override. `--save` stores it in the active mode for every session. Different from the price cap (`constraints.max_blended_cost`), which is never exceeded. |
 | `/chooser set tradeoff.cost=0.6 options.sufficiency=0.5` | Change the tradeoff or sufficiency for this session. Sufficiency is `auto`, `off`, or a number from 0 to 1 (1 always asks for the best model). |
 
 Subcommands (`show`, `set`, `explain`, and so on) always win over a mode with the same name.
