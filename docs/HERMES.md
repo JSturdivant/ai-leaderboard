@@ -93,20 +93,63 @@ provider so the plugin can switch models in place.
 public beta key `mf_beta_public`. It is rate-limited per IP: 30 requests a minute, 1,000 a day.
 
 **2. Install the plugin.** One line. The installer downloads the plugin from your League of Models server, checks its
-sha256, installs it into the active Hermes home, writes the key to that home's `.env`, and enables the plugin:
+sha256, installs it into **one Hermes profile**, writes the key to that profile's `.env`, and enables the plugin there.
+Your other profiles are not touched:
 
 ```bash
 curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…
 ```
 
+It picks the profile the way Hermes does, and prints which one it used:
+
+1. `--profile NAME` (`default` means the root, `~/.hermes`);
+2. else the profile Hermes is running in, when `HERMES_HOME` points at `<root>/profiles/NAME`. This is the case when
+   your agent runs the installer for you (see *From a chat* below);
+3. else the sticky profile set with `hermes profile use NAME` (`<root>/active_profile`);
+4. else the default profile.
+
+The root is `~/.hermes`, or `HERMES_HOME` when that is a custom root (Docker: `/opt/data`, with profiles under
+`/opt/data/profiles/`). When `hermes` is on `PATH`, the enable runs as `hermes -p NAME plugins enable modelfit-chooser`,
+so the sticky profile never redirects it.
+
 | Option | Effect |
 |---|---|
 | `--key KEY` | Your API key. Or set `MODELFIT_API_KEY`; with neither, the installer asks for it. |
-| `--profile NAME` | Install into the Hermes profile `~/.hermes/profiles/NAME`. Add `--create` to make the directory if it is missing. |
-| `--mode NAME` | Default Chooser mode for this Hermes home (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
+| `--code CODE` | A one-time install code from the app, used instead of `--key`. The installer trades it for a new API key (see *From a chat*). |
+| `--profile NAME` | Install into this Hermes profile; it must exist (`hermes profile create NAME`), or add `--create`. |
+| `--mode NAME` | Default Chooser mode for this profile (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
 | `--no-auto-update` | Do not let the plugin update itself. By default it checks once a day. |
-| `--uninstall` | Remove the plugin and disable it. The key stays in `.env`. |
-| `--hermes-home DIR`, `--base-url URL` | Another Hermes home, or another server (default: the server the script came from). |
+| `--disable` | Turn the plugin off in this profile. The files and the key stay. Undo it with `--enable`. |
+| `--enable` | Turn an installed plugin back on in this profile. |
+| `--uninstall` | Disable the plugin and delete its files from this profile. Add `--purge` to also remove the `MODELFIT_*` lines (the key) from the profile's `.env`. |
+| `--hermes-home DIR`, `--base-url URL` | Exactly this Hermes home (no profile logic), or another server (default: the server the script came from). |
+
+`--disable`, `--enable` and `--uninstall` take the same profile options. Each one needs a restart of Hermes to take
+effect. Without the `hermes` CLI, the installer edits `config.yaml` instead. A disable leaves `plugins.enabled: []`
+rather than an empty key, because Hermes fills an empty key with every installed plugin.
+
+**From a chat (Telegram, Discord, Slack, any Hermes gateway).** You can install it without a terminal of your own:
+
+1. In the app, open **Chooser → Connect Hermes → Get a chat install message**. You get a message to paste into the
+   chat. It holds a **one-time install code** (`mfi_…`, single use, valid 15 minutes), not your API key, so no key
+   ends up in the chat's history. Self-hosted instances need no key, so their message just uses `--key local`.
+2. Paste it into the chat of the profile you want. The agent runs the installer with its terminal tool. Hermes asks
+   you to approve it, because it pipes a download to `sh`. The installer inherits the gateway's `HERMES_HOME`, so
+   it installs into that profile only.
+3. When it is done, send `/restart`. This gateway command restarts the gateway and loads the plugin.
+
+Redeeming the code (`POST /v1/choose/install`) creates an API key with the `read` and `choose` scopes, named
+`Hermes · <profile> · <host>`, which you can revoke in *Settings → API keys*. Only owners and admins can create codes,
+and the codes count against the plan's API key limit. A code is spent only after the download has passed its sha256
+check.
+
+**Turn it off or remove it from a chat.** `/chooser disable` stops choosing at once and takes the plugin out of this
+profile's `plugins.enabled`, so it does not load after the next restart. The files and key stay.
+`/chooser uninstall` explains what would happen; `/chooser uninstall confirm` disables the plugin and deletes its
+directory from this profile. `/chooser uninstall confirm purge` also removes the `MODELFIT_*` lines from the profile's
+`.env`. Both stop the background sync and auto-update right away. They take effect for good after `/restart`. Once the
+plugin is disabled it is not loaded, so `/chooser` is gone too: turn it back on in a terminal with
+`hermes -p NAME plugins enable modelfit-chooser`, or with the install line plus `--enable`.
 
 The installer is safe to run again: it replaces the plugin atomically and never duplicates `.env` lines.
 
@@ -114,8 +157,8 @@ Alternatives, if you prefer not to pipe a script to `sh`. Install from the repos
 
 ```bash
 hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser
-echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env
-hermes plugins enable modelfit-chooser
+echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env      # for a named profile: ~/.hermes/profiles/NAME/.env
+hermes plugins enable modelfit-chooser                    # for a named profile: hermes -p NAME plugins enable ...
 ```
 
 Or copy the directory into your Hermes home by hand, then set the key and enable the plugin as above:
@@ -134,7 +177,7 @@ cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
 ```
-League of Models Chooser v1.2.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.3.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -242,7 +285,9 @@ nothing else. A bad hash or tarball is discarded and the installed version stays
 
 **Slash command:** `/chooser` shows status and savings. `/chooser explain` shows the last decision with its reason.
 `/chooser apply|advise|off` changes the mode for the running process, and `/chooser reset` clears the stats and the
-session preferences. The profile and preference subcommands are in the next section.
+session preferences. `/chooser disable` and `/chooser uninstall confirm [purge]` turn the plugin off in this profile
+for good, or remove it (see *Turn it off or remove it from a chat* above). The profile and preference subcommands are
+in the next section.
 
 **Skill:** the plugin ships the skill `modelfit-chooser:model-chooser`. It explains the Chooser to the agent, so
 Hermes can answer questions like "why did the model change?" or "how much have we saved?"

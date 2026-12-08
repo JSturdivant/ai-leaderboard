@@ -13,7 +13,8 @@ How it hooks in (Hermes >= 0.19):
   model are realized numbers, and remembers which model now holds the prompt cache (the incumbent).
 * ``on_session_end`` / ``on_session_reset``: forget the session (and its session-only preferences).
 * ``/chooser`` slash command: status, savings, last decision, Chooser modes (``/chooser coding``, ``modes``,
-  ``default``, ``save``), apply/advise/off, profiles and session preferences.
+  ``default``, ``save``), apply/advise/off, profiles and session preferences; ``/chooser disable`` and
+  ``/chooser uninstall confirm`` turn it off or remove it for this Hermes profile (they work from a gateway chat).
 * A daemon thread keeps the workspace's Chooser modes in sync (``GET /v1/choose/modes``, ETag, disk cache) and checks
   once a day for a newer plugin version (``auto_update``). Neither runs on the model-call path.
 * ``chooser_preferences`` tool: lets the agent change this session's preferences when the user asks in plain
@@ -38,7 +39,7 @@ from . import client as rc
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "modelfit-chooser"
 _state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None, "modes": None, "updater": None, "bg": None}
+          "pending": None, "modes": None, "updater": None, "bg": None, "disabled": None}
 
 
 def _load_config():
@@ -90,7 +91,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
                    api_call_count=None, api_request_id=None, **_):
     """Hermes calls this with the provider kwargs it is about to send. Return {"request": ...} to change them."""
     cfg = _state["config"]
-    if not cfg or not cfg.api_key or not isinstance(request, dict):
+    if not cfg or not cfg.api_key or not isinstance(request, dict) or _state["disabled"]:
         return None
     sess = _session(session_id)
     eff = rc.effective(cfg, sess)
@@ -458,10 +459,10 @@ def describe(session_id=None):
 # ── /chooser command ────────────────────────────────────────────────────────────────
 USAGE = ("usage: /chooser [status|explain|show|modes] · /chooser <mode> · /chooser mode <name> · /chooser default · "
          "/chooser set key=value ... · /chooser save <name> [note] [--overwrite] · /chooser unset key ... · "
-         "/chooser clear · /chooser apply|advise|off · /chooser reset")
+         "/chooser clear · /chooser apply|advise|off · /chooser reset · /chooser disable · /chooser uninstall")
 # subcommands win over a mode of the same name
 RESERVED = {"status", "explain", "show", "set", "unset", "clear", "reset", "apply", "advise", "off", "profiles", "profile",
-            "mode", "modes", "default", "save", "route", "on"}
+            "mode", "modes", "default", "save", "route", "on", "disable", "uninstall"}
 
 
 def handle_command(raw_args=""):
@@ -475,6 +476,11 @@ def handle_command(raw_args=""):
         if verb in rc.MODES or verb in rc.MODE_ALIASES:
             cfg.mode = rc.norm_mode(verb)
             return f"League of Models Chooser: mode set to '{cfg.mode}' for this process."
+        if verb == "disable":
+            return disable()
+        if verb == "uninstall":
+            toks = rest.lower().split()
+            return uninstall(confirm="confirm" in toks or "yes" in toks, purge="purge" in toks)
         if verb == "reset":
             _state["sessions"] = rc.Sessions()
             _state["current"] = _state["pending"] = None
@@ -587,6 +593,105 @@ def _mode_fit_lines(d):
     return out
 
 
+# ── disable / uninstall (this Hermes profile only) ────────────────────────────────────
+def _hermes_home():
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:  # outside Hermes (tests)
+        import os
+
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+def _plugin_dir():
+    return Path(__file__).resolve().parent
+
+
+def _stop_now():
+    """Stop choosing in this process right away, and stop the background sync/updater (no re-download)."""
+    _state["disabled"] = True
+    if _state["config"]:
+        _state["config"].auto_update = False
+    if _state["bg"] is not None:
+        try:
+            _state["bg"].set()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _disable_in_config():
+    """Remove the plugin from plugins.enabled (and list it in plugins.disabled) in this profile's config.yaml,
+    the way `hermes plugins disable` does. Returns None, or why it could not."""
+    try:
+        import contextlib
+        import io
+
+        from hermes_cli import plugins_cmd
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            plugins_cmd.cmd_disable(PLUGIN_ID)
+        return None
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - older Hermes, or running outside it
+        return str(e) or e.__class__.__name__
+
+
+def _profile_label():
+    home = _hermes_home()
+    return (home.name if home.parent.name == "profiles" else "default") + f" ({home})"
+
+
+ENABLE_AGAIN = (f"Turn it back on: `hermes -p <profile> plugins enable {PLUGIN_ID}` in a terminal, or re-run the install line "
+                "with --enable.")
+
+
+def disable():
+    _stop_now()
+    err = _disable_in_config()
+    head = f"League of Models Chooser: disabled in Hermes profile {_profile_label()}. It stopped choosing models now"
+    if err:
+        return (head + f", but I could not update config.yaml ({err}), so it will load again after a restart. "
+                f"Run `hermes plugins disable {PLUGIN_ID}` for this profile to make it stick.")
+    return head + ("; after a restart (/restart in a gateway chat) it is not loaded at all. Files and key stay. "
+                   + ENABLE_AGAIN)
+
+
+def uninstall(confirm=False, purge=False):
+    pdir = _plugin_dir()
+    if not confirm:
+        return (f"League of Models Chooser: this removes the plugin from Hermes profile {_profile_label()} only: it disables "
+                f"it and deletes {pdir}. Other profiles are not touched. To go ahead: /chooser uninstall confirm "
+                "(add `purge` to also remove the MODELFIT_* lines, the API key, from this profile's .env). "
+                "To only turn it off: /chooser disable")
+    _stop_now()
+    lines = [f"League of Models Chooser: uninstalling from Hermes profile {_profile_label()}."]
+    err = _disable_in_config()
+    lines.append(f"  could not update config.yaml ({err}): run `hermes plugins disable {PLUGIN_ID}`" if err else "  disabled in config.yaml")
+    if pdir.name == PLUGIN_ID and (pdir / "plugin.yaml").exists():
+        import shutil
+
+        try:
+            shutil.rmtree(pdir)
+            lines.append(f"  removed {pdir}")
+        except OSError as e:
+            lines.append(f"  could not remove {pdir}: {e}")
+    else:
+        lines.append(f"  left {pdir} in place (not a user-installed {PLUGIN_ID} directory)")
+    env = _hermes_home() / ".env"
+    if purge and env.exists():
+        try:
+            kept = [ln for ln in env.read_text().splitlines(True) if not ln.lstrip().removeprefix("export ").startswith("MODELFIT_")]
+            env.write_text("".join(kept))
+            lines.append(f"  removed the MODELFIT_* lines from {env} (revoke the key in the app too: Settings -> API keys)")
+        except OSError as e:
+            lines.append(f"  could not edit {env}: {e}")
+    elif not purge:
+        lines.append(f"  the MODELFIT_* lines stay in {env} (/chooser uninstall confirm purge removes them)")
+    lines.append("Done. It stopped choosing now; restart Hermes (/restart in a gateway chat) to unload it.")
+    return "\n".join(lines)
+
+
 # ── chooser_preferences tool ────────────────────────────────────────────────────────
 TOOL_SCHEMA = {
     "name": "chooser_preferences",
@@ -671,7 +776,7 @@ def register(ctx):
     ctx.register_hook("on_session_reset", on_session_reset)
     ctx.register_command("chooser", handler=handle_command,
                          description="League of Models Chooser: status, savings, modes and session preferences.",
-                         args_hint="[status|explain|modes|<mode>|mode <name>|default|save <name>|set k=v|unset k|clear|apply|advise|off]")
+                         args_hint="[status|explain|modes|<mode>|mode <name>|default|save <name>|set k=v|unset k|clear|apply|advise|off|disable|uninstall]")
     if hasattr(ctx, "register_tool"):
         try:
             ctx.register_tool(name="chooser_preferences", toolset=PLUGIN_ID, schema=TOOL_SCHEMA,

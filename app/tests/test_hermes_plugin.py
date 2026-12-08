@@ -15,6 +15,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.test_server import ServerCase
 
@@ -321,7 +322,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.2.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.3.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -641,13 +642,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.2.0")
+        srv, up = self.setup_update(version="1.3.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_2_0(self):
-        self.assertEqual(rc.VERSION, "1.2.0")
-        self.assertIn('version: "1.2.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_3_0(self):
+        self.assertEqual(rc.VERSION, "1.3.0")
+        self.assertIn('version: "1.3.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
@@ -753,6 +754,176 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((Path(self.tmp) / "hermes.args").read_text().strip(), "plugins enable modelfit-chooser")
         self.assertFalse((self.hh / "config.yaml").exists())
+
+
+    # ── one profile only ──────────────────────────────────────────────────────────────
+    def profile(self, name):
+        d = Path(self.tmp) / ".hermes" / ("profiles/" + name if name != "default" else "")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def installed(self, home):
+        return (home / "plugins" / "modelfit-chooser" / "plugin.yaml").exists()
+
+    def test_sticky_active_profile_is_used_and_default_is_the_root(self):
+        root, work, play = self.profile("default"), self.profile("work"), self.profile("play")
+        (root / "active_profile").write_text("work\n")
+        r = self.run_sh("--key", "mf_x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Hermes profile: work", r.stdout)
+        self.assertIn("active profile", r.stdout)
+        self.assertTrue(self.installed(work))
+        self.assertFalse(self.installed(root) or self.installed(play))
+        self.assertFalse((root / ".env").exists() or (play / ".env").exists())
+        r = self.run_sh("--key", "mf_x", "--profile", "Default")              # case-insensitive, like Hermes
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.installed(root))
+        self.assertFalse((root / "profiles" / "default").exists())
+        self.assertFalse(self.installed(play))
+
+    def test_running_profile_from_hermes_home_wins_over_the_sticky_one(self):
+        # what an agent in a gateway chat sees: HERMES_HOME is its own profile
+        root, work, chat = self.profile("default"), self.profile("work"), self.profile("chat")
+        (root / "active_profile").write_text("work")
+        r = self.run_sh("--key", "mf_x", env={"HERMES_HOME": str(chat)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("running in (HERMES_HOME)", r.stdout)
+        self.assertTrue(self.installed(chat))
+        self.assertFalse(self.installed(work) or self.installed(root))
+
+    def test_custom_root_profiles_and_bad_names(self):
+        root = Path(self.tmp) / "opt-data"
+        (root / "profiles" / "coder").mkdir(parents=True)
+        r = self.run_sh("--key", "mf_x", "--profile", "coder", env={"HERMES_HOME": str(root)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.installed(root / "profiles" / "coder"))
+        self.assertFalse(self.installed(root))
+        for bad in ("../x", "-x", "a/b", ".hidden"):
+            r = self.run_sh("--key", "mf_x", "--profile", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("invalid profile name", r.stderr)
+
+    def test_hermes_cli_is_pointed_at_the_profile(self):
+        self.profile("default")
+        self.profile("work")
+        bin_dir = Path(self.tmp) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "hermes").write_text(f'#!/bin/sh\necho "$HERMES_HOME $@" >> "{self.tmp}/hermes.args"\n')
+        (bin_dir / "hermes").chmod(0o755)
+        path = {"PATH_OVERRIDE": f"{bin_dir}:{os.environ['PATH']}"}
+        for args in (("--profile", "work"), ("--profile", "work", "--disable"), ("--profile", "work", "--enable")):
+            r = self.run_sh("--key", "mf_x", *args, env=path)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        root = Path(self.tmp) / ".hermes"
+        self.assertEqual((Path(self.tmp) / "hermes.args").read_text().splitlines(), [
+            f"{root}/profiles/work -p work plugins enable modelfit-chooser",
+            f"{root}/profiles/work -p work plugins disable modelfit-chooser",
+            f"{root}/profiles/work -p work plugins enable modelfit-chooser"])
+
+    def test_disable_enable_uninstall_and_purge(self):
+        work, other = self.profile("work"), self.profile("other")
+        for p in ("work", "other"):
+            self.assertEqual(self.run_sh("--key", "mf_x", "--profile", p).returncode, 0)
+        (work / ".env").write_text((work / ".env").read_text() + "OTHER=1\n")
+        r = self.run_sh("--profile", "work", "--disable")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((work / "config.yaml").read_text(), "plugins:\n  enabled: []\n")   # [] not null: Hermes refills null
+        self.assertTrue(self.installed(work))                                # files and key stay
+        self.assertIn("modelfit-chooser", (other / "config.yaml").read_text())
+        r = self.run_sh("--profile", "work", "--enable")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("modelfit-chooser", (work / "config.yaml").read_text())
+        r = self.run_sh("--profile", "work", "--uninstall", "--purge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.installed(work))
+        self.assertEqual((work / ".env").read_text(), "OTHER=1\n")
+        self.assertTrue(self.installed(other))
+        self.assertIn("MODELFIT_API_KEY=mf_x", (other / ".env").read_text())
+        r = self.run_sh("--profile", "work", "--enable")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not installed", r.stderr)
+        self.assertNotEqual(self.run_sh("--profile", "work", "--disable", "--uninstall").returncode, 0)
+        self.assertNotEqual(self.run_sh("--profile", "work", "--purge").returncode, 0)
+        self.assertNotEqual(self.run_sh("--profile", "ghost", "--disable").returncode, 0)
+
+    def test_install_code_is_redeemed_after_the_download_checks_out(self):
+        self.srv.post_status, self.srv.post_body = 200, {"key": "mf_live_fromcode", "name": "Hermes · default · box"}
+        r = self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("install code redeemed", r.stdout)
+        self.assertIn("MODELFIT_API_KEY=mf_live_fromcode", (self.hh / ".env").read_text())
+        post = [x for x in self.srv.log if x[0] == "POST"][-1]
+        self.assertEqual(post[1], "/v1/choose/install")
+        self.assertEqual(post[3]["code"], "mfi_abcdefgh123")
+        self.srv.post_status, self.srv.post_body = 400, {"error": "this install code is invalid, already used or expired"}
+        r = self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(Path(self.tmp) / "h2"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already used or expired", r.stderr)
+        self.assertFalse((Path(self.tmp) / "h2" / "plugins" / "modelfit-chooser").exists())
+        n = len(self.srv.log)
+        self.set_manifest("f" * 64)                                          # bad download: the code is not spent
+        self.assertNotEqual(self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(self.hh)).returncode, 0)
+        self.assertFalse(any(x[0] == "POST" for x in self.srv.log[n:]))
+        self.assertIn("does not look like", self.run_sh("--code", "bad code!", "--hermes-home", str(self.hh)).stderr)
+
+
+class ChatUninstallTests(unittest.TestCase):
+    """/chooser disable and /chooser uninstall: this profile only, usable from a gateway chat."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.tmp / "profiles" / "work"
+        self.pdir = self.home / "plugins" / "modelfit-chooser"
+        (self.pdir / "skills").mkdir(parents=True)
+        (self.pdir / "plugin.yaml").write_text("name: modelfit-chooser\n")
+        (self.home / ".env").write_text("A=1\nMODELFIT_API_KEY=mf_x\nexport MODELFIT_BASE_URL=http://x\n")
+        plugin.configure(rc.Config({}, env={"MODELFIT_API_KEY": "mf_x", "MODELFIT_CHOOSER_AUTO_UPDATE": "1"}))
+        self.calls = []
+        for name, value in (("_hermes_home", lambda: self.home), ("_plugin_dir", lambda: self.pdir),
+                            ("_disable_in_config", lambda: self.calls.append("disable"))):
+            p = mock.patch.object(plugin, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(plugin._state.update, disabled=None, bg=None)
+
+    def test_disable_stops_now_and_keeps_files(self):
+        stop = threading.Event()
+        plugin._state["bg"] = stop
+        out = plugin.handle_command("disable")
+        self.assertIn("disabled in Hermes profile work", out)
+        self.assertEqual(self.calls, ["disable"])
+        self.assertTrue(stop.is_set())
+        self.assertFalse(plugin._state["config"].auto_update)
+        self.assertIsNone(plugin.on_llm_request(request={"model": "x", "messages": []}, session_id="s"))
+        self.assertTrue(self.pdir.exists())
+
+    def test_disable_reports_when_config_cannot_be_written(self):
+        with mock.patch.object(plugin, "_disable_in_config", lambda: "no hermes_cli"):
+            self.assertIn("hermes plugins disable modelfit-chooser", plugin.handle_command("disable"))
+
+    def test_uninstall_asks_first_then_removes_this_profile_only(self):
+        out = plugin.handle_command("uninstall")
+        self.assertIn("/chooser uninstall confirm", out)
+        self.assertTrue(self.pdir.exists())
+        self.assertEqual(self.calls, [])
+        out = plugin.handle_command("uninstall confirm")
+        self.assertFalse(self.pdir.exists())
+        self.assertIn("MODELFIT_* lines stay", out)
+        self.assertIn("MODELFIT_API_KEY", (self.home / ".env").read_text())
+        self.assertTrue(plugin._state["disabled"])
+
+    def test_uninstall_purge_removes_the_key_lines(self):
+        plugin.handle_command("uninstall confirm purge")
+        self.assertFalse(self.pdir.exists())
+        self.assertEqual((self.home / ".env").read_text(), "A=1\n")
+
+    def test_uninstall_leaves_a_directory_that_is_not_the_plugin(self):
+        odd = self.tmp / "elsewhere"
+        odd.mkdir()
+        with mock.patch.object(plugin, "_plugin_dir", lambda: odd):
+            self.assertIn("left", plugin.handle_command("uninstall confirm"))
+        self.assertTrue(odd.exists())
 
 
 class PluginEndToEndTests(ServerCase):
