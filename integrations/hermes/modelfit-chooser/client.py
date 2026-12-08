@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 CLIENT = f"modelfit-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -597,6 +597,8 @@ class Session:
         self.last_at = None
         self.last_prompt_tokens = None
         self.last_decision = None
+        self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
+        self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that
         self.turn_decision = None   # reused inside a tool loop when every_call is off
         self.pending = {}           # api_request_id -> decision (until post_api_request)
         self.caches = {}            # model -> {tokens, at, upstream}: the prompt cache each model holds for this session
@@ -670,6 +672,69 @@ class Sessions:
             return list(self._d.values())
 
 
+# ── prompt-cache markers ───────────────────────────────────────────────────────────────
+def needs_cache_markers(model, host):
+    """Whether a model caches on this host only when the request carries `cache_control` breakpoints: Claude and
+    Kimi on OpenRouter / Nous Portal, and Qwen on Nous Portal (Hermes's own anthropic_prompt_cache_policy)."""
+    m = (model or "").lower()
+    if host not in REWRITABLE:
+        return False
+    return "claude" in m or "kimi" in m or "moonshot" in m or (host == "nous" and "qwen" in m)
+
+
+def has_cache_markers(messages):
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        if "cache_control" in msg:
+            return True
+        c = msg.get("content")
+        if isinstance(c, list) and any(isinstance(p, dict) and "cache_control" in p for p in c):
+            return True
+    return False
+
+
+def add_cache_markers(messages, ttl="5m"):
+    """Hermes's system_and_3 breakpoints (system prompt + last 3 messages that can carry one), envelope layout.
+
+    Hermes adds these only when its configured model needs them; a call rewritten onto such a model would otherwise
+    go out unmarked and re-bill the whole conversation every turn. Uses Hermes's own function when it is importable."""
+    try:
+        from agent.prompt_caching import apply_anthropic_cache_control
+        return apply_anthropic_cache_control(messages, cache_ttl=ttl, native_anthropic=False)
+    except Exception:
+        pass
+    marker = {"type": "ephemeral", **({"ttl": "1h"} if ttl == "1h" else {})}
+    out = [dict(m) if isinstance(m, dict) else m for m in messages]
+
+    def carries(m):
+        c = m.get("content")
+        return isinstance(c, str) and c != "" or isinstance(c, list) and bool(c) and isinstance(c[-1], dict)
+
+    def mark(m):
+        c = m.get("content")
+        if isinstance(c, str):
+            m["content"] = [{"type": "text", "text": c, "cache_control": dict(marker)}]
+        else:
+            m["content"] = list(c[:-1]) + [{**c[-1], "cache_control": dict(marker)}]
+
+    idx = [i for i, m in enumerate(out) if isinstance(m, dict) and carries(m)]
+    head = [idx[0]] if idx and out[idx[0]].get("role") == "system" else []
+    rest = [i for i in idx if i not in head and out[i].get("role") != "system"]
+    for i in head + rest[-(4 - len(head)):]:
+        mark(out[i])
+    return out
+
+
+def with_model(config, request, model, host):
+    """The request sent to `model` instead, with the cache breakpoints that model needs and Hermes did not add."""
+    new = dict(request, model=model)
+    msgs = new.get("messages")
+    if isinstance(msgs, list) and needs_cache_markers(model, host) and not has_cache_markers(msgs):
+        new["messages"] = add_cache_markers(msgs)
+    return new
+
+
 def apply_decision(config, request, decision, provider, mode=None):
     """The request to send instead, or None to leave it unchanged.
 
@@ -688,7 +753,7 @@ def apply_decision(config, request, decision, provider, mode=None):
     new = dict(request)
     changed = False
     if target != request.get("model"):
-        new["model"] = target
+        new = with_model(config, new, target, host)
         changed = True
     effort = (decision.get("reasoning") or {}).get("effort")
     if effort:

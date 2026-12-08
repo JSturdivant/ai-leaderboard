@@ -60,9 +60,12 @@ post_api_request hook ───────────────────�
    sends the system prompt head and the last 8 messages, clipped, with images reduced to placeholders and tool
    schemas reduced to names and descriptions. It also sends exact-ish token counts for the **whole** request, and
    the session's preferences: config defaults, then the active profile, then the session's own overrides.
-2. The server **classifies** the request into a task type (code generation, debugging, agentic/tool use, math,
-   summarization, translation, …) and a mix of seven benchmark dimensions, plus complexity, language and needs
-   (tools, vision, long context, structured output).
+2. The server **classifies the ask first**: the latest user message, then only as much of the earlier conversation
+   as the ask depends on. An ask that refers back ("fix it", "the error above") weighs the conversation equally; a
+   self-contained one ("write a loop that lists every year since 100 AD") is judged almost on its own, so an easy
+   call in a hard session is seen as easy. The result is a task type (code generation, debugging, agentic/tool use,
+   math, summarization, translation, …), a mix of seven benchmark dimensions, complexity, language and needs (tools,
+   vision, long context, structured output).
 3. It **filters** the market to models that are sold through the providers the agent can call, meet your
    constraints, support what the request needs (tool calling, vision), and have a context window large enough for
    the input plus output.
@@ -70,13 +73,20 @@ post_api_request hook ───────────────────�
    of this call and the next few turns), latency and reliability. It combines the scores with your weights, or with
    automatic weights that buy quality on hard tasks and price and speed on easy ones.
 5. It **decides** against the **incumbent**, the model that served the session's last call and holds its prompt
-   cache. A switch must beat staying by `min_switch_gain` points with cache costs priced in. Inside a tool loop the
-   bar rises to `mid_turn_switch_gain`. An incumbent that breaks a constraint is always left.
+   cache. The core arithmetic is cache reads on the incumbent against full input on the alternative: porting a long
+   conversation can cost more than a slightly better model is worth. An alternative is priced as one call there and
+   back (re-syncing the incumbent's cache afterwards) or as the session moving there, whichever is cheaper; a model
+   that still holds the conversation from earlier in the session is priced warm. A switch must beat staying by
+   `min_switch_gain` points; inside a tool loop the bar rises to `mid_turn_switch_gain`. A model below the quality
+   floor for the ask is never switched to. An incumbent that breaks a constraint is always left.
 6. It picks a **reasoning level** for models that support one (see [Reasoning levels](#reasoning-levels)) and
    prices the thinking tokens into the cost.
 7. The plugin **applies** the decision by rewriting `request["model"]` and `extra_body.reasoning` when the current
-   provider sells the model (OpenRouter, Nous Portal). Otherwise the decision is advisory and only logged. After the
-   call, real token usage is recorded, so `/chooser` reports realized spend and savings.
+   provider sells the model (OpenRouter, Nous Portal), adding the prompt-cache breakpoints the new model needs. When
+   Hermes offers plugins its `/model` switch, the plugin uses it instead (see
+   [Switching through /model](#switching-through-model)). Otherwise the decision is advisory and only logged. After
+   the call, real token usage is recorded, so `/chooser` reports realized spend and savings, and the plugin remembers
+   which models hold how much of the conversation in cache, for a later return.
 
 **Fail-open.** On timeout (default 1.5 s), an HTTP error or no network, the request goes out unchanged. If the
 Chooser had already moved the session to another model, the plugin keeps that model so the prompt cache survives.
@@ -185,7 +195,7 @@ cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
 ```
-League of Models Chooser v1.4.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.5.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -414,6 +424,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `cached_tokens` | Tokens the incumbent's provider holds in cache, usually the last call's prompt size. |
 | `seconds_since_last_request` | Age of that cache. The cache counts as warm while this is below the provider's TTL (300 s for most, 3600 s for DeepSeek). |
 | `cache_provider` | The upstream that served the last call. Its cache does not transfer to other hosts. |
+| `model_caches` | Caches the session built on *other* models earlier: up to 16 `{"model", "cached_tokens", "seconds_since_last_request", "provider"}`. Each is priced warm while its age is under the vendor's TTL, so returning to a model re-sends only what was added since. The plugin fills it in. |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -511,6 +522,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `savings.breakeven_turn` | The first turn at which switching is cumulatively cheaper than staying. `null` if it never is within 50 turns. |
 | `alternatives` | The next best models. |
 | `mode` | The mode that applied, or `null`: `name`, `source` (`workspace`, `preset` or `picks`), `is_default`, `selected_by` (`request` when named, `default` when the default mode applied), `applied` (what the mode set) and `default_model`. |
+| `triage` | The classification behind the decision: `scope` (the ask that was read, `context_weight`, `dependence`, `reasons`, tool-loop state), `task_types`, `complexity` with `complexity_drivers`, `signals` (each with the scope it came from), `needs`, `dimensions`. |
+| `switching` | `null` without an incumbent. Otherwise the stay-vs-switch decision with its `ledger` in dollars: context cost staying (cache reads) vs porting (`transport_usd`), each call's cost, `return_usd`, `net_usd`, quality vs target and floor, and the weighted score parts against the threshold; `ledger.summary` is the same in words (also in `reason`). |
 | `fit` | How the performance mix and the sufficiency bar were set: `mix_basis` (`blend`, `triage` or `request`), `weights_basis` (`tradeoff`, `weights`, `mode` or `auto`), and `sufficiency` (`required_share`, `target`, `chosen_performance`, `meets_target`, `best_performance`, `savings_vs_best_usd`). The formulas are in [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 
 **Errors:** `400` names the bad field, including an unknown `profile` (`{"error": "constraints.providers: …", "field": "constraints.providers"}`). `401`:
@@ -583,7 +596,9 @@ model stays the same. Set `options.reasoning_effort: off` to leave Hermes' own s
 Every `/v1/choose` call made with a workspace key, a signed-in session or on a self-hosted instance is written to
 that workspace's Chooser log. The log stores the request body as received, the full answer, the status (errors
 included), the agent, session id and profile, and summary columns (decision, model, provider, reasoning level, task,
-expected and saved USD, decision time). Open the app's **Chooser** tab to filter it by decision or session and expand
+expected and saved USD, decision time, the triage's task type, confidence, complexity score, context dependence and
+weight, and the switch ledger's transport cost and net). Each expanded row shows the ask that was triaged, its task
+types and complexity drivers, how much the conversation counted and why, and the stay-vs-switch arithmetic. Open the app's **Chooser** tab to filter it by decision or session and expand
 any row to see the payload and the recommendation side by side.
 
 * **Retention:** the newest 5,000 entries per workspace, and nothing older than 30 days.
@@ -606,8 +621,8 @@ endpoints, Nous Portal, LiteLLM lab list prices, and promotions). Benchmarks com
 cost = cached × cache_read + (input − cached) × (input_price + max(0, cache_write − input_price)) + output × output_price
 ```
 
-`cached` is non-zero only for the incumbent: its warm prefix, while `seconds_since_last_request` is under the TTL and
-the prefix is at least 1,024 tokens. Every other model pays full input price for the whole prompt once, plus the
+`cached` is non-zero for the incumbent (its warm prefix, while `seconds_since_last_request` is under the TTL and the
+prefix is at least 1,024 tokens) and for models listed in `metadata.model_caches` whose cache is still alive. Every other model pays full input price for the whole prompt once, plus the
 cache-write premium where the provider charges one (for example Anthropic's 1.25×). It then gets cached reads on later
 turns. Long-context price tiers apply when published.
 
@@ -615,7 +630,13 @@ turns. Long-context price tiers apply when published.
 switching are simulated turn by turn. That simulation gives `expected_horizon_usd`, `breakeven_turn` and the savings
 figures.
 
-**Switching.** The final score already includes cost with cache effects. A switch happens only when the best
+**Switching.** The final score already includes cost with cache effects. The cost score is anchored to staying (50 =
+the incumbent's cost; each 10× cheaper adds 25 points, each 10× dearer takes 25), so how a switch scores depends only
+on the two models, not on what else is in the market. An alternative is priced as a *hop* (this call there, plus
+re-sending to the incumbent afterwards what this call adds — or the whole conversation if its cache would expire
+meanwhile) or a *move* (the horizon there against the horizon on the incumbent), whichever is cheaper. The response's
+`switching.ledger` and `reason` spell it out in dollars (see
+[CHOOSER_ALGORITHM.md §4–5](CHOOSER_ALGORITHM.md#4-cost-and-speed)). A switch happens only when the best
 alternative's score beats the incumbent's by `min_switch_gain` (default 2 points of 100). In a tool loop the bar is
 `mid_turn_switch_gain` (default 8), because the cache was built seconds ago and switching models mid-task tends to
 disrupt it. Raise the gains to make the Chooser stickier, or set them to 0 to always take the top score.
@@ -629,7 +650,11 @@ have had the same cache hits, which is conservative for switches made with a war
 
 ## Task classification (local NLP)
 
-`modelfit/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. It is trained at import time on
+`modelfit/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. The Chooser runs it **ask first**:
+it scores how much the latest user message depends on the conversation (references back, continuations, shared
+identifiers, overlap, length; a change of subject or a new self-contained request counts against) and weights the
+earlier conversation from about 0 (independent) to 1 (equal to the ask). The response's `triage.scope` shows the ask,
+the weight and the reasons, and the Chooser log shows them on every row. It is trained at import time on
 the seed corpus in `modelfit/triage_corpus.py` (16 task types) and combined in log space with structural signals:
 code fences and syntax, stack traces, SQL, LaTeX, tool definitions and tool-call messages, translation and
 summarization cues in several languages, images, and JSON or schema requests. The latest user turn and any explicit
@@ -669,6 +694,8 @@ to 30 days, visible only to members of the workspace, and erasable by its admins
 
 ## Limits and known constraints
 
+* **Hermes 0.19 has no plugin API for `/model`.** The plugin rewrites each call in place; see
+  [Switching through /model](#switching-through-model).
 * **In-place switching needs an aggregator provider.** Hermes builds one client per provider, and the middleware can only
   change the request's kwargs. On OpenRouter and Nous Portal every model shares the same API, key and id scheme, so
   the plugin rewrites `model`. With `providers` that include a lab (for example `anthropic`), decisions for other
@@ -687,6 +714,34 @@ to 30 days, visible only to members of the workspace, and erasable by its admins
   makes one call per user turn.
 * **Reasoning token estimates** are multiples of the expected answer length, not measurements. Realized savings
   use real usage.
+
+---
+
+## Switching through /model
+
+Hermes's `/model` command does more than change the id: `AIAgent.switch_model` swaps the client, re-decides prompt
+caching for the new model (`cache_control` breakpoints for Claude and Kimi on OpenRouter and Nous Portal, Qwen on Nous
+Portal), resizes the context compressor to the new window, re-resolves the reasoning config and rebuilds the system
+prompt. The conversation itself goes with any switch: Hermes re-sends the whole history on every call.
+
+In Hermes 0.19 a plugin cannot call it. Middleware sees the request after Hermes has built it, and no hook receives
+the agent. So the plugin:
+
+* **rewrites the call in place** on OpenRouter and Nous Portal, and **adds the cache breakpoints** (Hermes's own
+  `system_and_3` layout, via its `apply_anthropic_cache_control` when importable) whenever the new model needs them
+  and Hermes left them off because its configured model does not. Without them a Claude call re-bills the whole
+  conversation every turn, which is exactly the cost the switch math assumes away;
+* **uses Hermes's switch when it exists**: if the plugin context has `switch_model`, the plugin calls
+  `ctx.switch_model(session_id=…, model=…, provider=…, scope="session")` on each actual switch, so the following
+  requests are built for the new model by Hermes itself. The current call is still rewritten, because its request is
+  already built. Savings keep using the configured model as the baseline.
+
+The upstream change this needs is drafted in
+[integrations/hermes/UPSTREAM_SWITCH_PROPOSAL.md](../integrations/hermes/UPSTREAM_SWITCH_PROPOSAL.md).
+
+Until then, in-place switching keeps two gaps: Hermes compresses context at its configured model's window (the
+Chooser only picks models whose window fits the request), and the system prompt's `Model:` line names the configured
+model.
 
 ---
 

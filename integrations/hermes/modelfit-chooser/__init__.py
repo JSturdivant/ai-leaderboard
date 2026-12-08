@@ -39,7 +39,7 @@ from . import client as rc
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "modelfit-chooser"
 _state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None, "modes": None, "updater": None, "bg": None, "disabled": None}
+          "pending": None, "modes": None, "updater": None, "bg": None, "disabled": None, "ctx": None}
 
 
 def _load_config():
@@ -97,11 +97,13 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     eff = rc.effective(cfg, sess)
     if eff["mode"] == "off":
         return None
+    if model and model != sess.native_model:
+        sess.configured_model = model                     # the baseline for savings, even after a native switch
     decision = None
     if not eff["every_call"] and api_call_count and api_call_count > 1 and sess.turn_decision:
         decision = sess.turn_decision                     # once per user turn: reuse it inside the tool loop
     else:
-        payload = rc.build_payload(cfg, request, default_model=model, provider=provider, session=sess,
+        payload = rc.build_payload(cfg, request, default_model=sess.configured_model or model, provider=provider, session=sess,
                                    api_call_index=api_call_count, agent="hermes",
                                    agent_version=_state["hermes_version"], platform=platform)
         decision = _state["client"].choose(payload)
@@ -116,7 +118,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         # keep the incumbent (and its warm cache) rather than snapping back to the default model
         if eff["mode"] == "apply" and sess.last_model and sess.last_model != request.get("model") \
                 and host in rc.REWRITABLE and sess.last_provider == host:
-            new = dict(request, model=sess.last_model)
+            new = rc.with_model(cfg, request, sess.last_model, host)
             sess.pending[api_request_id or "_"] = {"model": sess.last_model, "provider": sess.last_provider, "fallback": True}
             return {"request": new, "source": PLUGIN_ID, "reason": "Chooser unavailable: kept the session's current model"}
         sess.pending[api_request_id or "_"] = {"model": request.get("model"), "provider": host}
@@ -134,8 +136,31 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
          "applied" if new else "advisory", (decision.get("cost") or {}).get("expected_request_usd"))
     if new is None:
         return None
+    if new.get("model") != request.get("model"):
+        _native_switch(sess, session_id, new["model"], provider)
     return {"request": new, "source": PLUGIN_ID, "name": "model-chooser",
             "reason": f"{decision.get('decision')}: {decision.get('reason', '')}"[:500]}
+
+
+def _native_switch(sess, session_id, model, provider):
+    """Move the agent itself, through Hermes's /model path, when Hermes offers that to plugins (ctx.switch_model).
+
+    Then the following requests are built for the new model by Hermes: its cache-marker policy, context window
+    (compression), reasoning config and system prompt follow it. Hermes 0.19 has no such API, so each call is
+    rewritten in place instead (rc.with_model adds the cache breakpoints the new model needs); the conversation goes
+    with it either way, because Hermes re-sends the whole history on every call. The request already built for this
+    call is rewritten regardless. See docs/HERMES.md, "Switching through /model"."""
+    fn = getattr(_state.get("ctx"), "switch_model", None)
+    if not callable(fn):
+        return False
+    try:
+        ok = bool(fn(session_id=session_id, model=model, provider=provider, scope="session"))
+    except Exception as e:  # never break the call over it
+        _log("modelfit-chooser: native switch to %s failed (%s); rewriting in place", model, e)
+        return False
+    if ok:
+        sess.native_model = model
+    return ok
 
 
 # ── post_api_request hook ───────────────────────────────────────────────────────────
@@ -929,6 +954,7 @@ def _start_background():
 # ── registration ────────────────────────────────────────────────────────────────────
 def register(ctx):
     configure()
+    _state["ctx"] = ctx
     _state["hermes_version"] = _hermes_version()
     ctx.register_middleware("llm_request", on_llm_request)
     ctx.register_hook("post_api_request", on_post_api_request)
