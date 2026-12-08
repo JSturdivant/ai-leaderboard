@@ -10,7 +10,8 @@ allow/deny lists, cost caps, a session budget) and weights. The answer is one mo
 the request, and the savings against staying on the incumbent and against the agent's configured default model.
 
 Fast and local: no LLM is called. The request is classified by the stdlib naive-Bayes triage (triage.py) over a
-bounded window of the conversation (system prompt head + the last few messages), cached by content hash, and every
+bounded window of the conversation (system prompt head + the last few messages + the user's ask), ask first: the ask
+decides how much the conversation counts (triage.classify_call). Cached by content hash, and every
 purchasable model is scored by the ranker (ranker.py) with cache-aware costs (convcost.py). Typical: a few ms.
 
 Decision rules:
@@ -456,14 +457,21 @@ def _clip_content(c, n):
 
 
 def _window(msgs):
-    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded."""
+    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded. The
+    latest user message (the ask) is always kept, even in a tool loop longer than the window."""
     if not isinstance(msgs, list):
         return msgs
     head = 0
     while head < min(2, len(msgs)) and isinstance(msgs[head], dict) and msgs[head].get("role") in ("system", "developer"):
         head += 1
-    tail = msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]
+    start = max(head, len(msgs) - TRIAGE_MESSAGES)
+    tail = msgs[start:]
     out = [{**m, "content": _clip_content(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
+    if not any(isinstance(m, dict) and m.get("role") == "user" for m in tail):
+        # a long tool loop: keep the user's ask, which decides the triage, even when it is older than the tail
+        ask = next((m for m in reversed(msgs[head:start]) if isinstance(m, dict) and m.get("role") == "user"), None)
+        if ask is not None:
+            tail = [ask] + tail
     for m in tail:
         if isinstance(m, dict):
             keep = {k: m[k] for k in ("role", "tool_calls", "function_call", "name") if k in m}
@@ -500,7 +508,8 @@ def _tool_digest(tools):
 
 
 def classify(req):
-    """Triage, cached by the content of the window it reads (agents resend the same turn many times in a tool loop)."""
+    """Ask-first triage (triage.classify_call), cached by the content of the window it reads (agents resend the same
+    turn many times in a tool loop)."""
     key = hashlib.sha1(json.dumps([req["prompt"], req["messages"], req["task"], _tool_digest(req["tools"]),
                                    bool(req["response_format"])], sort_keys=True, default=str).encode()).hexdigest()
     with _lock:
@@ -508,7 +517,7 @@ def classify(req):
         if hit is not None:
             _triage_cache.move_to_end(key)
             return hit, True
-    tri = triage_mod.classify(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
+    tri = triage_mod.classify_call(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
     with _lock:
         _triage_cache[key] = tri
         while len(_triage_cache) > TRIAGE_CACHE:
@@ -679,6 +688,17 @@ def _fit(out, chosen, ctx):
             "weights_basis": ctx.get("weights_basis", "auto"), "sufficiency": suff}
 
 
+def triage_view(tri, cached=False):
+    """The triage, as the response and the Chooser log show it: what was read (the ask, how much the conversation
+    counted and why), what the classifier concluded, and what drove the complexity."""
+    scope = tri.get("scope") or {"mode": "whole_request", "context_weight": None, "dependence": None, "reasons": []}
+    return {"scope": scope, "task_types": tri["task_types"], "confidence": tri["confidence"],
+            "category": tri["category"], "complexity": tri["complexity"], "complexity_score": tri.get("complexity_score"),
+            "complexity_drivers": tri.get("complexity_drivers"), "signals": tri.get("signals", []), "needs": tri["needs"],
+            "dimensions": tri["dimensions"], "language": tri["language"]["code"],
+            "suggested_output_tokens": tri["suggested_output_tokens"], "cached": cached}
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
@@ -691,9 +711,11 @@ def choose(snapshot, req, ctx):
     results, sw, cur = out["results"], out["switching"], out["current"]
     inc_id = req["current_model"]
     top_task = tri["task_types"][0] if tri["task_types"] else {}
+    scope = tri.get("scope") or {}
     task = {"category": tri["category"], "task_type": top_task.get("type"), "label": top_task.get("label"),
             "confidence": tri["confidence"], "complexity": tri["complexity"], "language": tri["language"]["code"],
-            "needs": tri["needs"], "dimensions": tri["dimensions"]}
+            "needs": tri["needs"], "dimensions": tri["dimensions"],
+            "dependence": scope.get("dependence"), "context_weight": scope.get("context_weight")}
 
     # the incumbent, priced whether or not it passes the constraints (its cost is the baseline for savings)
     inc_quote = None
@@ -802,6 +824,7 @@ def choose(snapshot, req, ctx):
     resp["weights"] = out["weights"]
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
+    resp["triage"] = triage_view(tri, cached)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

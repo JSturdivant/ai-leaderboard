@@ -326,13 +326,20 @@ def _clip(content, n):
 
 
 def trim_messages(msgs):
-    """Leading system prompt (clipped) + the last TRIAGE_MESSAGES messages (clipped, tool calls reduced to a count)."""
+    """Leading system prompt (clipped) + the last TRIAGE_MESSAGES messages (clipped, tool calls reduced to a count),
+    always including the latest user message."""
     msgs = [m for m in (msgs or []) if isinstance(m, dict)]
     head = 0
     while head < min(2, len(msgs)) and msgs[head].get("role") in ("system", "developer"):
         head += 1
     out = [{"role": m["role"], "content": _clip(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
-    for m in msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]:
+    start = max(head, len(msgs) - TRIAGE_MESSAGES)
+    tail = msgs[start:]
+    if not any(m.get("role") == "user" for m in tail):
+        # a long tool loop: keep the user's ask (the Chooser's triage reads it first), even when older than the tail
+        ask = next((m for m in reversed(msgs[head:start]) if m.get("role") == "user"), None)
+        tail = ([ask] if ask else []) + tail
+    for m in tail:
         role = m.get("role") or "user"
         item = {"role": role if role != "developer" else "system", "content": _clip(m.get("content"), TRIAGE_CHARS)}
         if m.get("tool_calls"):

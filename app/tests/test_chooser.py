@@ -563,6 +563,11 @@ class ChooseApiTests(ServerCase):
         self.assertEqual((first["agent"], first["session_id"], first["decision"], first["model"]),
                          ("hermes", "sess-1", out["decision"], out["model"]))
         self.assertEqual(second["profile"], names[1])
+        # the triage is visible in the log: task type, confidence, and how much the conversation counted
+        self.assertEqual((first["task_type"], first["confidence"]), (out["task"]["task_type"], out["task"]["confidence"]))
+        self.assertEqual((first["dependence"], first["context_weight"]), ("no_context", 0.0))
+        self.assertEqual(out["triage"]["scope"]["ask_preview"], body["messages"][0]["content"])
+        self.assertIn("complexity_drivers", out["triage"])
         self.assertEqual(log["stats"]["last_24h"]["requests"], 3)
         self.assertEqual(log["stats"]["sessions"][0]["session_id"], "sess-1")
         entry = self.c.call("GET", f"/api/chooser/log/{first['id']}")[1]
