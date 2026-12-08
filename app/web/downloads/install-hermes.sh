@@ -3,6 +3,7 @@
 #
 #   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --key mf_live_...
 #   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --code mfi_...   (from a chat: a one-time code)
+#   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --key-file FILE  (a key file uploaded to a chat)
 #
 # Which profile: --profile NAME, else the profile Hermes is running in (HERMES_HOME, e.g. when your agent runs
 # this from a gateway chat), else the sticky one (`hermes profile use`), else the default profile (~/.hermes).
@@ -11,6 +12,8 @@
 # Options:
 #   --key KEY            League of Models API key (or set MODELFIT_API_KEY; else you are asked)
 #   --code CODE          a one-time install code from the app (Connect Hermes -> From a chat); it becomes a new key
+#   --key-file FILE      read the key from a key file downloaded from the app (.txt or .csv), so it never appears
+#                        in a command line or a chat message
 #   --profile NAME       install into this Hermes profile (`default` is ~/.hermes); it must exist, unless --create
 #   --create             with --profile: create the profile directory if missing
 #   --hermes-home DIR    install into DIR exactly (overrides the profile logic)
@@ -29,6 +32,7 @@ BASE_URL="__MODELFIT_BASE_URL__"
 PLUGIN="modelfit-chooser"
 KEY="${MODELFIT_API_KEY:-}"
 CODE=""
+KEY_FILE=""
 PROFILE=""
 CREATE=0
 HOME_DIR=""
@@ -45,6 +49,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --key) [ $# -ge 2 ] || die "--key needs a value"; KEY="$2"; shift 2 ;;
     --key=*) KEY="${1#--key=}"; shift ;;
+    --key-file) [ $# -ge 2 ] || die "--key-file needs a file"; KEY_FILE="$2"; shift 2 ;;
+    --key-file=*) KEY_FILE="${1#--key-file=}"; shift ;;
     --code) [ $# -ge 2 ] || die "--code needs a value"; CODE="$2"; shift 2 ;;
     --code=*) CODE="${1#--code=}"; shift ;;
     --profile|-p) [ $# -ge 2 ] || die "--profile needs a name"; PROFILE="$2"; shift 2 ;;
@@ -61,11 +67,19 @@ while [ $# -gt 0 ]; do
     --enable) set_action enable; shift ;;
     --uninstall) set_action uninstall; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true; exit 0 ;;
     *) die "unknown option: $1 (try --help)" ;;
   esac
 done
 [ "$PURGE" = 0 ] || [ "$ACTION" = uninstall ] || die "--purge goes with --uninstall"
+# a key file from the app (.txt or .csv): the first mf_live_ key in it
+if [ -n "$KEY_FILE" ]; then
+  [ -f "$KEY_FILE" ] && [ -r "$KEY_FILE" ] || die "cannot read the key file: $KEY_FILE"
+  [ -z "$CODE" ] || die "pass --key-file or --code, not both"
+  KEY="$(grep -Eo 'mf_live_[A-Za-z0-9_-]{16,}' "$KEY_FILE" | head -n 1 || true)"
+  [ -n "$KEY" ] || die "no League of Models API key (mf_live_...) found in $KEY_FILE"
+  say "Read the API key ${KEY%"${KEY#????????????}"}... from $KEY_FILE. Delete the file (and the chat upload) once this is done."
+fi
 [ -z "$CODE" ] || printf '%s' "$CODE" | grep -Eq '^[A-Za-z0-9_-]{8,100}$' || die "that does not look like an install code"
 
 # ── where: one profile, resolved the way Hermes resolves it ──────────────────────────

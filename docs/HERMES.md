@@ -115,6 +115,7 @@ so the sticky profile never redirects it.
 | Option | Effect |
 |---|---|
 | `--key KEY` | Your API key. Or set `MODELFIT_API_KEY`; with neither, the installer asks for it. |
+| `--key-file FILE` | Read the key from a key file downloaded from the app (`.txt` or `.csv`), e.g. one uploaded to a gateway chat. |
 | `--code CODE` | A one-time install code from the app, used instead of `--key`. The installer trades it for a new API key (see *From a chat*). |
 | `--profile NAME` | Install into this Hermes profile; it must exist (`hermes profile create NAME`), or add `--create`. |
 | `--mode NAME` | Default Chooser mode for this profile (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
@@ -142,6 +143,13 @@ Redeeming the code (`POST /v1/choose/install`) creates an API key with the `read
 `Hermes · <profile> · <host>`, which you can revoke in *Settings → API keys*. Only owners and admins can create codes,
 and the codes count against the plan's API key limit. A code is spent only after the download has passed its sha256
 check.
+
+**Or send a key file through the chat.** When you create a key in *Settings → API keys*, you can download it as a
+`.txt` or `.csv` file. Upload that file to the gateway chat with the message the dialog gives you; the agent runs the
+installer with `--key-file <path of the uploaded file>`, which reads the first `mf_live_` key in the file. The key never
+appears in a command line or a chat message, and the installer echoes only its prefix. The file itself stays in the
+chat's history until you delete it, so delete the upload (and your local copy) afterwards; the one-time code above
+keeps every secret out of the chat.
 
 **Turn it off or remove it from a chat.** `/chooser disable` stops choosing at once and takes the plugin out of this
 profile's `plugins.enabled`, so it does not load after the next restart. The files and key stay.
