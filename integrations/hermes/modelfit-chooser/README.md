@@ -36,6 +36,12 @@ Models app.
 * Requires Hermes Agent **0.19+** (`llm_request` middleware). On **OpenRouter** and **Nous Portal** the model and
   reasoning level are switched in place. With other providers the plugin is advisory.
 * Standard library only, no dependencies.
+* **Cache-aware switching** (new in 1.5): the plugin remembers how much of the conversation each model holds in its
+  prompt cache and sends it as `metadata.model_caches`, so going back to a model the session left a moment ago re-sends
+  only what was added since. A call moved onto a model that caches only with `cache_control` breakpoints (Claude and
+  Kimi on OpenRouter / Nous Portal, Qwen on Nous) gets Hermes's own breakpoints even when Hermes's configured model
+  does not use them. When Hermes offers plugins its `/model` switch (`ctx.switch_model`), the plugin uses it; Hermes
+  0.19 does not, so each call is rewritten in place (see `docs/HERMES.md`, "Switching through /model").
 * **Modes** (new in 1.2): the workspace's Chooser modes are synced from `GET /v1/choose/modes` in a background thread
   (every `poll_seconds`, ETag, cached in `.cache/modes.json` for offline starts). Do nothing and the server applies the
   workspace default mode. In a chat: `/chooser coding` or `/chooser mode coding`, `/chooser modes` (list), `/chooser

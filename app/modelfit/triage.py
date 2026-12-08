@@ -192,30 +192,34 @@ def detect_language(text):
     return best if scores[best] > max(en, 0.12) else "en"
 
 
-def classify(prompt=None, messages=None, task=None, tools=None, response_format=None):
-    """The triage result for one request (all inputs optional)."""
-    srcs, conv = gather(prompt, messages, task)
-    full = "\n".join(t for t, _, _ in srcs)
+EVIDENCE_CAP = 60.0
+
+
+def _evidence(srcs, cap=EVIDENCE_CAP):
+    """Weighted token counts for [(text, weight, source)], scaled down to `cap` in total so a long conversation
+    doesn't drown the prior and the structural signals."""
     weighted = Counter()
     for text, w, _ in srcs:
         for t in tokens(text[:20000]):
             weighted[t] += w
-    # normalise evidence so long conversations don't drown the prior and signals
     total = sum(weighted.values())
-    if total > 60:
-        weighted = Counter({t: v * 60 / total for t, v in weighted.items()})
-    logits = MODEL.log_scores(weighted) if weighted else {k: 0.0 for k in TASKS}
-    fired = []
-    for name, rx, boosts, why in SIGNALS:
-        if rx.search(full):
-            fired.append({"signal": name, "reason": why})
-            for task_type, b in boosts.items():
-                logits[task_type] += b
-    if tools or conv["tool_messages"]:
-        logits["agentic"] += 3.0
-        fired.append({"signal": "tools", "reason": "tool definitions or tool calls in the request"})
-    if conv["images"]:
-        logits["image_understanding"] += 4.5
+    if total > cap:
+        weighted = Counter({t: v * cap / total for t, v in weighted.items()}) if cap > 0 else Counter()
+    return weighted
+
+
+def _features(text):
+    """Complexity inputs measured on one text: length, complexity cues, explicit constraints, code."""
+    if not text:
+        return {"words": 0.0, "cues": 0.0, "constraints": 0.0, "code": 0.0}
+    return {"words": float(len(re.findall(r"\w+", text))), "cues": float(len(COMPLEXITY_CUES.findall(text))),
+            "constraints": float(len(CONSTRAINTS.findall(text))), "code": 1.0 if SIGNALS[0][1].search(text) else 0.0}
+
+
+def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_boost=1.0, lang_text=None):
+    """Shared tail of classify() and classify_call(): probabilities, the dimension mix, complexity, needs, tokens."""
+    if conv["images"] and image_boost > 0:
+        logits["image_understanding"] += 4.5 * image_boost
         fired.append({"signal": "images", "reason": "images in the request"})
     if response_format:
         logits["extraction"] += 1.0
@@ -234,20 +238,19 @@ def classify(prompt=None, messages=None, task=None, tools=None, response_format=
     mix = {d: round(v / z, 3) for d, v in mix.items()}
 
     n_tok = estimate_tokens(full)
-    words = len(re.findall(r"\w+", full))
-    cues = len(COMPLEXITY_CUES.findall(full))
-    constraints = len(CONSTRAINTS.findall(full))
     hard = sum(probs.get(t, 0) for t in ("math", "logic", "debugging", "agentic", "research"))
-    cscore = min(1.0, 0.15 * min(cues, 4) + 0.04 * min(constraints, 8) + 0.25 * min(words / 600, 1) + 0.35 * hard
-                 + (0.1 if "code_block" in {f["signal"] for f in fired} else 0))
+    cscore = min(1.0, 0.15 * min(feats["cues"], 4) + 0.04 * min(feats["constraints"], 8) + 0.25 * min(feats["words"] / 600, 1)
+                 + 0.35 * hard + 0.1 * feats["code"])
     complexity = "low" if cscore < 0.3 else "high" if cscore >= 0.6 else "medium"
-    lang = detect_language(full) if full.strip() else "en"
+    lt = lang_text if lang_text and len(re.findall(r"\w+", lang_text)) >= 3 else full
+    lang = detect_language(lt) if lt.strip() else "en"
     category = max(mix, key=mix.get)
     out_tokens = {"low": 300, "medium": 800, "high": 2000}[complexity]
     if top[0][0] in ("code_generation", "writing", "creative", "research"):
         out_tokens = int(out_tokens * 1.5)
     if top[0][0] in ("extraction", "translation", "conversation"):
-        out_tokens = max(150, out_tokens // 2) if top[0][0] != "translation" else max(out_tokens, int(n_tok * 1.1))
+        out_tokens = max(150, out_tokens // 2) if top[0][0] != "translation" else max(out_tokens, int(estimate_tokens(lt) * 1.1))
+    names = {f["signal"] for f in fired}
     return {
         "category": category,
         "dimensions": mix,
@@ -255,12 +258,260 @@ def classify(prompt=None, messages=None, task=None, tools=None, response_format=
         "confidence": round(top[0][1], 3) if not empty else 0.0,
         "complexity": complexity,
         "complexity_score": round(cscore, 2),
+        "complexity_drivers": {"words": int(round(feats["words"])), "cues": round(feats["cues"], 2),
+                               "constraints": round(feats["constraints"], 2), "code": round(feats["code"], 2),
+                               "hard_task_share": round(hard, 3)},
         "language": {"code": lang, "name": LANG_NAMES.get(lang, lang)},
         "needs": {"tools": bool(tools) or conv["tool_messages"] > 0, "vision": conv["images"] > 0,
-                  "long_context": n_tok > 32000, "structured_output": bool(response_format) or "structured" in {f["signal"] for f in fired}},
+                  "long_context": n_tok > 32000, "structured_output": bool(response_format) or "structured" in names},
         "signals": fired,
         "estimated_input_tokens": n_tok,
         "suggested_output_tokens": out_tokens,
         "conversation": {"user_turns": conv["user_turns"], "images": conv["images"], "tool_messages": conv["tool_messages"]},
         "empty": empty,
     }
+
+
+def classify(prompt=None, messages=None, task=None, tools=None, response_format=None):
+    """The triage result for one request (all inputs optional), reading all of it as one text. /v1/rank uses this;
+    the Chooser uses classify_call(), which reads the current ask first."""
+    srcs, conv = gather(prompt, messages, task)
+    full = "\n".join(t for t, _, _ in srcs)
+    weighted = _evidence(srcs)
+    logits = MODEL.log_scores(weighted) if weighted else {k: 0.0 for k in TASKS}
+    fired = []
+    for name, rx, boosts, why in SIGNALS:
+        if rx.search(full):
+            fired.append({"signal": name, "reason": why})
+            for task_type, b in boosts.items():
+                logits[task_type] += b
+    if tools or conv["tool_messages"]:
+        logits["agentic"] += 3.0
+        fired.append({"signal": "tools", "reason": "tool definitions or tool calls in the request"})
+    return _finish(logits, fired, _features(full), full, tools=tools, conv=conv, response_format=response_format)
+
+
+# ── ask-first triage: the current call's ask decides how much the conversation counts ─────────────
+# cues that the ask leans on the earlier conversation
+REFERS_BACK = re.compile(
+    r"\b(above|earlier|previous(?:ly)?|prior|so far|"
+    r"you (?:said|mentioned|wrote|suggested|did|just|gave|proposed|showed|made|used|created|tried)|"
+    r"your (?:answer|reply|response|code|suggestion|fix|version|output|plan|solution|example|draft|last|idea)|"
+    r"(?:last|previous) (?:message|answer|reply|response|one|step|output|version|time|turn)|"
+    r"as (?:discussed|mentioned|before|above|requested|agreed)|we (?:discussed|talked|did|were|just|agreed)|"
+    r"the (?:same|other|second|first|third|last|next|previous) (?:one|option|approach|step|point|version|file|function|thing|idea|error|test)|"
+    r"(?:that|this|these|those) (?:one|ones|code|file|files|function|error|errors|bug|approach|idea|version|change|changes|test|tests|"
+    r"output|result|answer|part|step|line|lines|section|query|script|plan|list|draft|issue|problem|case|module|method|class)|"
+    r"again|instead|still|as well)\b", re.I)
+CONTINUES = re.compile(
+    r"^\W*(?:continue|go on|go|keep going|carry on|proceed|go ahead|do it|do that|next|ok(?:ay)?|yes|yep|yeah|no|nope|sure|"
+    r"sounds good|perfect|great|thanks|thank you|try again|retry|and|also|now|then|but|so|what about|how about|why|why not|"
+    r"what if|same|more|less|shorter|longer|simpler|another|one more|undo|revert|start|begin)\b", re.I)
+EDITS_REFERENT = re.compile(
+    r"\b(?:fix|change|update|modify|refactor|rewrite|edit|improve|explain|shorten|expand|simplify|undo|revert|test|run|debug|"
+    r"optimi[sz]e|clean up|review|document|rename|move|delete|remove|apply|use|keep|translate|summari[sz]e|finish|complete|"
+    r"commit|merge|deploy|ship|check|verify|compare|redo|repeat)\s+(?:it|this|that|these|those|them|both|all of (?:it|them))\b", re.I)
+DEFINITE_ARTIFACT = re.compile(
+    r"\bthe (?:code|function|file|files|script|bug|error|errors|test|tests|class|method|query|output|result|results|issue|problem|"
+    r"module|component|loop|page|text|draft|email|doc|document|list|table|plan|repo|project|api|endpoint|config|build|pipeline|"
+    r"branch|pr|diff|logs?|trace|stack trace|exception|data|dataset|chart|report|slide|deck|path|variable|schema|migration|"
+    r"fix|change|changes|patch|commit|answer|example|step|steps|approach|implementation)\b", re.I)
+SHIFTS = re.compile(
+    r"\b(?:new (?:question|topic|task|request)|unrelated|different (?:question|topic|task|subject)|separate (?:question|topic|task)|"
+    r"quick question|random question|btw|by the way|switching gears|change of (?:topic|subject)|off[- ]topic|"
+    r"forget (?:that|the above|about that|everything)|start over|from scratch|fresh start|on another note)\b", re.I)
+NEW_THING = re.compile(
+    r"^\W*(?:please\s+|can you\s+|could you\s+|would you\s+|i need\s+|i want\s+|help me\s+)?"
+    r"(?:write|create|generate|build|make|draft|compose|give me|show me|list|implement|design|set up|plan|outline|tell me|"
+    r"what is|what are|what's|who (?:is|was)|when (?:is|was|did)|where is|how (?:do|does|can|to)|define|calculate|compute|"
+    r"convert|name)\b.{0,80}?\b(?:a|an|some|any|every|all|\d+)\b", re.I | re.S)
+NUMBERED = re.compile(r"\b(?:module|step|option|item|point|section|line|test|case|file|part|phase|question|issue|bug|error)s? #?\d+\b"
+                      r"|#\d+\b|\boption [a-d]\b", re.I)
+GREETING = re.compile(r"^\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|yo)\b", re.I)
+IDENT = re.compile(r"`([^`\n]{2,80})`|\b([A-Za-z_]\w*_\w+|[a-z]+[A-Z]\w*|[\w-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|cpp|"
+                   r"c|h|swift|sql|ya?ml|toml|json|sh|md|txt|csv|html|css))\b")
+DEP_BASE = 0.2
+TURN_WEIGHT = 0.6      # the current turn's tool loop (tool calls and results after the ask): the ask's own work
+TURN_COMPLEXITY = 0.3  # tool output is bulky; it informs complexity only a little
+
+
+def context_weight(score):
+    """Dependence score -> weight of the earlier conversation relative to the ask (1 = equal weight).
+    independent (< 0.25): 0-0.1, so the ask decides; related (0.25-0.6): 0.1-0.7; dependent (>= 0.6): 1."""
+    s = max(0.0, min(1.0, score))
+    if s < 0.25:
+        return round(s * 0.4, 3), "independent"
+    if s < 0.6:
+        return round(0.1 + (s - 0.25) / 0.35 * 0.6, 3), "related"
+    return 1.0, "dependent"
+
+
+def context_dependence(ask, context_text):
+    """How much the ask relies on the earlier conversation. Returns {weight, label, score, reasons}.
+
+    The ask is read first: explicit references back ("the error above", "fix it", "use your version", "continue"),
+    identifiers it shares with the conversation and very short follow-ups raise the score; a stated change of topic, a
+    request for something new ("write a loop that ...") and an ask that brings its own material lower it."""
+    if not (context_text or "").strip():
+        return {"weight": 0.0, "label": "no_context", "score": 0.0, "reasons": ["no earlier conversation"]}
+    if not (ask or "").strip():
+        return {"weight": 1.0, "label": "dependent", "score": 1.0, "reasons": ["no user ask in view: the conversation decides"]}
+    ask = ask[:4000]
+    s, why = DEP_BASE, []
+    words = len(re.findall(r"\w+", ask))
+    if SHIFTS.search(ask):
+        s -= 0.7
+        why.append(f"signals a new topic (\"{SHIFTS.search(ask).group(0)}\")")
+    refs = REFERS_BACK.findall(ask)
+    if refs:
+        s += min(0.8, 0.45 + 0.15 * (len(refs) - 1))
+        why.append("refers back (" + ", ".join(f"\"{r.lower()}\"" for r in dict.fromkeys(refs[:3])) + ")")
+    m = CONTINUES.match(ask)
+    if m:
+        s += 0.45
+        why.append(f"continues the conversation (\"{m.group(0).strip()}\")")
+    m = EDITS_REFERENT.search(ask)
+    if m:
+        s += 0.45
+        why.append(f"acts on something earlier (\"{m.group(0)}\")")
+    m = DEFINITE_ARTIFACT.search(ask) or NUMBERED.search(ask)
+    if m:
+        s += 0.2
+        why.append(f"names an existing artifact (\"{m.group(0)}\")")
+    if GREETING.match(ask):
+        s -= 0.2
+        why.append("opens a new exchange")
+    ctx_low = context_text.lower()
+    idents = {(a or b) for a, b in IDENT.findall(ask)}
+    shared = sorted(i for i in idents if i.lower() in ctx_low)
+    if shared:
+        s += min(0.6, 0.35 + 0.15 * (len(shared) - 1))
+        why.append("shares identifiers with the conversation (" + ", ".join(shared[:3]) + ")")
+    ask_toks = {t for t in tokens(ask) if "_" not in t and len(t) >= 4}
+    if len(ask_toks) >= 3:
+        ctx_toks = {t for t in tokens(context_text[-30000:]) if "_" not in t}
+        r = len(ask_toks & ctx_toks) / len(ask_toks)
+        if r > 0:
+            s += 0.25 * r
+            if r >= 0.5:
+                why.append(f"{round(r * 100)}% of its words appear in the conversation")
+    if words <= 3:
+        s += 0.4
+        why.append("very short follow-up")
+    elif words <= 7:
+        s += 0.15
+    if NEW_THING.match(ask) and words >= 5:
+        s -= 0.35
+        why.append("asks for something new and self-contained")
+    if SIGNALS[0][1].search(ask) or words >= 120:
+        s -= 0.25
+        why.append("brings its own material")
+    s = max(0.0, min(1.0, s))
+    weight, label = context_weight(s)
+    if not why:
+        why.append("no references to the conversation")
+    return {"weight": weight, "label": label, "score": round(s, 3), "reasons": why}
+
+
+def split_call(prompt=None, messages=None):
+    """The parts of one model call: the ask (`prompt` when given, else the latest run of user messages), the
+    conversation before it, the current turn after it (the assistant's tool calls and the tool results of a tool loop),
+    and the system prompt."""
+    msgs = [m for m in (messages or []) if isinstance(m, dict)]
+    system = [m for m in msgs if m.get("role") in ("system", "developer")]
+    convo = [m for m in msgs if m.get("role") not in ("system", "developer")]
+    if prompt:
+        return {"ask": prompt, "ask_messages": [], "before": convo, "turn": [], "system": system}
+    u = max((i for i, m in enumerate(convo) if m.get("role") == "user"), default=None)
+    if u is None:
+        return {"ask": "", "ask_messages": [], "before": [], "turn": convo, "system": system}
+    s = u
+    while s > 0 and convo[s - 1].get("role") == "user":
+        s -= 1
+    ask = "\n".join(_content_text(m.get("content"))[0] for m in convo[s:u + 1]).strip()
+    return {"ask": ask, "ask_messages": convo[s:u + 1], "before": convo[:s], "turn": convo[u + 1:], "system": system}
+
+
+def _texts(msgs, weights):
+    out = []
+    for m in msgs:
+        text, _ = _content_text(m.get("content"))
+        if text:
+            out.append((text, weights.get(m.get("role"), 0.3), m.get("role") or "message"))
+    return out
+
+
+def _is_tool(m):
+    return m.get("role") == "tool" or bool(m.get("tool_calls")) or bool(m.get("function_call"))
+
+
+def classify_call(prompt=None, messages=None, task=None, tools=None, response_format=None):
+    """Ask-first triage of one model call in a conversation (the Chooser's classifier).
+
+    1. Find the ask: `prompt`, else the latest user message(s). An explicit `task` counts as part of the ask.
+    2. Read the ask and decide how much the earlier conversation matters (context_dependence): weight 1 when the ask
+       refers back to it (equal weight), close to 0 when the ask stands on its own.
+    3. Classify with the ask at full weight, the earlier conversation and system prompt at that weight, and the
+       current turn's tool loop (if any) at TURN_WEIGHT. Task-type evidence, structural signals and the complexity
+       inputs are all weighted this way; needs (tools, vision, long context) still come from the whole request.
+    The result has the same shape as classify(), plus `scope` saying what was read and why."""
+    _, conv = gather(prompt, messages, task)
+    parts = split_call(prompt, messages)
+    ask = parts["ask"]
+    ask_text = "\n".join(t for t in (task, ask) if t)
+    before_text = "\n".join(t for t, _, _ in _texts(parts["before"], {}))
+    sys_text = "\n".join(t for t, _, _ in _texts(parts["system"], {}))
+    turn_text = "\n".join(t for t, _, _ in _texts(parts["turn"], {}))
+    full = "\n".join(t for t in (task, prompt, sys_text, before_text, ask if not prompt else "", turn_text) if t)
+
+    dep = context_dependence(ask, before_text if before_text.strip() else sys_text)
+    d = dep["weight"]
+    turn_tools = sum(1 for m in parts["turn"] if _is_tool(m))
+    ctx_tools = sum(1 for m in parts["before"] if _is_tool(m))
+    w_turn = TURN_WEIGHT if parts["turn"] else 0.0
+
+    ask_srcs = ([(task, 2.0, "task")] if task else []) + ([(ask, 1.5, "ask")] if ask else [])
+    ctx_srcs = _texts(parts["before"], {"user": 0.6, "assistant": 0.3}) + _texts(parts["system"], {"system": 0.8, "developer": 0.8})
+    turn_srcs = _texts(parts["turn"], {"user": 0.6})
+    weighted = _evidence(ask_srcs) + _evidence(ctx_srcs, EVIDENCE_CAP * d) + _evidence(turn_srcs, EVIDENCE_CAP * w_turn)
+    total = sum(weighted.values())
+    if total > EVIDENCE_CAP:
+        weighted = Counter({t: v * EVIDENCE_CAP / total for t, v in weighted.items()})
+    logits = MODEL.log_scores(weighted) if weighted else {k: 0.0 for k in TASKS}
+
+    # structural signals: full strength in the ask, scaled by the scope's weight elsewhere
+    best = {}
+    for scope, text, f in (("ask", ask_text, 1.0), ("turn", turn_text, w_turn), ("context", before_text + "\n" + sys_text, d)):
+        if f <= 0 or not text.strip():
+            continue
+        for name, rx, boosts, why in SIGNALS:
+            if (name not in best or f > best[name][0]) and rx.search(text):
+                best[name] = (f, boosts, why, scope)
+    fired = []
+    for name, (f, boosts, why, scope) in best.items():
+        for task_type, b in boosts.items():
+            logits[task_type] += b * f
+        fired.append({"signal": name, "reason": why, "scope": scope, "weight": round(f, 3)})
+    if turn_tools:
+        logits["agentic"] += 3.0
+        fired.append({"signal": "tool_loop", "reason": "the current turn is a tool loop", "scope": "turn", "weight": 1.0})
+    elif ctx_tools and d > 0:
+        logits["agentic"] += 3.0 * d
+        fired.append({"signal": "tools", "reason": "tool calls earlier in the conversation", "scope": "context", "weight": d})
+    elif tools:
+        logits["agentic"] += 1.0
+        fired.append({"signal": "tools", "reason": "tools are available (the ask decides whether they are needed)",
+                      "scope": "request", "weight": 1.0 / 3})
+
+    fa, fc, ft = _features(ask_text), _features(before_text), _features(turn_text)
+    wt = w_turn * TURN_COMPLEXITY / TURN_WEIGHT if w_turn else 0.0
+    feats = {k: fa[k] + d * fc[k] + wt * ft[k] for k in ("words", "cues", "constraints")}
+    feats["code"] = max(fa["code"], d * fc["code"], wt * ft["code"])
+    ask_images = sum(_content_text(m.get("content"))[1] for m in parts["ask_messages"])
+    out = _finish(logits, fired, feats, full, tools=tools, conv=conv, response_format=response_format,
+                  image_boost=1.0 if ask_images or not conv["images"] else d, lang_text=ask_text)
+    out["scope"] = {"mode": "ask_first", "ask_preview": ask[:200], "ask_chars": len(ask),
+                    "context_weight": d, "dependence": dep["label"], "dependence_score": dep["score"],
+                    "reasons": dep["reasons"], "context_messages": len(parts["before"]),
+                    "turn_messages": len(parts["turn"]), "in_tool_loop": bool(turn_tools), "turn_weight": w_turn}
+    return out

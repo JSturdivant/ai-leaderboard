@@ -191,6 +191,85 @@ class PluginUnitTests(unittest.TestCase):
         plugin.on_session_end(session_id="s1")
         self.assertEqual(plugin._state["sessions"].get("s1").ledger.calls, 0)
 
+    def test_the_session_remembers_each_models_cache_for_a_return_trip(self):
+        self.stub(decision("coder/pro"), decision("small/coder"), decision("coder/pro"))
+        usage = lambda n: {"usage": {"prompt_tokens": n, "output_tokens": 50}}
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response=usage(80_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r2", response=usage(81_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)
+        p = plugin._state["client"].payloads[2]
+        self.assertEqual(p["incumbent"]["model"], "small/coder")
+        self.assertEqual(p["metadata"]["cached_tokens"], 81_000)
+        caches = p["metadata"]["model_caches"]                       # coder/pro still holds the first 80k
+        self.assertEqual([(c["model"], c["cached_tokens"]) for c in caches], [("coder/pro", 80_000)])
+        self.assertEqual(caches[0]["provider"], "FastHost")
+        self.assertLess(caches[0]["seconds_since_last_request"], 5)
+
+    def test_model_caches_are_bounded_and_forgotten(self):
+        s, now = rc.Session("x"), 1_000_000.0
+        for i in range(rc.MAX_MODEL_CACHES + 4):
+            s.note_cache(f"v/m{i}", 1000 + i, now=now)
+        self.assertEqual(len(s.caches), rc.MAX_MODEL_CACHES)
+        self.assertEqual(s.model_caches(now=now)[0]["model"], f"v/m{rc.MAX_MODEL_CACHES + 3}")   # newest first
+        self.assertEqual(s.model_caches(now=now + rc.CACHE_MEMORY_SECONDS + 1), [])
+        s.note_cache("native-id-without-vendor", 5000, now=now)
+        self.assertNotIn("native-id-without-vendor", [c["model"] for c in s.model_caches(now=now)])
+        s.note_cache("v/after-compression", 300, now=now)            # the prompt shrank: older prefixes are gone
+        self.assertEqual(list(s.caches), ["v/after-compression"])
+
+    def test_trimmed_messages_keep_the_ask_through_a_long_tool_loop(self):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "fix the flaky retry test"}]
+        for i in range(40):
+            msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function",
+                                                                          "function": {"name": "terminal", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": "ok " * 50}]
+        out = rc.trim_messages(msgs)
+        self.assertIn({"role": "user", "content": "fix the flaky retry test"}, [{k: m[k] for k in ("role", "content")} for m in out])
+        self.assertLessEqual(len(out), 1 + rc.TRIAGE_MESSAGES + 1)
+
+    def test_a_call_rewritten_onto_claude_gets_the_cache_breakpoints_hermes_left_off(self):
+        req = dict(REQ, model="z-ai/glm-5", messages=REQ["messages"] + [{"role": "assistant", "content": "ok"},
+                                                                         {"role": "user", "content": "now the tests"}])
+        new = rc.apply_decision(self.cfg, req, decision("anthropic/claude-sonnet-5"), "openrouter")
+        marked = [m for m in new["messages"] if isinstance(m["content"], list) and "cache_control" in m["content"][-1]]
+        self.assertEqual(len(marked), 4)                                   # system + last 3
+        self.assertEqual(new["messages"][0]["content"][0]["text"], "You are Hermes.")
+        self.assertIsInstance(req["messages"][0]["content"], str)          # the original is untouched
+        again = rc.apply_decision(self.cfg, new, decision("anthropic/claude-haiku-5"), "openrouter")
+        self.assertEqual(again["messages"], new["messages"])                # already marked: left alone
+        plain = rc.apply_decision(self.cfg, req, decision("openai/gpt-5.5"), "openrouter")
+        self.assertFalse(rc.has_cache_markers(plain["messages"]))           # caches on its own
+        self.assertTrue(rc.needs_cache_markers("qwen/qwen3.5-max", "nous"))
+        self.assertFalse(rc.needs_cache_markers("qwen/qwen3.5-max", "openrouter"))
+
+    def test_the_switch_goes_through_hermes_when_it_offers_one(self):
+        calls = []
+        plugin._state["ctx"] = type("Ctx", (), {"switch_model": lambda self, **kw: calls.append(kw) or True})()
+        try:
+            cl = self.stub(decision("coder/pro"), decision("coder/pro", kind="stay"))
+            out = plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+            self.assertEqual(out["request"]["model"], "coder/pro")            # this call's request is already built
+            self.assertEqual(calls, [{"session_id": "s1", "model": "coder/pro", "provider": "openrouter", "scope": "session"}])
+            plugin.on_post_api_request(session_id="s1", api_request_id="r1", response={"usage": {"prompt_tokens": 900}})
+            # Hermes now builds the request for coder/pro itself; the savings baseline stays its configured model
+            self.assertIsNone(plugin.on_llm_request(request=dict(REQ, model="coder/pro"), api_call_count=1,
+                                                    api_request_id="r2", **{**KW, "model": "coder/pro"}))
+            self.assertEqual(cl.payloads[1]["default_model"], "anthropic/claude-opus-5.5")
+            self.assertEqual(len(calls), 1)
+        finally:
+            plugin._state["ctx"] = None
+
+    def test_without_a_hermes_switch_api_the_call_is_rewritten_in_place(self):
+        plugin._state["ctx"] = FakeCtx()                                   # Hermes 0.19: no switch_model
+        try:
+            self.stub(decision("coder/pro"))
+            out = plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+            self.assertEqual(out["request"]["model"], "coder/pro")
+        finally:
+            plugin._state["ctx"] = None
+
     def test_pin_upstream_on_openrouter(self):
         self.cfg.pin_upstream = True
         new = rc.apply_decision(self.cfg, dict(REQ), decision("coder/pro"), "openrouter")
@@ -322,7 +401,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.4.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.5.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -697,13 +776,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.4.0")
+        srv, up = self.setup_update(version="1.5.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_4_0(self):
-        self.assertEqual(rc.VERSION, "1.4.0")
-        self.assertIn('version: "1.4.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_5_0(self):
+        self.assertEqual(rc.VERSION, "1.5.0")
+        self.assertIn('version: "1.5.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"

@@ -10,7 +10,8 @@ allow/deny lists, cost caps, a session budget) and weights. The answer is one mo
 the request, and the savings against staying on the incumbent and against the agent's configured default model.
 
 Fast and local: no LLM is called. The request is classified by the stdlib naive-Bayes triage (triage.py) over a
-bounded window of the conversation (system prompt head + the last few messages), cached by content hash, and every
+bounded window of the conversation (system prompt head + the last few messages + the user's ask), ask first: the ask
+decides how much the conversation counts (triage.classify_call). Cached by content hash, and every
 purchasable model is scored by the ranker (ranker.py) with cache-aware costs (convcost.py). Typical: a few ms.
 
 Decision rules:
@@ -59,7 +60,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
               "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
-               "session_spend_usd", "session_id", "platform", "cache_provider"}
+               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -408,8 +409,10 @@ def parse(body, profiles=None, modes=None, default_mode=None):
                                     "seconds_since_last_request": meta.get("seconds_since_last_request"),
                                     "expected_turns": opt.get("horizon_turns") or meta.get("expected_turns"),
                                     "tokens_per_turn": meta.get("tokens_per_turn"),
-                                    "provider": meta.get("cache_provider")}.items() if v is not None},
+                                    "provider": meta.get("cache_provider"),
+                                    "model_caches": meta.get("model_caches")}.items() if v is not None},
         "min_switch_gain": gain,
+        "cost_scale": "anchored", "quality_gate": True,
         "expected_output_tokens": exp_out if exp_out is not None else None,
         "limit": ranker.MAX_LIMIT, "dedupe": True, "explain": explain,
     }
@@ -426,7 +429,12 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     if max_out is not None and exp_out is None:
         ranker._num(max_out, "metadata.max_output_tokens", 1, 2_000_000)
     rank_body = {k: v for k, v in rank_body.items() if v is not None}
-    req = ranker.parse(rank_body)
+    try:
+        req = ranker.parse(rank_body)
+    except ranker.RankError as e:
+        if e.field.startswith("cache.model_caches"):
+            raise ChooseError("metadata." + e.field.split(".", 1)[1], str(e).split(": ", 1)[-1]) from None
+        raise
     if max_out is not None and req["expected_output_tokens"] is None:
         req["_max_output_tokens"] = float(max_out)
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
@@ -456,14 +464,21 @@ def _clip_content(c, n):
 
 
 def _window(msgs):
-    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded."""
+    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded. The
+    latest user message (the ask) is always kept, even in a tool loop longer than the window."""
     if not isinstance(msgs, list):
         return msgs
     head = 0
     while head < min(2, len(msgs)) and isinstance(msgs[head], dict) and msgs[head].get("role") in ("system", "developer"):
         head += 1
-    tail = msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]
+    start = max(head, len(msgs) - TRIAGE_MESSAGES)
+    tail = msgs[start:]
     out = [{**m, "content": _clip_content(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
+    if not any(isinstance(m, dict) and m.get("role") == "user" for m in tail):
+        # a long tool loop: keep the user's ask, which decides the triage, even when it is older than the tail
+        ask = next((m for m in reversed(msgs[head:start]) if isinstance(m, dict) and m.get("role") == "user"), None)
+        if ask is not None:
+            tail = [ask] + tail
     for m in tail:
         if isinstance(m, dict):
             keep = {k: m[k] for k in ("role", "tool_calls", "function_call", "name") if k in m}
@@ -500,7 +515,8 @@ def _tool_digest(tools):
 
 
 def classify(req):
-    """Triage, cached by the content of the window it reads (agents resend the same turn many times in a tool loop)."""
+    """Ask-first triage (triage.classify_call), cached by the content of the window it reads (agents resend the same
+    turn many times in a tool loop)."""
     key = hashlib.sha1(json.dumps([req["prompt"], req["messages"], req["task"], _tool_digest(req["tools"]),
                                    bool(req["response_format"])], sort_keys=True, default=str).encode()).hexdigest()
     with _lock:
@@ -508,7 +524,7 @@ def classify(req):
         if hit is not None:
             _triage_cache.move_to_end(key)
             return hit, True
-    tri = triage_mod.classify(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
+    tri = triage_mod.classify_call(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
     with _lock:
         _triage_cache[key] = tri
         while len(_triage_cache) > TRIAGE_CACHE:
@@ -679,6 +695,27 @@ def _fit(out, chosen, ctx):
             "weights_basis": ctx.get("weights_basis", "auto"), "sufficiency": suff}
 
 
+def switching_view(sw, decision):
+    """The stay/switch comparison against the current model, in dollars (ranker._ledger), or None without one."""
+    if not sw or not sw.get("ledger"):
+        return None
+    return {"recommendation": sw["recommendation"], "decision": decision, "best_alternative": sw.get("best_alternative"),
+            "score_gain": sw.get("score_gain"), "threshold": sw.get("min_switch_gain"), "ledger": sw["ledger"],
+            "breakeven_turn": sw.get("breakeven_turn"), "cheaper_equivalent": sw.get("cheaper_equivalent"),
+            "cache": sw.get("cache")}
+
+
+def triage_view(tri, cached=False):
+    """The triage, as the response and the Chooser log show it: what was read (the ask, how much the conversation
+    counted and why), what the classifier concluded, and what drove the complexity."""
+    scope = tri.get("scope") or {"mode": "whole_request", "context_weight": None, "dependence": None, "reasons": []}
+    return {"scope": scope, "task_types": tri["task_types"], "confidence": tri["confidence"],
+            "category": tri["category"], "complexity": tri["complexity"], "complexity_score": tri.get("complexity_score"),
+            "complexity_drivers": tri.get("complexity_drivers"), "signals": tri.get("signals", []), "needs": tri["needs"],
+            "dimensions": tri["dimensions"], "language": tri["language"]["code"],
+            "suggested_output_tokens": tri["suggested_output_tokens"], "cached": cached}
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
@@ -691,9 +728,11 @@ def choose(snapshot, req, ctx):
     results, sw, cur = out["results"], out["switching"], out["current"]
     inc_id = req["current_model"]
     top_task = tri["task_types"][0] if tri["task_types"] else {}
+    scope = tri.get("scope") or {}
     task = {"category": tri["category"], "task_type": top_task.get("type"), "label": top_task.get("label"),
             "confidence": tri["confidence"], "complexity": tri["complexity"], "language": tri["language"]["code"],
-            "needs": tri["needs"], "dimensions": tri["dimensions"]}
+            "needs": tri["needs"], "dimensions": tri["dimensions"],
+            "dependence": scope.get("dependence"), "context_weight": scope.get("context_weight")}
 
     # the incumbent, priced whether or not it passes the constraints (its cost is the baseline for savings)
     inc_quote = None
@@ -802,6 +841,8 @@ def choose(snapshot, req, ctx):
     resp["weights"] = out["weights"]
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
+    resp["triage"] = triage_view(tri, cached)
+    resp["switching"] = switching_view(sw, decision)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

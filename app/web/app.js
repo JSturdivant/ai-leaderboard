@@ -2458,13 +2458,50 @@
         const txt = typeof suf === "object" ? Object.entries(suf).map(([k, v]) => `${esc(k.replace(/_/g, " "))}: <b>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</b>`).join(" · ") : `<b>${esc(suf)}</b>`;
         return `<p class="cl-why">${icon("check")}<span>Sufficiency: ${txt}</span></p>`;
     }
+    const DEP_LABEL = { independent: "ask only", no_context: "ask only", related: "ask + some context", dependent: "ask + context" };
+    const pct = (v) => Math.round((v || 0) * 100) + "%";
+    function taskCell(x) {
+        const t = x.task_type ? x.task_type.replace(/_/g, " ") : (x.category || "—");
+        const bits = [x.complexity, x.dependence ? DEP_LABEL[x.dependence] || x.dependence : null].filter(Boolean);
+        const title = [x.category, x.confidence != null ? `confidence ${pct(x.confidence)}` : null,
+            x.context_weight != null ? `context weight ${x.context_weight}` : null].filter(Boolean).join(" · ");
+        return `<td title="${esc(title)}">${esc(t)}${bits.length ? `<small>${esc(bits.join(" · "))}</small>` : ""}</td>`;
+    }
+    // what the triage read and concluded: the ask, how much the conversation counted and why, task types, complexity
+    function triageLines(t) {
+        if (!t) return "";
+        const s = t.scope || {}, d = t.complexity_drivers || {};
+        const types = (t.task_types || []).map((k) => `${esc(k.label || k.type)} <b>${pct(k.p)}</b>`).join(" · ");
+        const ctx = s.mode !== "ask_first" ? "Whole request read as one text."
+            : s.dependence === "no_context" ? "No earlier conversation: the ask alone decides."
+            : `Conversation weight <b>${esc(s.context_weight)}</b> vs the ask's 1 (${esc(DEP_LABEL[s.dependence] || s.dependence)}): ${esc((s.reasons || []).join("; "))}.`;
+        const drivers = `${d.words != null ? d.words : "?"} words, ${d.cues || 0} complexity cues, ${d.constraints || 0} constraints${d.code ? ", code" : ""}, hard-task share ${pct(d.hard_task_share)}`;
+        const sig = (t.signals || []).map((g) => `${esc(g.signal)}${g.scope && g.scope !== "ask" ? ` <span class="muted">(${esc(g.scope)})</span>` : ""}`).join(", ");
+        const ask = s.ask_preview ? `“${esc(s.ask_preview)}${(s.ask_chars || 0) > (s.ask_preview || "").length ? "…" : ""}”` : "(no user message in view)";
+        return `<p class="cl-why">${icon("layers")}<span>Triage of the ask ${ask}${s.in_tool_loop ? " (inside a tool loop)" : ""}: ${types} · complexity <b>${esc(t.complexity)}</b> (${esc(t.complexity_score)}; ${drivers}).</span></p>
+            <p class="cl-why">${icon("info")}<span>${ctx}${sig ? ` Signals: ${sig}.` : ""}${t.cached ? ' <span class="muted">(triage cached)</span>' : ""}</span></p>`;
+    }
+    function switchLines(sw) {
+        const L = sw && sw.ledger;
+        if (!L) return "";
+        const st = L.stay || {}, to = L.switch || {}, sc = L.score || {};
+        const parts = Object.entries(sc).filter(([k]) => k !== "total" && k !== "threshold" && sc[k])
+            .map(([k, v]) => `${esc(k)} ${v > 0 ? "+" : ""}${esc(v)}`).join(", ");
+        const net = L.net_usd == null ? "" : L.net_usd >= 0 ? `saves <b>${usd6(L.net_usd)}</b>` : `costs <b>${usd6(-L.net_usd)}</b> more`;
+        const nums = `Context ${(L.context_tokens || 0).toLocaleString()} tok: stay reads ${usd6(st.context_usd)} from cache, ` +
+            `${esc(bareName((byId[to.model] || {}).name || to.model || "the alternative"))} pays ${usd6(L.transport_usd)} to port it` +
+            `${to.cached_tokens ? ` (${to.cached_tokens.toLocaleString()} still cached there)` : ""}` +
+            `${to.return_usd ? `, ${usd6(to.return_usd)} to come back` : ""} · switching ${net} per call (${esc(L.basis)}, ${esc(L.horizon_turns)} turns)` +
+            `${parts ? ` · ${parts} = <b>${esc(sc.total)}</b> vs ${esc(sc.threshold)}` : ""}.`;
+        return `<p class="cl-why">${icon("route")}<span>${nums}</span></p>`;
+    }
     const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
         return `<tr class="cl-row${chooserOpen === x.id ? " open" : ""}" data-logid="${x.id}">
             <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
             <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
-            <td>${esc(x.category || "—")}${x.complexity ? `<small>${esc(x.complexity)}</small>` : ""}</td>
+            ${taskCell(x)}
             <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}</td>
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
@@ -2521,7 +2558,7 @@
         try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
         const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
         const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
-        det.innerHTML = `<td colspan="9">${modeLine}${why}${fitInfoLine(r.fit)}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        det.innerHTML = `<td colspan="9">${modeLine}${triageLines(r.triage)}${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {

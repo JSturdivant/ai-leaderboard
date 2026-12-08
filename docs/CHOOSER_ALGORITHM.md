@@ -36,6 +36,30 @@ offer, decide stay/switch, pick the reasoning level. A few ms on the full market
   multimodal, enterprise}, top task type, confidence `c ∈ [0,1]` (top task posterior; 0 for an empty request),
   complexity `low|medium|high` and score `κ ∈ [0,1]`, needs (tools, vision, long context), expected answer tokens `o`.
 
+  **Ask first** (`triage.classify_call`). The ask is `prompt`, else the latest run of user messages. Before anything
+  else the triage decides how much the earlier conversation matters to *this* ask, from cues in the ask itself:
+
+  | Cue in the ask | Δ dependence |
+  |---|---|
+  | refers back ("that", "the error above", "as before", "it") | +0.45 … +0.8 |
+  | continues ("now", "also", "next", "and then") / acts on something earlier ("fix it", "rename that") | +0.45 each |
+  | names a definite or numbered artifact ("the function", "step 3") | +0.2 |
+  | shares identifiers with the conversation (file names, symbols) | +0.35 … +0.6 |
+  | word overlap with the conversation (ratio r) | +0.25·r |
+  | very short (≤ 3 / ≤ 7 words) | +0.4 / +0.15 |
+  | changes the subject ("unrelated:", "new question") | −0.7 |
+  | a new self-contained thing ("write a …", ≥ 5 words) | −0.35 |
+  | brings its own code, or ≥ 120 words | −0.25 |
+  | a greeting | −0.2 |
+
+  Starting at 0.2, the score maps to a **context weight** `d`: *independent* (< 0.25) → 0–0.1, *related* → 0.1–0.7,
+  *dependent* (≥ 0.6) → 1 (equal to the ask). Evidence is capped per scope (60 units): the ask at full weight, the
+  earlier conversation × `d`, the current turn's tool loop × 0.6, then renormalised to 60. Signals (code, traces,
+  tools) are scaled by their scope's weight, and the complexity features blend `ask + d·context + 0.3·tool loop`. So
+  "write a loop that lists every year since 100 AD" in the middle of a hard refactor triages as a *low*-complexity
+  code task, and "fix it" inherits the session's difficulty. `triage.scope` in the response shows the ask, `d`, the
+  label and the reasons. `/v1/rank` keeps the whole-text classification.
+
 ## 1. Hard filters
 
 A model offer `m` (cheapest channel through the allowed providers, horizon-priced) is dropped if any holds:
@@ -47,8 +71,10 @@ A model offer `m` (cheapest channel through the allowed providers, horizon-price
   session budget caps it: `max_cost_per_request ← min(max_cost_per_request, session_budget − session_spend)`;
   blended / input / output $/M caps; `free`;
 * `min_reliability`, `min_performance`, missing benchmark data;
-* **auto quality floor** (guard rail, automatic weights only): `P_m < f · P*` with `f` = 0.60 / 0.75 / 0.85 for
-  low / medium / high complexity (`P*` defined in §3).
+* **auto quality floor**: `P_m < f · P*` with `f` = 0.60 / 0.75 / 0.85 for low / medium / high complexity (`P*`
+  defined in §3). The Chooser applies it under any weights (`quality_gate`), so a cost-heavy mode can never switch to a
+  model that is plainly not up to the ask; the incumbent is exempt, so staying is always possible. `/v1/rank` applies
+  it with automatic weights only.
 
 ## 2–3. Mode fit and request fit
 
@@ -109,12 +135,29 @@ next:      x_{t+1} = prompt_t + o,  cache_avail_{t+1} = prompt_t,  n_{t+1} = tok
 ```
 
 `cache_avail_1` = the warm prefix for the incumbent (its cache is warm while `seconds_since_last_request < TTL` and
-the prefix ≥ 1024 tokens), 0 for every other model. So the **switching cost** — rebuilding the cache elsewhere at full
+the prefix ≥ 1024 tokens), and for a model listed in `metadata.model_caches` (a cache the session left there earlier)
+its `cached_tokens`, capped at the prefix, while that entry's age is under the vendor's TTL
+(`cache.ttl_seconds_by_vendor`, default 300 s); 0 for every other model. So the **switching cost** — rebuilding the cache elsewhere at full
 input price plus any write premium — is inside every alternative's cost. Horizon `H` = `options.horizon_turns`, else
 5 for a conversation, 1 for a one-shot. `C_m = Σ_{t≤H} cost_t` on the cheapest channel (long-context tiers applied).
 
-**Cost score** (log scale across the paid candidates, cheapest = 100, free = 100):
+**Cost score.** `/v1/rank` (relative): log scale across the paid candidates, cheapest = 100, free = 100,
 `S_m = 100 · (ln C_max − ln C_m) / (ln C_max − ln C_min)`.
+
+The Chooser (`cost_scale: "anchored"`) anchors it to staying, so a candidate's cost score depends only on it and the
+incumbent `i`, never on which other models happen to be in the market:
+
+```
+S_m = clamp(50 − 25 · log10(ρ_m), 0, 100)          ρ_i = 1  (staying scores 50; 10× cheaper +25, 10× dearer −25)
+ρ_m = min(hop_m, move_m)                            basis = whichever is smaller
+hop_m  = (cost_1,m + return_m) / cost_1,i           one call there, then back
+move_m = C_m / C_i                                  the session moves (context ported once, cached there after)
+return_m = r · (in_i + max(0, cw_i − in_i) − cr_i)  re-syncing i afterwards; 0 if i has no cache or H = 1
+r = n + o        if i's cache survives the hop (warm, and TTL − age > the hop's duration ≈ ttft + (o + θ)/tps)
+r = prompt + o   otherwise (the whole conversation is re-sent)
+```
+
+With no eligible incumbent, `ρ_m = C_m / geomean(C)` over the paid candidates (`basis: "reference"`).
 
 **Speed score** (absolute, log scale; matches the market latency index for a 500-token answer):
 
@@ -148,6 +191,22 @@ g = options.min_switch_gain (default 2); inside a tool loop (api_call_index > 1)
 ```
 
 Both scores already include the warm-cache advantage of `i`. No incumbent or default → `choose` the top result.
+
+**The ledger** (`switching.ledger`, and the plain-words `reason`) puts the decision in dollars, for the incumbent and
+the best alternative `a`: the context priced on `i` (cached tokens × `cr_i`) against porting it to `a` (its uncached
+tokens × (`in_a` + write premium), minus anything `a` still holds from earlier), each call's cost, `return_usd`, the
+net per call over the horizon (`net_usd` = stay − switch, positive = switching saves), quality against the target and
+floor, and the weighted parts of the score gap (`quality`, `cost`, `speed`, …) against the threshold:
+
+> Stay on coder/pro: the 88,793-token conversation is read from its cache (88,793 tokens at $0.1/M) for ≈$0.0089;
+> this call ≈$0.012. Switch to small/coder: porting the conversation costs ≈$0.0089 (88,793 tokens at $0.1/M); this
+> call ≈$0.0092. Net: switching saves ≈$0.011 (78.1%) per call over 5 turns (the session moves). Quality 72.8 vs
+> 89.5; this ask needs about 77.1 (floor 57.5). Weighted by the mode: quality -2.0, cost +11.6 = +9.5 vs threshold 2,
+> so switch.
+
+(`app/tests/test_chooser_switch_math.py`: an easy ask after 30 hard turns, a cost-heavy mode. The same file has the
+other cases: a hard ask on a cheap incumbent moving up under a quality-heavy mode, a slightly better model that loses
+to a long warm context but wins once it is cold, and a return to a model that still holds the conversation.)
 Nothing passes → `none` (keep what you have). The response also reports the breakeven turn of switching and the
 cheapest near-equivalent (performance within 2 points) for cost alone.
 
@@ -191,6 +250,21 @@ and θ = 0. The same level prices the incumbent and default baselines.
 | `sufficiency.best_performance`, `best_performance_model` | P* and the model that has it (after the hard filters). |
 | `sufficiency.savings_vs_best_usd` | Cost of the best-performance model minus the chosen one's, this request (incl. reasoning). |
 | `sufficiency.horizon_savings_vs_best_usd` | The same over the horizon. |
+
+`triage` — the classification behind the decision: `scope` (`mode: "ask_first"`, `ask_preview`, `ask_chars`,
+`context_weight`, `dependence` = `no_context|independent|related|dependent`, `dependence_score`, `reasons`,
+`context_messages`, `turn_messages`, `in_tool_loop`, `turn_weight`), `task_types` (top posteriors), `confidence`,
+`category`, `complexity`, `complexity_score`, `complexity_drivers` (`words`, `cues`, `constraints`, `code`,
+`hard_task_share`), `signals` (each with its `scope` and `weight`), `needs`, `dimensions`, `language`,
+`suggested_output_tokens`, `cached`.
+
+`switching` — `null` without an incumbent, else `recommendation`, `decision`, `best_alternative`, `score_gain`,
+`threshold`, `breakeven_turn`, `cheaper_equivalent`, `cache`, and `ledger`: `basis` (`hop|move`), `horizon_turns`,
+`context_tokens`, `new_tokens`, `output_tokens`, `stay` {`model`, `cached_tokens`, `cache_read_per_m`, `input_per_m`,
+`context_usd`, `call_usd`, `horizon_usd`}, `switch` {the same, plus `write_premium_per_m`, `return_usd`},
+`transport_usd`, `context_delta_usd`, `stay_usd`, `switch_usd`, `net_usd`, `net_percent`, `quality` {`current`,
+`alternative`, `target`, `floor`, `alternative_meets_target`}, `score` {weighted parts, `total`, `threshold`},
+`summary`. Each result's `cost` adds `basis`, `vs_stay` (ρ) and `return_usd`.
 
 Also: `cost.breakdown.reasoning` and `cost.tokens.reasoning` (thinking tokens, now part of
 `cost.expected_request_usd`, ranking and cost caps); `reasoning.expected_usd` equals `cost.reasoning_usd`.
