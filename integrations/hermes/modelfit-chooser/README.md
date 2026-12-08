@@ -39,7 +39,8 @@ Models app.
 * **Modes** (new in 1.2): the workspace's Chooser modes are synced from `GET /v1/choose/modes` in a background thread
   (every `poll_seconds`, ETag, cached in `.cache/modes.json` for offline starts). Do nothing and the server applies the
   workspace default mode. In a chat: `/chooser coding` or `/chooser mode coding`, `/chooser modes` (list), `/chooser
-  default` (back), `/chooser set tradeoff.cost=0.6 ...` and `/chooser save <name> [note] [--overwrite]` (saves your
+  default` (back), `/chooser tradeoff 50/30/20` (soft performance / cost / latency priorities; `cost=60`, presets,
+  `auto`, `reset`, `--save` to keep it in the mode), `/chooser set key=value ...` and `/chooser save <name> [note] [--overwrite]` (saves your
   session's settings as a new mode and switches to it). The agent has the same through the `chooser_preferences` tool.
   Subcommands (`explain`, `show`, `set`, ...) always win over a mode with the same name.
 * **Updates:** once a day the plugin checks `GET /v1/choose/client`. With `auto_update` (the installer's default) a

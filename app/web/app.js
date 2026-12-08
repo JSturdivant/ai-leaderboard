@@ -633,8 +633,9 @@
     let MODES = null;                    // GET /api/chooser/modes: {default_mode, data: [mode]}
     const CH = {};                       // editable drafts per mode name
     const EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
-    const TR_KEYS = [["performance", "Performance"], ["cost", "Cost"], ["speed", "Speed"]];
+    const TR_KEYS = [["performance", "Performance"], ["cost", "Cost"], ["speed", "Latency"]];
     const TR_PRESETS = [["Quality", 80, 10, 10], ["Balanced", 50, 30, 20], ["Thrifty", 20, 70, 10], ["Fast", 30, 20, 50]];
+    const TR_DEFAULT = { performance: 50, cost: 30, speed: 20 };
     const modeOf = (name) => (MODES && MODES.data ? MODES.data.find((m) => m.name === name) : null);
     const chRO = () => isGuest();
     const chId = (name, k) => "ch-" + String(name).replace(/[^\w-]/g, "_") + "-" + k;
@@ -680,9 +681,9 @@
     function tradeoffBar(t) {
         if (!t) return `<div class="tbar-auto" title="The Chooser weighs performance, cost and speed by how hard each request looks">Automatic · by task complexity</div>`;
         const p = pctTriple(t);
-        return `<div class="tbar" role="img" aria-label="Performance ${p.performance}%, cost ${p.cost}%, speed ${p.speed}%" title="Performance ${p.performance}% · Cost ${p.cost}% · Speed ${p.speed}%">
+        return `<div class="tbar" role="img" aria-label="Performance ${p.performance}%, cost ${p.cost}%, latency ${p.speed}%" title="Performance ${p.performance}% · Cost ${p.cost}% · Latency ${p.speed}%">
             <i class="tb-p" style="width:${p.performance}%"></i><i class="tb-c" style="width:${p.cost}%"></i><i class="tb-s" style="width:${p.speed}%"></i></div>
-            <div class="tbar-legend"><span><i class="tb-p"></i>Perf ${p.performance}%</span><span><i class="tb-c"></i>Cost ${p.cost}%</span><span><i class="tb-s"></i>Speed ${p.speed}%</span></div>`;
+            <div class="tbar-legend"><span><i class="tb-p"></i>Perf ${p.performance}%</span><span><i class="tb-c"></i>Cost ${p.cost}%</span><span><i class="tb-s"></i>Latency ${p.speed}%</span></div>`;
     }
     function defaultModelText(dm) {
         if (!dm) return `<span class="muted">none yet</span>`;
@@ -705,7 +706,94 @@
     function modeDefaultLine(name) {
         const m = modeOf(name);
         if (!m) return "";
-        return `<div class="ac-default"><span class="lbl">Default model · Hermes alias <code>${esc(name)}</code></span><div class="ad-row">${defaultModelText(m.default_model)}</div>${tradeoffBar(chDraft(name).tradeoff)}</div>`;
+        return `<div class="ac-default"><span class="lbl">Default model · Hermes alias <code>${esc(name)}</code></span><div class="ad-row">${defaultModelText(m.default_model)}</div></div>`;
+    }
+    // — priorities: the soft 3-way tradeoff, edited on the card (the hard price limit is the cap below it) —
+    function triParts(t) { return [["performance", t.performance], ["cost", t.cost], ["speed", t.speed]]; }
+    function triText(t) { return `Performance ${t.performance}%, cost ${t.cost}%, latency ${t.speed}%`; }
+    function triControl(name) {
+        if (!modeOf(name)) return "";
+        const d = chDraft(name), auto = !d.tradeoff, t = d.tradeoff || TR_DEFAULT, ro = chRO();
+        const a = t.performance, b = t.performance + t.cost;
+        const segs = triParts(t).map(([k, v], i) => `<i class="tri-seg tb-${k[0]}" data-triseg="${k}" style="width:${v}%"><span>${v >= 16 ? `${TR_KEYS[i][1]} ${v}%` : v >= 7 ? `${v}%` : ""}</span></i>`).join("");
+        const handle = (i, pos, label, lo, hi) => `<span class="tri-h" role="slider" tabindex="${auto || ro ? -1 : 0}" data-trih="${i}" style="left:${pos}%"
+            aria-label="${label}" aria-valuemin="${lo}" aria-valuemax="${hi}" aria-valuenow="${pos}" aria-valuetext="${triText(t)}" ${auto || ro ? 'aria-disabled="true"' : ""}></span>`;
+        const presets = TR_PRESETS.map(([l, p, c, sp]) => `<button type="button" class="chip ${!auto && p === t.performance && c === t.cost ? "on" : ""}" data-chpreset="${esc(name)}|${p}|${c}|${sp}" title="Performance ${p}%, cost ${c}%, latency ${sp}%" ${ro ? "disabled" : ""}>${l}</button>`).join("");
+        return `<div class="pri" data-pri="${esc(name)}">
+            <div class="pri-head"><span class="lbl">Priorities</span><span class="pri-hint" title="A soft preference: among the models that pass the limits, how much the Chooser weighs quality, price and response time. It never lets a model past the price limit.">soft · how models within the limits are weighed</span></div>
+            <div class="tri ${auto ? "is-auto" : ""} ${ro ? "is-ro" : ""}" data-tri="${esc(name)}">
+                <div class="tri-track">${auto ? `<span class="tri-auto">Automatic: leans to performance on hard requests, to cost and latency on easy ones</span>` : segs}</div>
+                ${auto ? "" : handle(0, a, "Performance versus cost", 0, b) + handle(1, b, "Cost versus latency", a, 100)}</div>
+            ${auto ? "" : `<div class="tbar-legend" data-trileg>${triParts(t).map(([k, v], i) => `<span><i class="tb-${k[0]}"></i>${TR_KEYS[i][1]} <b data-trilegv="${k}">${v}%</b></span>`).join("")}</div>`}
+            <div class="chip-row tri-presets" aria-label="Priority presets">${presets}<button type="button" class="chip ${auto ? "on" : ""}" data-chautobtn="${esc(name)}" title="Let the Chooser decide per request, by how hard it looks" ${ro ? "disabled" : ""}>Auto</button></div>
+        </div>`;
+    }
+    // Update the control in place (no re-render), so a drag in progress is not interrupted.
+    function updateTri(name) {
+        const box = document.querySelector(`#aliasGrid [data-tri="${CSS.escape(name)}"]`);
+        if (!box) return;
+        const d = chDraft(name);
+        if (!d.tradeoff || box.classList.contains("is-auto")) { box.closest("[data-pri]").outerHTML = triControl(name); return; }
+        const t = d.tradeoff, a = t.performance, b = t.performance + t.cost;
+        triParts(t).forEach(([k, v], i) => {
+            const seg = box.querySelector(`[data-triseg="${k}"]`);
+            if (!seg) return;
+            seg.style.width = v + "%";
+            seg.firstElementChild.textContent = v >= 16 ? `${TR_KEYS[i][1]} ${v}%` : v >= 7 ? `${v}%` : "";
+            const lv = box.parentElement.querySelector(`[data-trilegv="${k}"]`); if (lv) lv.textContent = v + "%";
+        });
+        box.querySelectorAll("[data-trih]").forEach((h) => {
+            const i = +h.dataset.trih, pos = i ? b : a;
+            h.style.left = pos + "%"; h.setAttribute("aria-valuenow", pos); h.setAttribute("aria-valuetext", triText(t));
+            h.setAttribute("aria-valuemin", i ? a : 0); h.setAttribute("aria-valuemax", i ? 100 : b);
+        });
+        box.closest("[data-pri]").querySelectorAll("[data-chpreset]").forEach((c) => { const [, p, cc] = c.dataset.chpreset.split("|"); c.classList.toggle("on", +p === a && +cc === t.cost); });
+    }
+    // Move boundary i (0: performance|cost, 1: cost|latency) to pos (0-100).
+    function setTriBoundary(name, i, pos) {
+        const d = chDraft(name), t = d.tradeoff || (d.tradeoff = { ...TR_DEFAULT });
+        let a = t.performance, b = t.performance + t.cost;
+        pos = Math.round(Math.max(0, Math.min(100, pos)));
+        if (i === 0) a = Math.min(pos, b); else b = Math.max(pos, a);
+        d.tradeoff = { performance: a, cost: b - a, speed: 100 - b };
+    }
+    function bindTri(grid) {
+        let drag = null;
+        const posOf = (track, x) => { const r = track.getBoundingClientRect(); return ((x - r.left) / r.width) * 100; };
+        grid.addEventListener("pointerdown", (e) => {
+            const box = e.target.closest("[data-tri]");
+            if (!box || box.classList.contains("is-auto") || box.classList.contains("is-ro") || e.button !== 0) return;
+            const name = box.dataset.tri, t = chDraft(name).tradeoff, track = box.querySelector(".tri-track");
+            const x = posOf(track, e.clientX), a = t.performance, b = t.performance + t.cost;
+            const h = e.target.closest("[data-trih]");
+            const i = h ? +h.dataset.trih : (a === b ? (x < a ? 0 : 1) : (Math.abs(x - a) <= Math.abs(x - b) ? 0 : 1));
+            drag = { name, i, track, id: e.pointerId };
+            box.setPointerCapture(e.pointerId); box.classList.add("dragging");
+            const hh = box.querySelector(`[data-trih="${i}"]`); if (hh) hh.focus({ preventScroll: true });
+            setTriBoundary(name, i, x); updateTri(name); lastSliderInput = Date.now();
+            e.preventDefault();
+        });
+        grid.addEventListener("pointermove", (e) => {
+            if (!drag || e.pointerId !== drag.id) return;
+            setTriBoundary(drag.name, drag.i, posOf(drag.track, e.clientX)); updateTri(drag.name); lastSliderInput = Date.now();
+        });
+        const end = (e) => {
+            if (!drag || e.pointerId !== drag.id) return;
+            const box = grid.querySelector(`[data-tri="${CSS.escape(drag.name)}"]`); if (box) box.classList.remove("dragging");
+            chDirty(drag.name); drag = null;
+        };
+        grid.addEventListener("pointerup", end); grid.addEventListener("pointercancel", end);
+        grid.addEventListener("keydown", (e) => {
+            const h = e.target.closest("[data-trih]");
+            if (!h || h.getAttribute("aria-disabled") === "true") return;
+            const name = h.closest("[data-tri]").dataset.tri, i = +h.dataset.trih, t = chDraft(name).tradeoff;
+            const cur = i ? t.performance + t.cost : t.performance;
+            const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 }[e.key];
+            let next = step !== undefined ? cur + step : e.key === "Home" ? 0 : e.key === "End" ? 100 : null;
+            if (next === null) return;
+            e.preventDefault();
+            setTriBoundary(name, i, next); updateTri(name); chDirty(name);
+        });
     }
     function refreshModeMarks() {
         document.querySelectorAll("#aliasGrid .alias-card").forEach((card) => {
@@ -714,6 +802,7 @@
             if (h) h.innerHTML = modeHead(name);
             if (s) s.innerHTML = modeStar(name);
             if (d) d.innerHTML = modeDefaultLine(name);
+            const pr = card.querySelector("[data-modepri]"); if (pr) pr.innerHTML = triControl(name);
         });
     }
 
@@ -744,9 +833,7 @@
         return `<div class="ch-panel" data-chpanel="${esc(name)}">
             <div class="tune-head"><b>${icon("route")} Chooser</b><span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
             ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
-            <fieldset class="ch-set"><legend>Performance / cost / speed</legend>
-                <p class="w-hint">How the Chooser trades quality against price and latency among the models that fit. The three always add up to 100%.</p>
-                ${tradeoffRows(name)}</fieldset>
+            <p class="w-hint">Priorities (performance / cost / latency) are set on the card above; the price limit is the cap under them.</p>
             <fieldset class="ch-set"><legend>Constraints</legend>
                 <div class="ch-grid">${chipsField(name, "models", "Only these models", "model", "model id…")}${chipsField(name, "exclude_models", "Never these models", "model", "model id…")}
                 ${chipsField(name, "vendors", "Only these vendors", "vendor", "e.g. anthropic")}${chipsField(name, "exclude_vendors", "Never these vendors", "vendor", "e.g. x-ai")}
@@ -827,12 +914,12 @@
         const d = chDraft(name), t = d.tradeoff || { performance: 50, cost: 30, speed: 20 }, auto = !d.tradeoff;
         const box = card.querySelector(`[data-chtrrows]`);
         TR_KEYS.forEach(([k, l]) => {
-            const inp = card.querySelector(`[data-chtr="${CSS.escape(name)}|${k}"]`), val = box.querySelector(`[data-chtrval="${k}"]`);
+            const inp = card.querySelector(`[data-chtr="${CSS.escape(name)}|${k}"]`), val = box && box.querySelector(`[data-chtrval="${k}"]`);
             if (inp) { inp.value = t[k]; inp.disabled = auto || chRO(); inp.setAttribute("aria-valuetext", `${l} ${t[k]} percent`); }
             if (val) val.textContent = t[k] + "%";
         });
         const a = card.querySelector("[data-chauto]"); if (a) a.checked = auto;
-        const dm = card.querySelector("[data-modedm]"); if (dm) dm.innerHTML = modeDefaultLine(name);
+        const pr = card.querySelector("[data-modepri]"); if (pr) pr.innerHTML = triControl(name);
     }
     function addChip(box, raw) {
         const name = box.dataset.chname, key = box.dataset.chkey, kind = box.dataset.kind;
@@ -926,6 +1013,11 @@
             const box = t.closest(".chips-in"), name = box.dataset.chname, list = chDraft(name).constraints[box.dataset.chkey], i = list.indexOf(t.dataset.chdel);
             if (i >= 0) list.splice(i, 1);
             t.parentElement.remove(); chDirty(name); return true;
+        }
+        if (t.dataset.chautobtn) {
+            const name = t.dataset.chautobtn, d = chDraft(name);
+            if (d.tradeoff) { d._last = { ...d.tradeoff }; d.tradeoff = null; } else d.tradeoff = d._last || { ...TR_DEFAULT };
+            syncTradeoffUI(name); chDirty(name); return true;
         }
         if (t.dataset.chpreset) {
             const [name, p, c, s] = t.dataset.chpreset.split("|");
@@ -1227,7 +1319,8 @@
         return `<div class="card alias-card ${P.dim === "alias:" + name ? "viewing" : ""}" data-alias="${esc(name)}">
             <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}<span class="mode-badges" data-modehead>${modeHead(name)}</span></div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div><span data-modestar>${modeStar(name)}</span></div>
             <div data-modedm>${modeDefaultLine(name)}</div>
-            <div class="ac-cost">${capUI}${slider}</div>
+            <div data-modepri>${triControl(name)}</div>
+            <div class="ac-cost"><div class="pri-head"><span class="lbl">Price limit</span><span class="pri-hint" title="A hard limit on the blended price per million tokens. Models outside it are never chosen, whatever the priorities say.">hard · never exceeded · blended $/M</span></div>${capUI}${slider}</div>
             <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             ${weightsDetails(name)}
             <div class="ac-foot"><button class="btn btn-ghost" data-tune="${esc(name)}" aria-expanded="${!!P.wOpen[name]}">${icon("sliders")}Tune</button>
@@ -2269,6 +2362,7 @@
     const usd6 = (v) => (v == null ? "—" : "$" + (Math.abs(v) < 0.01 ? v.toFixed(5) : v.toFixed(4)));
     const installCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key ${cloud() ? "mf_live_…" : "local"}`;
     const CHAT_CMDS = [["/chooser", "status and savings for this session"], ["/chooser <mode>", "use a mode, e.g. /chooser coding"], ["/chooser modes", "list the modes and the default"], ["/chooser default", "back to the default mode"],
+        ["/chooser tradeoff 50/30/20", "performance / cost / latency priorities (--save keeps them in the mode)"],
         ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"],
         ["/chooser disable", "turn it off in this profile"], ["/chooser uninstall", "remove it from this profile"]];
     const chatMessage = (cmd, once) => `Please install the League of Models Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
@@ -2529,6 +2623,7 @@
             scheduleSave(); refreshAlias(name, { skipSlider: true }); redrawChartsSoon();
         });
         $("aliasGrid").addEventListener("click", chClick);
+        bindTri($("aliasGrid"));
         $("aliasGrid").addEventListener("keydown", chKey);
         $("aliasGrid").addEventListener("change", (e) => {
             const t = e.target;

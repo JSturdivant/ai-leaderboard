@@ -59,12 +59,16 @@ Per-dimension benchmark score `s_m,d ∈ [0,100]`. For a mix `w` over D, perform
 
 ```
 divergence  δ = 1 − Σ_d min(p_d, r_d)                          (total variation distance, 0 = same, 1 = disjoint)
-request weight α = min(0.85, c · (0.30 + 0.60 · δ))
+request weight α = min(0.85, c · (0.30 + 0.60 · δ))      implicit prior (a Picks profile)
+               α = min(0.25, c · 0.30)                   mode (named in the request, or the workspace default)
 blended mix  b = normalise((1 − α) · p + α · r)
 ```
 
-A confident request that matches the mode refines it a little (α ≈ 0.3·c); a confident request that clearly differs
-leads (α up to 0.85), but the mode always keeps ≥ 15 %. Empty request (c = 0) → b = p. No prior → b = r. An explicit
+A mode is the caller's statement of the task, so the request only nudges it: it keeps ≥ 75 % of the mix and divergence
+adds nothing (an agent loop full of tool output reads as "agentic" and used to outvote a Coding mode). For a profile's
+implicit prior, a confident request that matches refines it a little (α ≈ 0.3·c) and one that clearly differs leads
+(α up to 0.85), but the prior always keeps ≥ 15 %. Benchmark coverage (a model needs data for ≥ 50 % of the mix) is
+judged on `p`, not `b`: a model is not dropped for lacking data on a dimension only the request added. Empty request (c = 0) → b = p. No prior → b = r. An explicit
 request `performance` → b = that mix (`mix_basis: "request"`).
 
 **Sufficiency target.** `P* = max_m P_m(b)` over the candidates left after §1 (before the floor). Required share `q`:

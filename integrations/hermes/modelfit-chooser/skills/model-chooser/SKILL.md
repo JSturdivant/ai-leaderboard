@@ -28,6 +28,10 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back.
   `/chooser save <name> [note]` saves this session's current settings as a new mode (add `--overwrite` to replace one)
   and switches to it.
+- **Priorities:** `/chooser tradeoff` shows how performance, cost and latency are weighed; `/chooser tradeoff 50/30/20`,
+  `/chooser tradeoff cost=60` (the others rebalance), a preset (`quality`, `balanced`, `thrifty`, `fast`), `auto` or
+  `reset` change it for this session; `--save` stores it in the active mode. These are soft; the price cap
+  (`constraints.max_blended_cost`) is a hard limit and is never exceeded. With the tool: action=tradeoff.
 - **Preferences for this session only:** `/chooser set tradeoff.cost=0.6 options.reasoning_effort=low` changes single
   settings (`weights.*`, `constraints.*`, `options.*`, `tradeoff.*`), `/chooser show` shows what applies and why, and
   `/chooser clear` drops the session's overrides. They end with the session.

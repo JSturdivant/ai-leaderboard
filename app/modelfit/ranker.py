@@ -57,6 +57,7 @@ CTX_LO, CTX_HI = 8_000, 2_000_000
 
 # request fit: how much the triage's mix moves a mode's prior mix (docs/CHOOSER_ALGORITHM.md, "Mix blending")
 BLEND_BASE, BLEND_DIVERGENCE, BLEND_MAX = 0.3, 0.6, 0.85
+BLEND_EXPLICIT_MAX = 0.25  # an explicitly selected mode keeps at least 75% of the mix
 # sufficiency: required share of the best eligible performance
 SUFF_AUTO_BASE, SUFF_AUTO_COMPLEXITY, SUFF_AUTO_TASK, SUFF_AUTO_TOOLS, SUFF_AUTO_UNCERTAIN = 0.80, 0.15, 0.03, 0.02, 0.05
 SUFF_MIN, SUFF_MAX_AUTO = 0.70, 0.98
@@ -136,7 +137,7 @@ def parse(body):
         raise RankError("body", "expected a JSON object")
     known = {"prompt", "messages", "task", "weights", "performance", "limits", "filters", "expected_output_tokens",
              "input_tokens", "prefix_tokens", "tools", "response_format", "limit", "dedupe", "explain", "current_model",
-             "cache", "min_switch_gain", "performance_prior", "sufficiency"}
+             "cache", "min_switch_gain", "performance_prior", "performance_prior_explicit", "sufficiency"}
     unknown = sorted(set(body) - known)
     if unknown:
         raise RankError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(known))})")
@@ -186,6 +187,7 @@ def parse(body):
     req["weights"] = weights
     req["performance"] = _mix(body.get("performance"), "performance")
     req["performance_prior"] = _mix(body.get("performance_prior"), "performance_prior")
+    req["performance_prior_explicit"] = _bool(body.get("performance_prior_explicit"), "performance_prior_explicit") is True
     req["sufficiency"] = parse_sufficiency(body.get("sufficiency"))
 
     lim = body.get("limits") or {}
@@ -293,7 +295,9 @@ def resolve_weights(req, tri):
         mix = _norm_mix(mix_src)
     elif prior:
         mix_basis = "blend"
-        mix, fit["request_weight"], fit["divergence"] = blend_mix(prior, request_mix, tri.get("confidence") or 0.0)
+        explicit = bool(req.get("performance_prior_explicit"))
+        mix, fit["request_weight"], fit["divergence"] = blend_mix(prior, request_mix, tri.get("confidence") or 0.0, explicit)
+        fit["prior_explicit"] = explicit
     else:
         mix_basis = "triage"
         mix = request_mix
@@ -306,12 +310,17 @@ def _norm_mix(m):
     return {d: round(float(m[d]) / z, 4) for d in DIMENSIONS if m.get(d) and m[d] > 0}
 
 
-def blend_mix(prior, request_mix, confidence):
+def blend_mix(prior, request_mix, confidence, explicit=False):
     """Mode fit + request fit. The prior (a mode's mix) is moved toward the triage's mix by
     alpha = min(BLEND_MAX, confidence * (BLEND_BASE + BLEND_DIVERGENCE * divergence)), divergence = total variation
-    distance between the two mixes (0 = same, 1 = disjoint). Returns (mix, alpha, divergence)."""
+    distance between the two mixes (0 = same, 1 = disjoint). A mode the caller picked explicitly (`explicit`) is the
+    caller's statement of the task, so the triage only nudges it: alpha = confidence * BLEND_BASE, capped at
+    BLEND_EXPLICIT_MAX, with no divergence boost. Returns (mix, alpha, divergence)."""
     div = max(0.0, 1.0 - sum(min(prior.get(d, 0.0), request_mix.get(d, 0.0)) for d in DIMENSIONS))
-    alpha = max(0.0, min(BLEND_MAX, float(confidence) * (BLEND_BASE + BLEND_DIVERGENCE * div)))
+    if explicit:
+        alpha = max(0.0, min(BLEND_EXPLICIT_MAX, float(confidence) * BLEND_BASE))
+    else:
+        alpha = max(0.0, min(BLEND_MAX, float(confidence) * (BLEND_BASE + BLEND_DIVERGENCE * div)))
     mix = {d: (1 - alpha) * prior.get(d, 0.0) + alpha * request_mix.get(d, 0.0) for d in DIMENSIONS}
     return _norm_mix(mix), round(alpha, 3), round(div, 3)
 
@@ -439,6 +448,7 @@ def rank(snapshot, req, tri=None):
     t0 = time.time()
     tri = tri or triage_mod.classify(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
     weights, mix, basis = resolve_weights(req, tri)
+    cover_mix = basis["fit"]["prior_mix"] if basis["performance_mix"] == "blend" else None
     f, lim = req["filters"], req["limits"]
     cache_cfg = snapshot["config"].get("cache") or {}
     plan = conversation_plan(req, tri, cache_cfg, snapshot)
@@ -511,7 +521,12 @@ def rank(snapshot, req, tri=None):
         if f["min_reliability"] is not None and (rel is None or rel < f["min_reliability"]):
             drop("below_min_reliability"); continue
         cat = {d: (m["scores"].get(d) or {}).get("s") for d in DIMENSIONS}
-        perf, share = sc.fit_score(cat, mix, 0.5, (snapshot["config"].get("scoring") or {}).get("priors"))
+        priors = (snapshot["config"].get("scoring") or {}).get("priors")
+        if cover_mix is not None:  # judge data coverage on the mode's dimensions, not ones the request blend added
+            _, prior_share = sc.fit_score(cat, cover_mix, 0.0)
+            perf, share = sc.fit_score(cat, mix, 0.0, priors) if prior_share >= 0.5 else (None, prior_share)
+        else:
+            perf, share = sc.fit_score(cat, mix, 0.5, priors)
         if "performance" in weights and perf is None:
             drop("insufficient_benchmark_data"); continue
         if f["min_benchmark_coverage"] is not None and share < f["min_benchmark_coverage"]:

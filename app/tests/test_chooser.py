@@ -5,7 +5,7 @@ import copy
 import time
 import unittest
 
-from modelfit import chooser
+from modelfit import chooser, ranker
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -411,14 +411,36 @@ class ModeTests(unittest.TestCase):
         same = run_modes(self.snap, {"messages": CODE, "mode": "Coding"})["fit"]
         other = run_modes(self.snap, {"messages": CHAT, "mode": "Coding"})["fit"]
         self.assertLess(same["divergence"], other["divergence"])
-        self.assertLess(same["request_weight"], other["request_weight"])
-        self.assertGreater(other["request_weight"], 0.5)                      # clearly different: the request leads
-        self.assertLessEqual(other["request_weight"], 0.85)                   # but the mode stays the prior
-        self.assertGreater(other["blended_mix"]["chat"], 0.2)
-        self.assertGreater(other["blended_mix"]["coding"], other["request_mix"]["coding"])
+        # a mode the caller picked is their statement of the task: the request nudges it, never outvotes it
+        self.assertGreater(other["request_weight"], 0)
+        self.assertLessEqual(other["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertLessEqual(same["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertGreater(other["blended_mix"]["chat"], 0)
+        self.assertGreater(other["blended_mix"]["coding"], 0.5)
         self.assertAlmostEqual(sum(other["blended_mix"].values()), 1.0, places=2)
         empty = run_modes(self.snap, {"mode": "Coding"})["fit"]                # nothing to classify: the mode alone
         self.assertEqual((empty["request_weight"], empty["blended_mix"]), (0.0, {"coding": 0.75, "agentic": 0.25}))
+
+    def test_blend_mix_explicit_vs_implicit(self):
+        prior, req = {"coding": 1.0}, {"chat": 1.0}
+        _, implicit, _ = ranker.blend_mix(prior, req, 1.0)
+        _, explicit, _ = ranker.blend_mix(prior, req, 1.0, explicit=True)
+        self.assertGreater(implicit, 0.5)                                     # a prior nobody picked: the request leads
+        self.assertEqual(explicit, ranker.BLEND_EXPLICIT_MAX)
+
+    def test_coverage_is_judged_on_the_mode_mix(self):
+        """A model with data only for the mode's dimensions is not dropped for lacking ones the request blend added."""
+        snap = copy.deepcopy(self.snap)
+        for m in snap["models"]:
+            if m["id"] == "frontier/max":
+                m["scores"] = {"coding": m["scores"].get("coding") or {"s": 90}}
+        # an alias profile's mix is an implicit prior, so a chat request pulls the blend far from coding
+        r = run(snap, {"messages": CHAT, "profile": "coder", "options": {"alternatives": 10}},
+                profiles={"coder": {"weights": {"coding": 1}}})
+        self.assertLess(r["fit"]["blended_mix"]["coding"], 0.5)
+        self.assertNotIn("frontier/max", [x.get("model") for x in r.get("excluded_models") or []])
+        names = [r["model"]] + [a["model"] for a in r.get("alternatives") or []]
+        self.assertIn("frontier/max", names)
 
 
 class SufficiencyTests(unittest.TestCase):

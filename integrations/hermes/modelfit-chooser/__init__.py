@@ -381,13 +381,17 @@ def save_mode(name, note="", overwrite=False, session_id=None):
     for k, v in (eff["weights"] or {}).items():
         if k in _TRADEOFF_OF:
             tradeoff[_TRADEOFF_OF[k]] = v
-    tradeoff.update(eff["tradeoff"] or {})
+    tradeoff.update({k: v for k, v in (eff["tradeoff"] or {}).items() if k != "auto"})
+    if (eff["tradeoff"] or {}).get("auto"):
+        tradeoff = {}
     body = {"name": name, "note": note or None, "base": base, "performance": eff["performance"] or None,
             "tradeoff": tradeoff or None,
             "constraints": {k: v for k, v in eff["constraints"].items() if v is not None} or None,
             "options": {k: v for k, v in eff["options"].items() if k in _SAVED_OPTIONS} or None,
             "overwrite": True if overwrite else None}
     body = {k: v for k, v in body.items() if v is not None}
+    if (eff["tradeoff"] or {}).get("auto"):
+        body["tradeoff"] = None        # automatic, not the base mode's
     try:
         status, resp = _state["client"].save_mode(body)
     except Exception as e:  # noqa: BLE001
@@ -408,6 +412,151 @@ def save_mode(name, note="", overwrite=False, session_id=None):
     layer["session"].pop("profile", None)
     layer["session"]["chooser_mode"] = saved
     return f"League of Models Chooser: saved mode '{saved}' (based on {base or 'nothing'}) and switched {label} to it."
+
+
+# ── /chooser tradeoff: the soft performance / cost / latency priorities ─────────────────
+TRADEOFF_PRESETS = {"quality": (80, 10, 10), "balanced": (50, 30, 20), "thrifty": (25, 65, 10), "fast": (30, 20, 50)}
+TRADEOFF_FALLBACK = {"performance": 0.5, "cost": 0.3, "speed": 0.2}
+_TRI = ("performance", "cost", "speed")
+TRADEOFF_USAGE = ("usage: /chooser tradeoff · /chooser tradeoff 50/30/20 (performance/cost/latency) · "
+                  "/chooser tradeoff cost=60 [latency=10] · /chooser tradeoff quality|balanced|thrifty|fast · "
+                  "/chooser tradeoff auto · /chooser tradeoff reset · add --save to store it in the active mode")
+
+
+def _norm_tri(t):
+    t = {k: max(0.0, float(t.get(k) or 0)) for k in _TRI}
+    z = sum(t.values())
+    return {k: round(v / z, 4) for k, v in t.items()} if z > 0 else None
+
+
+def _active_server_mode(eff):
+    sync = _state["modes"]
+    name = eff["server_mode"]
+    if name is None or name.lower() == "default":
+        name = sync.default_mode if sync else None
+    return name
+
+
+def current_tradeoff(session_id=None):
+    """(tradeoff {performance, cost, speed} summing to 1, or None = automatic; where it comes from)."""
+    sess, _ = _prefs_target(session_id)
+    eff = rc.effective(_state["config"], SimpleNamespace(prefs=_layer(sess)))
+    own = eff["tradeoff"] or {}
+    if own.get("auto"):
+        return None, "this session (automatic)" if (_layer(sess) or {}).get("tradeoff") else "config.yaml (automatic)"
+    nums = {k: v for k, v in own.items() if k in _TRI}
+    if nums:
+        return _norm_tri(nums), "this session" if (_layer(sess) or {}).get("tradeoff") else "config.yaml"
+    name = _active_server_mode(eff)
+    hit = _state["modes"].find(name) if _state["modes"] and name else None
+    if hit:
+        return (_norm_tri(hit["tradeoff"]) if hit.get("tradeoff") else None), f"mode {hit['name']}"
+    return None, "automatic"
+
+
+def _fmt_tri(t):
+    return ("automatic (leans to performance on hard requests, to cost and latency on easy ones)" if not t else
+            f"performance {round(t['performance'] * 100)}% · cost {round(t['cost'] * 100)}% · latency {round(t['speed'] * 100)}%")
+
+
+def _pct(v):
+    v = str(v).strip().rstrip("%")
+    try:
+        x = float(v)
+    except ValueError:
+        raise rc.PrefError(f"{v!r} is not a number") from None
+    if x < 0 or x > 100:
+        raise rc.PrefError("priorities run from 0 to 100")
+    return x
+
+
+def parse_tradeoff_args(toks, current):
+    """The new tradeoff from /chooser tradeoff's arguments: a dict summing to 1, or "auto"."""
+    if len(toks) == 1 and toks[0].lower() in ("auto", "automatic"):
+        return "auto"
+    if len(toks) == 1 and toks[0].lower() in TRADEOFF_PRESETS:
+        return _norm_tri(dict(zip(_TRI, TRADEOFF_PRESETS[toks[0].lower()])))
+    if len(toks) == 1 and "/" in toks[0]:
+        toks = toks[0].split("/")
+    if len(toks) == 3 and all("=" not in t for t in toks):
+        t = _norm_tri(dict(zip(_TRI, (_pct(x) for x in toks))))
+        if not t:
+            raise rc.PrefError("at least one priority must be above 0")
+        return t
+    given = {}
+    for tok in toks:
+        k, eq, v = tok.partition("=")
+        key = _TRADEOFF_OF.get(k.strip().lower()) or {"perf": "performance", "lat": "speed"}.get(k.strip().lower())
+        if not eq or not key:
+            raise rc.PrefError(f"cannot read {tok!r}\n{TRADEOFF_USAGE}")
+        x = _pct(v)
+        given[key] = x / 100 if x > 1 or str(v).strip().endswith("%") else x
+    if sum(given.values()) > 1 + 1e-9:
+        raise rc.PrefError("the priorities you gave add up to more than 100%")
+    base = current or TRADEOFF_FALLBACK
+    rest = [k for k in _TRI if k not in given]
+    left = 1 - sum(given.values())
+    pool = sum(base[k] for k in rest)
+    out = dict(given)
+    for k in rest:  # the others keep their proportions to each other
+        out[k] = left * (base[k] / pool if pool > 0 else 1 / len(rest))
+    t = _norm_tri(out)
+    if not t:
+        raise rc.PrefError("at least one priority must be above 0")
+    return t
+
+
+def set_tradeoff(rest="", session_id=None):
+    toks = rest.replace(",", " ").split()
+    save = "--save" in toks
+    toks = [t for t in toks if t != "--save"]
+    sess, label = _prefs_target(session_id)
+    cur, src = current_tradeoff(session_id)
+    if not toks and not save:
+        return (f"League of Models Chooser priorities for {label}: {_fmt_tri(cur)} [from {src}].\n"
+                "These are soft: they weigh the models that pass your hard limits (the price cap is never exceeded).\n"
+                + TRADEOFF_USAGE)
+    layer = _layer(sess)
+    if toks and toks[0].lower() == "reset":
+        layer["tradeoff"].clear()
+        for k in [k for k in layer["weights"] if k in _TRADEOFF_OF]:
+            layer["weights"].pop(k)
+        new, src = current_tradeoff(session_id)
+        return f"League of Models Chooser: dropped this session's priorities; now {_fmt_tri(new)} [from {src}]."
+    new = parse_tradeoff_args(toks, cur) if toks else cur
+    if save:
+        return _save_tradeoff(new, sess, label)
+    layer["tradeoff"].clear()
+    layer["tradeoff"].update({"auto": True} if new == "auto" else {**new, "auto": False})
+    for k in [k for k in layer["weights"] if k in _TRADEOFF_OF]:
+        layer["weights"].pop(k)       # a whole tradeoff replaces loose performance/cost/speed weights
+    return (f"League of Models Chooser: priorities {_fmt_tri(None if new == 'auto' else new)} for {label} "
+            "(until it ends; add --save to keep it in the mode). The price cap still applies.")
+
+
+def _save_tradeoff(new, sess, label):
+    eff = rc.effective(_state["config"], SimpleNamespace(prefs=_layer(sess)))
+    if eff["mode_source"] == "local profile":
+        raise rc.PrefError("the active profile lives in config.yaml; edit its tradeoff there")
+    name = _active_server_mode(eff)
+    if not name:
+        raise rc.PrefError("no Chooser mode is active to save into; pick one with /chooser <mode>")
+    body = {"name": name, "base": name, "tradeoff": None if new in ("auto", None) else new, "overwrite": True}
+    try:
+        status, resp = _state["client"].save_mode(body)
+    except Exception as e:  # noqa: BLE001
+        raise rc.PrefError(f"could not reach League of Models ({e!r})") from None
+    if status == 403:
+        raise rc.PrefError("saving modes needs a workspace API key (the beta key cannot)")
+    if status not in (200, 201):
+        err = resp.get("error") if isinstance(resp.get("error"), dict) else {}
+        raise rc.PrefError(f"League of Models refused it (HTTP {status}): {err.get('message') or resp.get('error') or ''}".strip())
+    if _state["modes"]:
+        _state["modes"].refresh(force=True)
+    layer = _layer(sess)
+    layer["tradeoff"].clear()        # the mode carries it now
+    return (f"League of Models Chooser: saved priorities {_fmt_tri(None if new in ('auto', None) else new)} "
+            f"in mode '{resp.get('name') or name}' (every session using it; the price cap is unchanged).")
 
 
 def _profiles():
@@ -458,11 +607,12 @@ def describe(session_id=None):
 
 # ── /chooser command ────────────────────────────────────────────────────────────────
 USAGE = ("usage: /chooser [status|explain|show|modes] · /chooser <mode> · /chooser mode <name> · /chooser default · "
+         "/chooser tradeoff [50/30/20|cost=60|quality|balanced|thrifty|fast|auto|reset] [--save] · "
          "/chooser set key=value ... · /chooser save <name> [note] [--overwrite] · /chooser unset key ... · "
          "/chooser clear · /chooser apply|advise|off · /chooser reset · /chooser disable · /chooser uninstall")
 # subcommands win over a mode of the same name
 RESERVED = {"status", "explain", "show", "set", "unset", "clear", "reset", "apply", "advise", "off", "profiles", "profile",
-            "mode", "modes", "default", "save", "route", "on", "disable", "uninstall"}
+            "mode", "modes", "default", "save", "route", "on", "disable", "uninstall", "tradeoff", "priorities", "priority"}
 
 
 def handle_command(raw_args=""):
@@ -507,6 +657,8 @@ def handle_command(raw_args=""):
             over = "--overwrite" in toks
             toks = [t for t in toks if t != "--overwrite"]
             return save_mode(toks[0] if toks else "", " ".join(toks[1:]), over)
+        if verb in ("tradeoff", "priorities", "priority"):
+            return set_tradeoff(rest)
         if verb == "set":
             return set_prefs(rc.parse_assignments(rest))
         if verb == "unset":
@@ -701,12 +853,17 @@ TOOL_SCHEMA = {
                     "action=modes) or 'default'; action=save_mode saves this session's settings as a new named mode "
                     "for the workspace (only when the user asks). action=set takes settings like "
                     "{\"weights.cost\": 0.7} or {\"constraints.exclude_countries\": \"CN\"} or "
-                    "{\"options.reasoning_effort\": \"high\"} or {\"tradeoff.cost\": 0.6}; action=profile is an alias of "
-                    "mode. Caps and exclusions from config.yaml cannot be loosened."),
+                    "{\"options.reasoning_effort\": \"high\"}; action=profile is an alias of mode. action=tradeoff sets the soft "
+                    "performance/cost/latency priorities, e.g. tradeoff='50/30/20', 'cost=60', 'quality', 'thrifty', "
+                    "'auto' or 'reset' (different from the hard price cap, which is constraints.max_blended_cost); "
+                    "save=true stores it in the active mode (only when the user asks). Caps and exclusions from "
+                    "config.yaml cannot be loosened."),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["show", "modes", "profiles", "mode", "profile", "save_mode", "set", "unset", "clear"]},
+            "action": {"type": "string", "enum": ["show", "modes", "profiles", "mode", "profile", "save_mode", "tradeoff", "set", "unset", "clear"]},
+            "tradeoff": {"type": "string", "description": "For action=tradeoff: '50/30/20' (performance/cost/latency), 'cost=60', a preset (quality, balanced, thrifty, fast), 'auto', 'reset', or empty to show."},
+            "save": {"type": "boolean", "description": "For action=tradeoff: store it in the active mode for every session (only when the user asks)."},
             "mode": {"type": "string", "description": "For action=mode: a mode name, or 'default' (the workspace default)."},
             "profile": {"type": "string", "description": "For action=profile: 'default' or a mode/profile name."},
             "name": {"type": "string", "description": "For action=save_mode: the new mode's name."},
@@ -733,6 +890,8 @@ def chooser_preferences_tool(args, **kw):
             text = list_modes()
         elif action == "mode":
             text = set_mode(str(args.get("mode") or args.get("profile") or ""), sid, "agent")
+        elif action == "tradeoff":
+            text = set_tradeoff(str(args.get("tradeoff") or "") + (" --save" if args.get("save") else ""), sid)
         elif action == "save_mode":
             text = save_mode(str(args.get("name") or ""), str(args.get("note") or ""), bool(args.get("overwrite")), sid)
         elif action == "profile":
@@ -776,7 +935,7 @@ def register(ctx):
     ctx.register_hook("on_session_reset", on_session_reset)
     ctx.register_command("chooser", handler=handle_command,
                          description="League of Models Chooser: status, savings, modes and session preferences.",
-                         args_hint="[status|explain|modes|<mode>|mode <name>|default|save <name>|set k=v|unset k|clear|apply|advise|off|disable|uninstall]")
+                         args_hint="[status|explain|modes|<mode>|mode <name>|default|tradeoff 50/30/20|save <name>|set k=v|unset k|clear|apply|advise|off|disable|uninstall]")
     if hasattr(ctx, "register_tool"):
         try:
             ctx.register_tool(name="chooser_preferences", toolset=PLUGIN_ID, schema=TOOL_SCHEMA,

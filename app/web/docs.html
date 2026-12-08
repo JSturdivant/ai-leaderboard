@@ -49,7 +49,7 @@
        "constraints":{"providers":["openrouter"],"exclude_countries":["CN"]}}'</span></pre></div>
         <table><tr><th>Request field</th><th>Meaning</th></tr>
             <tr><td><code>mode</code></td><td>A Chooser mode by name (any case), <code>default</code> for the workspace's default mode, or <code>none</code> for no mode. Wins over <code>profile</code>. Set in the app under <b>Modes</b>.</td></tr>
-            <tr><td><code>tradeoff</code></td><td><code>{"performance", "cost", "speed"}</code>: how much each counts, normalised to sum 1. Replaces the performance, savings and latency weights; other <code>weights</code> keys are kept.</td></tr>
+            <tr><td><code>tradeoff</code></td><td><code>{"performance", "cost", "speed"}</code>: how much each counts, normalised to sum 1. Replaces the performance, savings and latency weights; other <code>weights</code> keys are kept. <code>"auto"</code> ignores the mode's tradeoff and weighs by request difficulty. Soft priorities, unlike the hard cost caps in <code>constraints</code>.</td></tr>
             <tr><td><code>options.sufficiency</code></td><td><code>auto</code> (default), <code>off</code>, or a number from 0 to 1. How much performance is enough before cost decides: 1 always asks for the best model, <code>off</code> ranks on raw performance.</td></tr></table>
         <table><tr><th>Response field</th><th>Meaning</th></tr>
             <tr><td><code>decision</code></td><td><code>choose</code> (no incumbent given), <code>stay</code>, <code>switch</code>, or <code>none</code> (nothing passes the constraints: keep what you have).</td></tr>
