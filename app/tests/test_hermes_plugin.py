@@ -401,7 +401,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.5.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.6.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -525,6 +525,107 @@ class ModePayloadTests(ModeBase):
         p = plugin._state["client"].payloads[1]
         self.assertNotIn("mode", p)
         self.assertEqual(p["weights"], {"cost": 0.8})
+
+
+class ModeSwitchTests(ModeBase):
+    """Switching modes also moves the session to the new mode's default model: the plugin flags the next call
+    (metadata.mode_changed) and the Chooser does the choosing."""
+
+    def flags(self):
+        return [(p.get("metadata") or {}).get("mode_changed") for p in plugin._state["client"].payloads]
+
+    def test_the_next_call_after_a_mode_switch_is_flagged_once(self):
+        self.make()
+        self.call()
+        out = plugin.handle_command("mode coding")
+        self.assertIn("The next call switches to its default model, qwen/qwen3-coder", out)
+        self.call(n=2)
+        self.call(n=3)
+        self.assertEqual(self.flags(), [None, True, None])                   # a one-call event, not a setting
+        self.assertEqual(plugin._state["client"].payloads[2]["mode"], "Coding")
+
+    def test_every_way_of_switching_modes_flags_the_call(self):
+        self.make()
+        self.call()
+        for i, cmd in enumerate(("coding", "mode cheap", "default", "profile coding"), start=2):
+            plugin.handle_command(cmd)
+            self.call(n=i)
+        self.assertEqual(self.flags(), [None, True, True, True, True])
+        out = json.loads(plugin.chooser_preferences_tool({"action": "mode", "mode": "Coding"}, session_id="s1"))
+        self.assertTrue(out["ok"])
+        self.call(n=6)
+        self.assertTrue(self.flags()[-1])
+
+    def test_going_back_to_the_workspace_default_names_its_default_model(self):
+        self.make()
+        self.call()
+        self.assertIn("default model, acme/alpha", plugin.handle_command("default"))
+
+    def test_a_mode_without_a_default_model_is_still_flagged_but_promises_nothing(self):
+        self.make()
+        self.call()
+        out = plugin.handle_command("cheap")
+        self.assertNotIn("default model", out)
+        self.call(n=2)
+        self.assertTrue(self.flags()[1])                                    # the server says whether there is one
+
+    def test_a_local_profile_has_no_default_model_and_is_not_flagged(self):
+        self.make(cfg={"profiles": {"frugal": {"weights": {"cost": 0.8}}}})
+        self.call()
+        plugin.handle_command("mode frugal")
+        self.call(n=2)
+        self.assertEqual(self.flags(), [None, None])
+
+    def test_the_flag_survives_an_unreachable_chooser_until_a_decision_arrives(self):
+        self.make()
+        self.call()
+        plugin.handle_command("coding")
+        plugin._state["client"].decisions[:] = []                            # the API times out
+        self.call(n=2)
+        plugin._state["client"].decisions.append(decision("qwen/qwen3-coder"))
+        self.call(n=3)
+        self.call(n=4)
+        self.assertEqual(self.flags(), [None, True, True, None])
+
+    def test_advise_mode_recommends_it_and_off_says_nothing(self):
+        self.make()
+        self.call()
+        plugin.handle_command("advise")
+        self.assertIn("Advise mode: the Chooser will recommend its default model, qwen/qwen3-coder", plugin.handle_command("coding"))
+        plugin.handle_command("set mode=off")
+        self.assertNotIn("default model", plugin.handle_command("coding"))
+
+    def test_a_mode_picked_before_any_call_applies_to_the_first_call_of_the_next_session(self):
+        self.make()
+        out = plugin.handle_command("coding")
+        self.assertIn("for the next session", out)
+        self.assertIn("default model, qwen/qwen3-coder", out)
+        self.call(sid="fresh")
+        self.assertEqual(self.flags(), [True])
+        self.assertEqual(plugin._state["client"].payloads[0]["mode"], "Coding")
+        self.assertFalse(plugin._state["pending_mode_changed"])
+        plugin.handle_command("clear")                                       # clearing drops it with the other preferences
+        self.assertFalse(plugin._state["pending_mode_changed"])
+
+    def test_switching_inside_a_tool_loop_chooses_again_even_when_it_is_once_per_turn(self):
+        self.make(cfg={"choose_every_call": False})
+        self.call()
+        self.call(n=2)                                                       # reuses the turn's decision: one request so far
+        self.assertEqual(len(plugin._state["client"].payloads), 1)
+        plugin.handle_command("coding")
+        self.call(n=3)
+        self.assertEqual(self.flags(), [None, True])
+
+    def test_the_payload_is_valid_for_the_server(self):
+        from modelfit import chooser
+        self.make()
+        self.call()
+        plugin.handle_command("coding")
+        self.call(n=2)
+        body = plugin._state["client"].payloads[1]
+        self.assertTrue(body["metadata"]["mode_changed"])
+        req, ctx = chooser.parse(body, modes={"Coding": {"name": "Coding"}}, default_mode=None)
+        self.assertTrue(ctx["mode_changed"])
 
 
 class ModeCommandTests(ModeBase):
@@ -776,13 +877,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.5.0")
+        srv, up = self.setup_update(version="1.6.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
     def test_versions_are_1_5_0(self):
-        self.assertEqual(rc.VERSION, "1.5.0")
-        self.assertIn('version: "1.5.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+        self.assertEqual(rc.VERSION, "1.6.0")
+        self.assertIn('version: "1.6.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"

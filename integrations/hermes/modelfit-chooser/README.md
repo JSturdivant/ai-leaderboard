@@ -36,6 +36,11 @@ Models app.
 * Requires Hermes Agent **0.19+** (`llm_request` middleware). On **OpenRouter** and **Nous Portal** the model and
   reasoning level are switched in place. With other providers the plugin is advisory.
 * Standard library only, no dependencies.
+* **Mode switches move the model** (new in 1.6): `/chooser coding` (or `mode coding`, `default`, or the tool's `mode`
+  action) also moves the session to that mode's default model on its next call. The plugin sends
+  `metadata.mode_changed` once; the Chooser takes the mode's default model outright when it passes the request's
+  constraints, otherwise the usual rules decide and the log says why. See `docs/HERMES.md`, "Switching modes moves
+  the model".
 * **Cache-aware switching** (new in 1.5): the plugin remembers how much of the conversation each model holds in its
   prompt cache and sends it as `metadata.model_caches`, so going back to a model the session left a moment ago re-sends
   only what was added since. A call moved onto a model that caches only with `cache_control` breakpoints (Claude and

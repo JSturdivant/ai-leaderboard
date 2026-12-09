@@ -195,7 +195,7 @@ cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
 ```
-League of Models Chooser v1.5.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.6.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -337,14 +337,32 @@ In a Hermes session (the same works through the `chooser_preferences` tool):
 
 | Command | Effect |
 |---|---|
-| `/chooser <mode>` or `/chooser mode <name>` | Use a workspace mode for this session, e.g. `/chooser coding`. |
+| `/chooser <mode>` or `/chooser mode <name>` | Use a workspace mode for this session, e.g. `/chooser coding`. The session also moves to that mode's default model on its next call (see [Switching modes](#switching-modes-moves-the-model)). |
 | `/chooser modes` | List the workspace's modes, with the default marked. |
-| `/chooser default` | Go back to the workspace default mode. |
+| `/chooser default` | Go back to the workspace default mode, and to its default model. |
 | `/chooser save <name> [note] [--overwrite]` | Save this session's effective settings as a new mode (`POST /v1/choose/modes`) and switch to it. An existing name is refused unless `--overwrite` is given. |
 | `/chooser tradeoff [50/30/20 \| cost=60 \| quality\|balanced\|thrifty\|fast \| auto \| reset] [--save]` | Show or set the soft performance / cost / latency priorities (aliases `priorities`, `priority`). Three numbers set all three; `cost=60` sets one and rebalances the others in proportion; presets are 80/10/10, 50/30/20, 25/65/10 and 30/20/50; `auto` leans by request difficulty; `reset` drops the session's override. `--save` stores it in the active mode for every session. Different from the price cap (`constraints.max_blended_cost`), which is never exceeded. |
 | `/chooser set tradeoff.cost=0.6 options.sufficiency=0.5` | Change the tradeoff or sufficiency for this session. Sufficiency is `auto`, `off`, or a number from 0 to 1 (1 always asks for the best model). |
 
 Subcommands (`show`, `set`, `explain`, and so on) always win over a mode with the same name.
+
+#### Switching modes moves the model
+
+Picking a Chooser mode (`/chooser coding`, `/chooser mode coding`, `/chooser default`, or the tool's `mode` action)
+also moves the session to **that mode's default model** (the `default model` column of `/chooser modes`: the route's
+primary or the pinned model, else the preset's top pick). The command reports which model, and the plugin sends
+`metadata.mode_changed: true` with the next call, once. The Chooser then chooses the default model outright, skipping
+the switch bar and the cache-cost math, because the user asked for it, provided it passes that request's hard filters
+(context window, tools, caps, provider, country). If it does not, or the mode has no default model, the usual rules
+decide and the Chooser log says why (`mode_switch.note`). The call after that is back to the usual rules, so the
+mode's ranking can still move the session on when the default model is a poor fit for the next ask. A local
+`config.yaml` profile has no default model and moves nothing.
+
+The switch happens on the next model call, not at the command, because Hermes 0.19 gives plugins no way to change the
+model outside a request (see [Switching through /model](#switching-through-model)) and because that is where the
+Chooser can check the filters. In `advise` mode the model is recommended, not switched; with the Chooser `off`
+nothing is sent. The flag survives an unreachable Chooser until a decision arrives. A mode picked before the first
+call of a session applies to that session's first call.
 
 The agent has the same actions in the `chooser_preferences` tool: `mode` (with `mode`), `modes`, `save_mode` (with
 `name`, `note`, `overwrite`), and `profile`, `profiles`, `set`, `unset`, `show`, `clear`.
@@ -425,6 +443,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `seconds_since_last_request` | Age of that cache. The cache counts as warm while this is below the provider's TTL (300 s for most, 3600 s for DeepSeek). |
 | `cache_provider` | The upstream that served the last call. Its cache does not transfer to other hosts. |
 | `model_caches` | Caches the session built on *other* models earlier: up to 16 `{"model", "cached_tokens", "seconds_since_last_request", "provider"}`. Each is priced warm while its age is under the vendor's TTL, so returning to a model re-sends only what was added since. The plugin fills it in. |
+| `mode_changed` | `true` on the one call after the user switched modes: the mode's default model is chosen outright if it passes the constraints (no switch bar). The plugin sets it; see [Switching modes](#switching-modes-moves-the-model). |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -521,6 +540,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `savings.switching_cost_usd` | What leaving a warm cache costs on the first turn: the new model's cold price minus what it would cost with the same prefix cached. Already included in `cost` and the savings. |
 | `savings.breakeven_turn` | The first turn at which switching is cumulatively cheaper than staying. `null` if it never is within 50 turns. |
 | `alternatives` | The next best models. |
+| `mode_switch` | `null`, or for a call with `metadata.mode_changed`: `{requested, mode, default_model, applied, note}`. `applied` is false (and `note` says why) when the mode has no default model or it fails this request's constraints; the usual rules then decided. |
 | `mode` | The mode that applied, or `null`: `name`, `source` (`workspace`, `preset` or `picks`), `is_default`, `selected_by` (`request` when named, `default` when the default mode applied), `applied` (what the mode set) and `default_model`. |
 | `triage` | The classification behind the decision: `scope` (the ask that was read, `context_weight`, `dependence`, `reasons`, tool-loop state), `task_types`, `complexity` with `complexity_drivers`, `signals` (each with the scope it came from), `needs`, `dimensions`. |
 | `calculation` | What the math came to, for every decision (also `none`): `conclusion` in plain words (why this model won and by how much, or why staying beats switching, or why nothing passed), `ranking` (the models compared: chosen, current, next best, each with its score, quality, cost of this call, cost relative to staying and its weighted points by factor), `margin` (over the runner-up, with the points by factor; for choices), `weights` (and their basis), `quality` (the bar for this ask, the floor, what was chosen) and `filters` (candidates scored, what was excluded and why). |
@@ -729,7 +749,8 @@ caching for the new model (`cache_control` breakpoints for Claude and Kimi on Op
 Portal), resizes the context compressor to the new window, re-resolves the reasoning config and rebuilds the system
 prompt. The conversation itself goes with any switch: Hermes re-sends the whole history on every call.
 
-In Hermes 0.19 a plugin cannot call it. Middleware sees the request after Hermes has built it, and no hook receives
+In Hermes 0.19 a plugin cannot call it (so a [mode switch](#switching-modes-moves-the-model) takes effect on the
+next call). Middleware sees the request after Hermes has built it, and no hook receives
 the agent. So the plugin:
 
 * **rewrites the call in place** on OpenRouter and Nous Portal, and **adds the cache breakpoints** (Hermes's own

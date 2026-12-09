@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 CLIENT = f"modelfit-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -394,6 +394,8 @@ def build_payload(config, request, *, default_model, provider, session, api_call
     caches = session.model_caches()
     if caches:
         meta["model_caches"] = caches
+    if session.mode_changed:
+        meta["mode_changed"] = True
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -600,6 +602,7 @@ class Session:
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that
         self.turn_decision = None   # reused inside a tool loop when every_call is off
+        self.mode_changed = False   # the user just switched modes: the next decision starts from that mode's default model
         self.pending = {}           # api_request_id -> decision (until post_api_request)
         self.caches = {}            # model -> {tokens, at, upstream}: the prompt cache each model holds for this session
         self.ledger = Ledger()
