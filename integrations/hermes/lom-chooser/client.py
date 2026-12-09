@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -65,7 +65,12 @@ FIELDS = {
 }
 CAPS = ("max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost", "session_budget_usd")
 SHORTCUTS = {"budget": "constraints.session_budget_usd", "max_cost": "constraints.max_cost_per_request",
-             "deny": "constraints.exclude_models", "allow": "constraints.models", "effort": "options.reasoning_effort"}
+             "deny": "constraints.exclude_models", "allow": "constraints.models", "effort": "options.reasoning_effort",
+             "country": "constraints.countries", "exclude_country": "constraints.exclude_countries"}
+# a value that means "no such setting": parse_value returns REMOVE for it, and setting it drops the setting
+REMOVE = None
+REMOVE_WORDS = ("", "none", "null", "any", "all", "*", "unset", "remove")
+COUNTRY_LISTS = ("countries", "exclude_countries")
 
 
 def _truthy(v):
@@ -114,8 +119,17 @@ def resolve_key(key):
         f"{g}.<{'|'.join(list(FIELDS[g])[:4])}…>" for g in ("constraints", "weights", "options")) + ", profile, mode")
 
 
+def _is_remove(raw):
+    if raw is None or (isinstance(raw, (list, tuple)) and not any(str(x).strip() for x in raw)):
+        return True
+    return isinstance(raw, str) and raw.strip().lower() in REMOVE_WORDS
+
+
 def parse_value(group, field, raw):
+    """The validated value, or REMOVE for a value that means "drop this setting" (null, "", [], "none", "any"...)."""
     kind = FIELDS[group][field]
+    if _is_remove(raw) and (kind == LIST or raw is None or str(raw).strip().lower() in ("", "null", "unset", "remove")):
+        return REMOVE
     if isinstance(kind, tuple):
         v = str(raw).strip().lower()
         if v not in kind:
@@ -125,6 +139,13 @@ def parse_value(group, field, raw):
         v = _csv(raw)
         if not v:
             raise PrefError(f"{group}.{field} must be a comma-separated list")
+        if any(x.lower() in REMOVE_WORDS for x in v):
+            raise PrefError(f"{group}.{field}: to drop it, unset it or set it to none (not mixed with other values)")
+        if field in COUNTRY_LISTS:
+            bad = [x for x in v if len(x) != 2 or not x.isalpha()]
+            if bad:
+                raise PrefError(f"{group}.{field} takes two-letter country codes like US,FR (got {', '.join(bad)})")
+            v = [x.upper() for x in v]
         return v
     if kind == BOOL:
         if isinstance(raw, bool):
@@ -270,6 +291,8 @@ def effective(config, session=None):
             continue
         for g in ("constraints", "options", "weights", "performance", "tradeoff"):
             out[g].update(layer.get(g) or {})
+    for g in ("constraints", "options", "weights", "performance", "tradeoff"):
+        out[g] = {k: v for k, v in out[g].items() if v is not REMOVE}   # a session removal masks config and profile
     sess = {**((local or {}).get("session") or {}), **prefs["session"]}
     out["task"] = sess.get("task")
     out["mode"] = norm_mode(sess.get("mode"), config.mode) if sess.get("mode") else config.mode
