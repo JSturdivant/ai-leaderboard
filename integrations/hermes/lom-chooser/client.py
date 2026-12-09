@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8

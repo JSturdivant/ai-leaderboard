@@ -521,7 +521,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.6.2"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.6.3"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -617,6 +617,27 @@ class ModePayloadTests(ModeBase):
         self.call(n=3)
         self.assertEqual(plugin._state["client"].payloads[2]["mode"], "default")
         self.assertNotIn("profile", plugin._state["client"].payloads[2])
+
+    def test_switching_mode_describes_it_as_tuning_cost_performance_latency_constraints(self):
+        self.make()
+        self.call()
+        for cmd in ("mode coding", "mode [coding]", "[coding]", "coding"):
+            out = plugin.handle_command(cmd)
+            self.assertIn("set mode=Coding for session s1", out, cmd)
+            lines = out.split("\n")
+            heads = [l for l in lines if l in ("Tuning", "Cost vs. performance vs. latency", "Constraints")]
+            self.assertEqual(heads, ["Tuning", "Cost vs. performance vs. latency", "Constraints"], cmd)
+            self.assertIn("  priorities: performance 70% · cost 20% · latency 10% [from mode Coding]", out)
+            self.assertIn("  price cap: none", out)
+            self.assertIn("  default model: qwen/qwen3-coder", out)
+            self.assertIn("context >= 128k · tool calling required", out)
+        out = plugin.handle_command("mode cheap")
+        self.assertIn("priorities: automatic", out)
+        self.assertIn("price cap: <= $0.5/M tokens (blended); never exceeded", out)
+        self.assertIn("none beyond the price cap", out)
+        plugin.handle_command("tradeoff 10/10/80")                       # a session override shows where it comes from
+        self.assertIn("latency 80% [from this session]", plugin.handle_command("mode coding"))
+        self.assertIn("Mode Default (preset, workspace default)", plugin.handle_command("default"))
 
     def test_default_mode_from_env_or_config(self):
         self.make(env={"LOM_CHOOSER_DEFAULT_MODE": "Cheap"})
@@ -997,13 +1018,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.6.2")
+        srv, up = self.setup_update(version="1.6.3")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
     def test_versions_are_1_5_0(self):
-        self.assertEqual(rc.VERSION, "1.6.2")
-        self.assertIn('version: "1.6.2"', (PLUGIN_DIR / "plugin.yaml").read_text())
+        self.assertEqual(rc.VERSION, "1.6.3")
+        self.assertIn('version: "1.6.3"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"

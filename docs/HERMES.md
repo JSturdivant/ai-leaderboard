@@ -195,7 +195,7 @@ cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 ```
-League of Models Chooser v1.6.2  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.6.3  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -345,6 +345,30 @@ In a Hermes session (the same works through the `chooser_preferences` tool):
 | `/chooser set tradeoff.cost=0.6 options.sufficiency=0.5` | Change the tradeoff or sufficiency for this session. Sufficiency is `auto`, `off`, or a number from 0 to 1 (1 always asks for the best model). |
 
 Subcommands (`show`, `set`, `explain`, and so on) always win over a mode with the same name.
+
+#### The mode card
+
+Every mode switch (`/chooser coding`, `/chooser mode [coding]`, `/chooser default`, the tool's `mode` action) ends its
+reply with a short card describing the mode, in three parts:
+
+```
+Mode Coding (workspace): Software engineering
+Tuning
+  benchmark mix: coding 75% · agentic 25%
+  options: reasoning effort auto · sufficiency auto
+Cost vs. performance vs. latency
+  priorities: performance 70% · cost 20% · latency 10% [from mode Coding]; soft, they weigh the models that pass the hard limits
+  price cap: <= $0.5/M tokens (blended); never exceeded
+  default model: qwen/qwen3-coder
+Constraints
+  context >= 128k · tool calling required
+```
+
+*Tuning* is the mode's benchmark mix and options; *Cost vs. performance vs. latency* shows the soft priorities (and
+whether a `/chooser tradeoff` of this session overrides them), the hard price cap and the default model the session
+moves to; *Constraints* lists the hard limits (context, tools, reasoning, free, model/vendor/country/provider lists).
+The default model line is left out when the mode has none or the Chooser is `off`. Brackets around the name are
+accepted, so `/chooser mode [coding]` works as typed in the docs. A local `config.yaml` profile has no card.
 
 #### Switching modes moves the model
 

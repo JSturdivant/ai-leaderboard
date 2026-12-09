@@ -112,7 +112,7 @@ in development).
 * **Thin:** modes, defaults and templates come from `GET /v1/choose/modes`, polled in a background thread every
   `poll_seconds` (ETag), cached to disk for offline starts. Code updates: manifest checked daily; with
   `auto_update: true` (installer default) a newer verified version is staged and loaded on the next start.
-* **Modes in chat:** no command → server default mode. `/chooser <mode>` (e.g. `/chooser coding`) or
+* **Modes in chat:** each switch replies with a card (tuning, cost vs. performance vs. latency, constraints). No command → server default mode. `/chooser <mode>` (e.g. `/chooser coding`) or
   `/chooser mode <name>`; `/chooser modes` lists them; `/chooser default` goes back. Switching also moves the session to
   the new mode's `default_model` on its next call (the plugin sends `metadata.mode_changed`; the Chooser picks that
   model outright if it passes the request's constraints: `docs/CHOOSER_ALGORITHM.md`, "A mode switch").
