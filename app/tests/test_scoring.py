@@ -1,6 +1,6 @@
 import unittest
 
-from modelfit import scoring as sc
+from lom import scoring as sc
 
 
 class ScaleTests(unittest.TestCase):

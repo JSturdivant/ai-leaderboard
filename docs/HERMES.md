@@ -1,6 +1,6 @@
 # The Chooser for Hermes Agent
 
-> League of Models: the Chooser API (`POST /v1/choose`) and the `modelfit-chooser` Hermes Agent plugin.
+> League of Models: the Chooser API (`POST /v1/choose`) and the `lom-chooser` Hermes Agent plugin.
 
 The Chooser picks the best model, provider and reasoning level for **every LLM call** an agent makes. It takes the
 call's prompt, conversation, tools and token counts, plus your constraints and weights (or a profile). It returns one
@@ -34,7 +34,7 @@ answer are kept in the workspace's **Chooser log** in the app for audit.
 ## How it works
 
 ```
-Hermes agent loop                    modelfit-chooser plugin                League of Models server
+Hermes agent loop                    lom-chooser plugin                League of Models server
 ─────────────────                    ───────────────────────                ───────────────────────
 build provider request ──llm_request middleware──► trim + count tokens
                                                    + preferences
@@ -119,20 +119,20 @@ It picks the profile the way Hermes does, and prints which one it used:
 4. else the default profile.
 
 The root is `~/.hermes`, or `HERMES_HOME` when that is a custom root (Docker: `/opt/data`, with profiles under
-`/opt/data/profiles/`). When `hermes` is on `PATH`, the enable runs as `hermes -p NAME plugins enable modelfit-chooser`,
+`/opt/data/profiles/`). When `hermes` is on `PATH`, the enable runs as `hermes -p NAME plugins enable lom-chooser`,
 so the sticky profile never redirects it.
 
 | Option | Effect |
 |---|---|
-| `--key KEY` | Your API key. Or set `MODELFIT_API_KEY`; with neither, the installer asks for it. |
+| `--key KEY` | Your API key. Or set `LOM_API_KEY`; with neither, the installer asks for it. |
 | `--key-file FILE` | Read the key from a key file downloaded from the app (`.txt` or `.csv`), e.g. one uploaded to a gateway chat. |
 | `--code CODE` | A one-time install code from the app, used instead of `--key`. The installer trades it for a new API key (see *From a chat*). |
 | `--profile NAME` | Install into this Hermes profile; it must exist (`hermes profile create NAME`), or add `--create`. |
-| `--mode NAME` | Default Chooser mode for this profile (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
+| `--mode NAME` | Default Chooser mode for this profile (`LOM_CHOOSER_DEFAULT_MODE`). |
 | `--no-auto-update` | Do not let the plugin update itself. By default it checks once a day. |
 | `--disable` | Turn the plugin off in this profile. The files and the key stay. Undo it with `--enable`. |
 | `--enable` | Turn an installed plugin back on in this profile. |
-| `--uninstall` | Disable the plugin and delete its files from this profile. Add `--purge` to also remove the `MODELFIT_*` lines (the key) from the profile's `.env`. |
+| `--uninstall` | Disable the plugin and delete its files from this profile. Add `--purge` to also remove the `LOM_*` lines (the key) from the profile's `.env`. |
 | `--hermes-home DIR`, `--base-url URL` | Exactly this Hermes home (no profile logic), or another server (default: the server the script came from). |
 
 `--disable`, `--enable` and `--uninstall` take the same profile options. Each one needs a restart of Hermes to take
@@ -164,25 +164,25 @@ keeps every secret out of the chat.
 **Turn it off or remove it from a chat.** `/chooser disable` stops choosing at once and takes the plugin out of this
 profile's `plugins.enabled`, so it does not load after the next restart. The files and key stay.
 `/chooser uninstall` explains what would happen; `/chooser uninstall confirm` disables the plugin and deletes its
-directory from this profile. `/chooser uninstall confirm purge` also removes the `MODELFIT_*` lines from the profile's
+directory from this profile. `/chooser uninstall confirm purge` also removes the `LOM_*` lines from the profile's
 `.env`. Both stop the background sync and auto-update right away. They take effect for good after `/restart`. Once the
 plugin is disabled it is not loaded, so `/chooser` is gone too: turn it back on in a terminal with
-`hermes -p NAME plugins enable modelfit-chooser`, or with the install line plus `--enable`.
+`hermes -p NAME plugins enable lom-chooser`, or with the install line plus `--enable`.
 
 The installer is safe to run again: it replaces the plugin atomically and never duplicates `.env` lines.
 
 Alternatives, if you prefer not to pipe a script to `sh`. Install from the repository:
 
 ```bash
-hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser
-echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env      # for a named profile: ~/.hermes/profiles/NAME/.env
-hermes plugins enable modelfit-chooser                    # for a named profile: hermes -p NAME plugins enable ...
+hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/lom-chooser
+echo 'LOM_API_KEY=mf_live_...' >> ~/.hermes/.env      # for a named profile: ~/.hermes/profiles/NAME/.env
+hermes plugins enable lom-chooser                    # for a named profile: hermes -p NAME plugins enable ...
 ```
 
 Or copy the directory into your Hermes home by hand, then set the key and enable the plugin as above:
 
 ```bash
-cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
+cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 **3. Restart Hermes**, or start a new session. The plugin loads on start.
@@ -202,25 +202,25 @@ session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0
 ```
 
 Every request and answer also appears under **Chooser** in the League of Models app. To watch decisions in the
-Hermes log, set `MODELFIT_CHOOSER_VERBOSE=1` and run `hermes logs`.
+Hermes log, set `LOM_CHOOSER_VERBOSE=1` and run `hermes logs`.
 
-**Upgrading from `modelfit-router` 1.0:** install `modelfit-chooser` and enable it in place of the old plugin. The
-old `plugins.entries.modelfit-router` block, the `MODELFIT_ROUTER_*` variables and `mode: route` (now `apply`) are
+**Upgrading from `lom-router` 1.0:** install `lom-chooser` and enable it in place of the old plugin. The
+old `plugins.entries.lom-router` block, the `LOM_ROUTER_*` variables and `mode: route` (now `apply`) are
 still read. The server still answers `POST /v1/select`.
 
 ---
 
 ## Plugin configuration
 
-Settings come from three places. Later ones win: built-in defaults, then `plugins.entries.modelfit-chooser` in
+Settings come from three places. Later ones win: built-in defaults, then `plugins.entries.lom-chooser` in
 `~/.hermes/config.yaml`, then environment variables. Together they are the **default** profile. A named profile and
 the session's own overrides apply on top (next section).
 
 ```yaml
 plugins:
-  enabled: [modelfit-chooser]
+  enabled: [lom-chooser]
   entries:
-    modelfit-chooser:
+    lom-chooser:
       mode: apply                  # apply (switch models in place) | advise (log only) | off
       base_url: https://modelfit.ai
       timeout_ms: 1500             # the Chooser's time budget per call; on timeout the call proceeds unchanged
@@ -270,30 +270,30 @@ plugins:
 
 | Environment variable | Overrides | Example |
 |---|---|---|
-| `MODELFIT_API_KEY` | `api_key` (**required**) | `mf_live_…` |
-| `MODELFIT_BASE_URL` | `base_url` | `http://localhost:8787` (self-hosted) |
-| `MODELFIT_CHOOSER_MODE` | `mode` | `advise` |
-| `MODELFIT_CHOOSER_PROFILE` | `profile` | `Cheap` |
-| `MODELFIT_CHOOSER_REASONING` | `options.reasoning_effort` | `low` |
-| `MODELFIT_CHOOSER_TIMEOUT_MS` | `timeout_ms` | `800` |
-| `MODELFIT_CHOOSER_EVERY_CALL` | `choose_every_call` | `false` |
-| `MODELFIT_CHOOSER_PROVIDERS` | `providers` | `openrouter,nous` |
-| `MODELFIT_CHOOSER_PIN_UPSTREAM` | `pin_upstream` | `true` |
-| `MODELFIT_CHOOSER_ALLOW_MODELS` / `_DENY_MODELS` | `constraints.models` / `exclude_models` | `qwen/qwen3-coder,openai/gpt-6.2-sol` |
-| `MODELFIT_CHOOSER_COUNTRIES` / `_EXCLUDE_COUNTRIES` | `constraints.countries` / `exclude_countries` | `CN,RU` |
-| `MODELFIT_CHOOSER_MAX_REQUEST_USD` | `constraints.max_cost_per_request` | `0.05` |
-| `MODELFIT_CHOOSER_SESSION_BUDGET_USD` | `constraints.session_budget_usd` | `2` |
-| `MODELFIT_CHOOSER_DEFAULT_MODE` | `mode_default` | `Coding` |
-| `MODELFIT_CHOOSER_AUTO_UPDATE` | `auto_update` | `false` |
-| `MODELFIT_CHOOSER_VERBOSE` | `verbose` | `1` |
+| `LOM_API_KEY` | `api_key` (**required**) | `mf_live_…` |
+| `LOM_BASE_URL` | `base_url` | `http://localhost:8787` (self-hosted) |
+| `LOM_CHOOSER_MODE` | `mode` | `advise` |
+| `LOM_CHOOSER_PROFILE` | `profile` | `Cheap` |
+| `LOM_CHOOSER_REASONING` | `options.reasoning_effort` | `low` |
+| `LOM_CHOOSER_TIMEOUT_MS` | `timeout_ms` | `800` |
+| `LOM_CHOOSER_EVERY_CALL` | `choose_every_call` | `false` |
+| `LOM_CHOOSER_PROVIDERS` | `providers` | `openrouter,nous` |
+| `LOM_CHOOSER_PIN_UPSTREAM` | `pin_upstream` | `true` |
+| `LOM_CHOOSER_ALLOW_MODELS` / `_DENY_MODELS` | `constraints.models` / `exclude_models` | `qwen/qwen3-coder,openai/gpt-6.2-sol` |
+| `LOM_CHOOSER_COUNTRIES` / `_EXCLUDE_COUNTRIES` | `constraints.countries` / `exclude_countries` | `CN,RU` |
+| `LOM_CHOOSER_MAX_REQUEST_USD` | `constraints.max_cost_per_request` | `0.05` |
+| `LOM_CHOOSER_SESSION_BUDGET_USD` | `constraints.session_budget_usd` | `2` |
+| `LOM_CHOOSER_DEFAULT_MODE` | `mode_default` | `Coding` |
+| `LOM_CHOOSER_AUTO_UPDATE` | `auto_update` | `false` |
+| `LOM_CHOOSER_VERBOSE` | `verbose` | `1` |
 
-The 1.0 names (`MODELFIT_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
+The 1.0 names (`LOM_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
 set it in `config.yaml`, or per session with `/chooser tradeoff 50/30/20`.
 
 **Modes sync.** The plugin keeps the workspace's Chooser modes locally. A background thread fetches
 `GET /v1/choose/modes` at start and then every `poll_seconds` (the server says 900; the plugin keeps the value between 60
 and 86400). It sends the stored `ETag`, so an unchanged workspace answers `304 Not Modified`. The last good answer is
-cached in `plugins/modelfit-chooser/.cache/modes.json`, so a session can start offline with the last known modes. The
+cached in `plugins/lom-chooser/.cache/modes.json`, so a session can start offline with the last known modes. The
 model-call path never waits for this sync.
 
 **Updates.** Once a day the plugin reads `GET /v1/choose/client` and compares versions. With `auto_update` on (the
@@ -307,7 +307,7 @@ session preferences. `/chooser disable` and `/chooser uninstall confirm [purge]`
 for good, or remove it (see *Turn it off or remove it from a chat* above). The profile and preference subcommands are
 in the next section.
 
-**Skill:** the plugin ships the skill `modelfit-chooser:model-chooser`. It explains the Chooser to the agent, so
+**Skill:** the plugin ships the skill `lom-chooser:model-chooser`. It explains the Chooser to the agent, so
 Hermes can answer questions like "why did the model change?" or "how much have we saved?"
 
 ---
@@ -554,7 +554,7 @@ quota; beta: 30/min and 1,000/day per IP). `503`: market data still loading. Cli
 
 ```bash
 curl -s https://modelfit.ai/v1/choose \
-  -H "Authorization: Bearer $MODELFIT_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LOM_API_KEY" -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Summarize this thread in 5 bullets: ..."}],
        "default_model":"anthropic/claude-opus-5.5",
        "constraints":{"providers":["openrouter"],"exclude_countries":["CN"],"max_cost_per_request":0.01},
@@ -575,7 +575,7 @@ curl -s https://modelfit.ai/v1/choose \
 | `GET /v1/choose/client` | None | The plugin manifest: `{"name", "version", "min_hermes", "tarball": {"url", "sha256"}, "files": [{"path", "sha256"}]}`. The installer and the auto-update read it. |
 
 `GET /install/hermes` serves the one-line installer with this server's address filled in. The tarball of the plugin
-is at `GET /downloads/modelfit-chooser.tar.gz`. Full field reference: [CHOOSER_MODES.md](CHOOSER_MODES.md).
+is at `GET /downloads/lom-chooser.tar.gz`. Full field reference: [CHOOSER_MODES.md](CHOOSER_MODES.md).
 
 ---
 
@@ -676,12 +676,12 @@ have had the same cache hits, which is conservative for switches made with a war
 
 ## Task classification (local NLP)
 
-`modelfit/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. The Chooser runs it **ask first**:
+`lom/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. The Chooser runs it **ask first**:
 it scores how much the latest user message depends on the conversation (references back, continuations, shared
 identifiers, overlap, length; a change of subject or a new self-contained request counts against) and weights the
 earlier conversation from about 0 (independent) to 1 (equal to the ask). The response's `triage.scope` shows the ask,
 the weight and the reasons, and the Chooser log shows them on every row. It is trained at import time on
-the seed corpus in `modelfit/triage_corpus.py` (16 task types) and combined in log space with structural signals:
+the seed corpus in `lom/triage_corpus.py` (16 task types) and combined in log space with structural signals:
 code fences and syntax, stack traces, SQL, LaTeX, tool definitions and tool-call messages, translation and
 summarization cues in several languages, images, and JSON or schema requests. The latest user turn and any explicit
 `task` weigh more than older turns. It needs only the standard library, takes a few milliseconds on a typical window,
@@ -797,16 +797,16 @@ python3 -m unittest tests.test_chooser tests.test_hermes_plugin
 
 | Path | What |
 |---|---|
-| `app/modelfit/chooser.py` | `/v1/choose`: parsing, profiles, the triage window and cache, the provider view, the decision, reasoning levels, the savings |
-| `app/modelfit/chooserlog.py` | The Chooser log: storage, trimming, retention, listing |
-| `app/modelfit/ranker.py` | Scoring, filters, cache-aware switching (shared with `/v1/rank`); `quote()` prices one baseline model |
-| `app/modelfit/convcost.py` | Per-turn cache-aware cost simulation and the turn-1 `breakdown()` |
-| `app/modelfit/triage.py`, `triage_corpus.py` | The local classifier and its training examples |
-| `integrations/hermes/modelfit-chooser/` | The Hermes plugin |
+| `app/lom/chooser.py` | `/v1/choose`: parsing, profiles, the triage window and cache, the provider view, the decision, reasoning levels, the savings |
+| `app/lom/chooserlog.py` | The Chooser log: storage, trimming, retention, listing |
+| `app/lom/ranker.py` | Scoring, filters, cache-aware switching (shared with `/v1/rank`); `quote()` prices one baseline model |
+| `app/lom/convcost.py` | Per-turn cache-aware cost simulation and the turn-1 `breakdown()` |
+| `app/lom/triage.py`, `triage_corpus.py` | The local classifier and its training examples |
+| `integrations/hermes/lom-chooser/` | The Hermes plugin |
 | `app/tests/test_chooser.py`, `test_hermes_plugin.py` | Decisions, constraints, switching, reasoning, profiles, speed (600-model market), the endpoint and its log; plugin payloads, preferences, the tool, fail-open, savings, end to end against a local server |
 
 To run the plugin against a local instance, start `python3 server.py` in `app/` and set
-`MODELFIT_BASE_URL=http://localhost:8787` in the agent. A self-hosted instance accepts any key value and applies no rate limits.
+`LOM_BASE_URL=http://localhost:8787` in the agent. A self-hosted instance accepts any key value and applies no rate limits.
 
 ---
 
@@ -814,7 +814,7 @@ To run the plugin against a local instance, start `python3 server.py` in `app/` 
 
 | Symptom | Fix |
 |---|---|
-| `/chooser` says the key is not set | Add `MODELFIT_API_KEY` to `~/.hermes/.env` and restart. |
+| `/chooser` says the key is not set | Add `LOM_API_KEY` to `~/.hermes/.env` and restart. |
 | Never switches | Check `/chooser explain` and `/chooser show`. Decisions shown as advisory mean the provider is not OpenRouter or Nous Portal, or the chosen model is sold elsewhere. Set `providers: [openrouter]`. Many `stay` decisions with a warm cache are expected; lower `min_switch_gain` for more switching. |
 | `last error: HTTP 429` | Daily quota or per-minute limit. Upgrade the plan, or set `choose_every_call: false`. |
 | `last error: HTTP 400 … profile` | The configured `profile` is not a local profile or a Picks alias of the key's workspace (`/chooser profiles`). |

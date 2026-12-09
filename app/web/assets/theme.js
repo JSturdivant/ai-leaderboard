@@ -1,7 +1,7 @@
 // Applies the saved theme before first paint (no flash) and wires every [data-theme-toggle] button.
 // "system" (no saved choice) follows the OS; a click toggles between light and dark and remembers it.
 (function () {
-    var KEY = "modelfit-theme";
+    var KEY = "lom-theme";
     var root = document.documentElement;
     function saved() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
     function current() {
@@ -11,7 +11,7 @@
     }
     var s = saved();
     if (s === "light" || s === "dark") root.setAttribute("data-theme", s);
-    window.ModelfitTheme = {
+    window.LOMTheme = {
         current: current,
         toggle: function () {
             var next = current() === "dark" ? "light" : "dark";
@@ -23,6 +23,6 @@
     };
     document.addEventListener("click", function (e) {
         var b = e.target.closest && e.target.closest("[data-theme-toggle]");
-        if (b) window.ModelfitTheme.toggle();
+        if (b) window.LOMTheme.toggle();
     });
 })();

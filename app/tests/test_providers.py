@@ -7,8 +7,8 @@ import unittest
 from unittest import mock
 
 import server
-from modelfit import build as B
-from modelfit import providers, scoring as sc, tenants, view
+from lom import build as B
+from lom import providers, scoring as sc, tenants, view
 from tests import helpers
 from tests.test_build import RAW, cfg
 from tests.test_server import Client, ServerCase

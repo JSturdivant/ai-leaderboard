@@ -69,15 +69,15 @@ def build(ws, snap, base_url="", only=None):
 
 
 def env_name(alias):
-    return "MODELFIT_ALIAS_" + (re.sub(r"[^A-Za-z0-9]+", "_", alias).strip("_").upper() or "X")
+    return "LOM_ALIAS_" + (re.sub(r"[^A-Za-z0-9]+", "_", alias).strip("_").upper() or "X")
 
 
 def to_env(cfg):
-    """dotenv text: MODELFIT_ALIAS_<NAME>=vendor/model and MODELFIT_ALIAS_<NAME>_FALLBACKS=a,b."""
-    lines = [f"# Modelfit alias config (schema {cfg['schema']}, version {cfg['version']}, etag {cfg['etag']})",
+    """dotenv text: LOM_ALIAS_<NAME>=vendor/model and LOM_ALIAS_<NAME>_FALLBACKS=a,b."""
+    lines = [f"# LOM alias config (schema {cfg['schema']}, version {cfg['version']}, etag {cfg['etag']})",
              f"# generated {cfg['generated_at']}; refresh every {cfg['ttl_seconds']} s"]
     if cfg["api"]["base_url"]:
-        lines.append(f"MODELFIT_BASE_URL={cfg['api']['base_url']}")
+        lines.append(f"LOM_BASE_URL={cfg['api']['base_url']}")
     for alias, e in cfg["aliases"].items():
         key = env_name(alias)
         lines.append(f"# {alias}: {e['name'] or 'no eligible model'}" + (f" (fit {e['fit']:.1f}, {e['mode']})" if e["fit"] is not None else ""))

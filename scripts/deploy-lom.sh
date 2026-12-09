@@ -1,26 +1,26 @@
 #!/bin/sh
 # Deploy the League of Models server (app/) AND the Hermes plugin source to the EC2 host, in one pass.
 #
-#   scripts/deploy-modelfit.sh --key ~/.ssh/helio-dev-key.pem [--host ec2-user@3.210.251.208] [--ref origin/main]
+#   scripts/deploy-lom.sh --key ~/.ssh/helio-dev-key.pem [--host ec2-user@3.210.251.208] [--ref origin/main]
 #
 # Why both trees: `git archive <ref>:app` ships only the app subtree, so the plugin source
-# (integrations/hermes/modelfit-chooser) never reaches the box on its own and /v1/choose/client,
-# /downloads/modelfit-chooser.tar.gz and the one-line installer all answer 404. This script deploys the
-# app, then the plugin, then points MODELFIT_PLUGIN_DIR at it, restarts and verifies.
+# (integrations/hermes/lom-chooser) never reaches the box on its own and /v1/choose/client,
+# /downloads/lom-chooser.tar.gz and the one-line installer all answer 404. This script deploys the
+# app, then the plugin, then points LOM_PLUGIN_DIR at it, restarts and verifies.
 #
-# State (`/var/lib/modelfit`) is never touched. The previous trees are kept as *.prev for a rollback.
+# State (`/var/lib/lom`) is never touched. The previous trees are kept as *.prev for a rollback.
 set -eu
 
 HOST="ec2-user@3.210.251.208"
 KEY=""
 REF="origin/main"
-APP="/var/www/modelfit"
-PLUGROOT="/var/www/modelfit-plugin"
-PLUGIN="modelfit-chooser"
+APP="/var/www/lom"
+PLUGROOT="/var/www/lom-plugin"
+PLUGIN="lom-chooser"
 BASE_URL="https://modelfit.3-210-251-208.sslip.io"
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'deploy-modelfit: error: %s\n' "$*" >&2; exit 1; }
+die() { printf 'deploy-lom: error: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,7 +43,7 @@ git fetch -q origin || die "git fetch failed"
 SHA="$(git rev-parse --short "$REF")" || die "no such ref: $REF"
 say "Deploying $REF ($SHA) to $HOST"
 
-TMP="${TMPDIR:-/tmp}/modelfit-deploy.$$"
+TMP="${TMPDIR:-/tmp}/lom-deploy.$$"
 mkdir -p "$TMP"
 STAGE_APP="$TMP/app-$SHA.tar.gz"
 STAGE_PLUGIN="$TMP/$PLUGIN-$SHA.tar.gz"
@@ -85,15 +85,15 @@ rsh "set -e; \
      if [ -d $PLUGROOT/$PLUGIN ]; then sudo mv $PLUGROOT/$PLUGIN $PLUGROOT/$PLUGIN.prev; fi; \
      sudo mv $PLUGROOT/$PLUGIN.new $PLUGROOT/$PLUGIN; \
      sudo chown -R root:root $PLUGROOT; \
-     if ! sudo grep -q '^MODELFIT_PLUGIN_DIR=' /etc/modelfit.env 2>/dev/null; then \
-       echo 'MODELFIT_PLUGIN_DIR=$PLUGROOT/$PLUGIN' | sudo tee -a /etc/modelfit.env >/dev/null; \
+     if ! sudo grep -q '^LOM_PLUGIN_DIR=' /etc/lom.env 2>/dev/null; then \
+       echo 'LOM_PLUGIN_DIR=$PLUGROOT/$PLUGIN' | sudo tee -a /etc/lom.env >/dev/null; \
      fi" "install plugin"
 
 # ── 4. restart + verify ────────────────────────────────────────────────────────
-say "Restarting modelfit.service"
-rsh "sudo systemctl restart modelfit.service" "restart"
+say "Restarting lom.service"
+rsh "sudo systemctl restart lom.service" "restart"
 sleep 5
-[ "$($SSH 'systemctl is-active modelfit.service' || true)" = "active" ] || die "modelfit.service is not active"
+[ "$($SSH 'systemctl is-active lom.service' || true)" = "active" ] || die "lom.service is not active"
 
 say "Waiting for /healthz"
 i=0
@@ -113,4 +113,4 @@ GOT="$(curl -fsS -m 30 "$BASE_URL/downloads/$PLUGIN.tar.gz" | { sha256sum 2>/dev
 
 say ""
 say "Deployed $REF ($SHA): app at $APP, plugin v$VER at $PLUGROOT/$PLUGIN (tarball sha256 verified)"
-say "Rollback: mv $APP.prev $APP && sudo systemctl restart modelfit.service"
+say "Rollback: mv $APP.prev $APP && sudo systemctl restart lom.service"

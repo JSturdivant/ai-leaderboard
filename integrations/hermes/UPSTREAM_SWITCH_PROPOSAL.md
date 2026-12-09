@@ -1,7 +1,7 @@
 # Proposal for Hermes Agent: let a plugin switch the session's model
 
-**Status:** draft for the Hermes maintainers. The modelfit-chooser plugin already feature-detects the API below and
-uses it as soon as it exists (`_native_switch` in `modelfit-chooser/__init__.py`).
+**Status:** draft for the Hermes maintainers. The lom-chooser plugin already feature-detects the API below and
+uses it as soon as it exists (`_native_switch` in `lom-chooser/__init__.py`).
 
 ## Problem
 

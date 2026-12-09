@@ -1,6 +1,6 @@
 """Showdown: standard prompts given to many models, with every model's result shown side by side.
 
-Artifacts live on disk in SHOWDOWN_DIR (default app/showdown/, override with MODELFIT_SHOWDOWN_DIR), filled by a
+Artifacts live on disk in SHOWDOWN_DIR (default app/showdown/, override with LOM_SHOWDOWN_DIR), filled by a
 separate agent. Layout, documented for that agent in app/showdown/README.md:
 
   prompts/<prompt-id>/prompt.json            {"title", "kind": "text"|"html", "order", "summary"?, "reference"?,
@@ -14,7 +14,7 @@ Text results render inline. index.html results are untrusted, model-written web 
 /league/showdown/run/<prompt>/<result>/ under a sandbox CSP (opaque origin, no network, no cookies) and shown in a
 sandboxed iframe that loads only when the viewer clicks Run.
 
-`python3 -m modelfit.showdown` checks the folder and lists every problem.
+`python3 -m lom.showdown` checks the folder and lists every problem.
 """
 
 import json
@@ -26,10 +26,10 @@ import sys
 from html import escape as esc
 from pathlib import Path
 
-from modelfit import ROOT, mdtext
-from modelfit.league import SHOWDOWN, shell
+from lom import ROOT, mdtext
+from lom.league import SHOWDOWN, shell
 
-SHOWDOWN_DIR = Path(os.environ.get("MODELFIT_SHOWDOWN_DIR") or ROOT / "showdown")
+SHOWDOWN_DIR = Path(os.environ.get("LOM_SHOWDOWN_DIR") or ROOT / "showdown")
 ID_RX = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 KINDS = ("text", "html", "image")
 LOGO_PROMPT = "ascii-league-of-models-logo"  # featured at the top of the page instead of listed with the rest

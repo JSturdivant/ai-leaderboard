@@ -1,4 +1,4 @@
-/* Modelfit app. Tokens and shared components live in /assets/brand.css. */
+/* League of Models app. Tokens and shared components live in /assets/brand.css. */
 body.app { background: var(--bg-primary); min-height: 100vh; }
 .icon-sun, .icon-moon { display: none; }
 :root[data-theme="dark"] .icon-sun { display: block; }

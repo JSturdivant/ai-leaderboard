@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from modelfit import weights as W
+from lom import weights as W
 
 CFG = {
     "categories": {"coding": {}, "chat": {}},

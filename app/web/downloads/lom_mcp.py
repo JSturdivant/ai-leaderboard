@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Modelfit MCP server for stdio clients (Claude Desktop, Claude Code, Cursor, any MCP host).
+"""LOM MCP server for stdio clients (Claude Desktop, Claude Code, Cursor, any MCP host).
 
 Gives the model three read-only tools (list_aliases, get_alias_model, get_alias_config) and two resources with
 your workspace's latest model-alias config. It is a thin bridge: every JSON-RPC message from the client is
-forwarded to the hosted MCP endpoint (POST {MODELFIT_URL}/mcp) with your API key, and the answer written back.
+forwarded to the hosted MCP endpoint (POST {LOM_URL}/mcp) with your API key, and the answer written back.
 
 Python 3.9+, standard library only. Configure with environment variables:
 
-  MODELFIT_API_KEY   your workspace key (mf_live_...), from Settings -> API keys   (not needed self-hosted)
-  MODELFIT_URL       https://modelfit.ai by default; e.g. http://localhost:8787 for a self-hosted instance
+  LOM_API_KEY   your workspace key (mf_live_...), from Settings -> API keys   (not needed self-hosted)
+  LOM_URL       https://modelfit.ai by default; e.g. http://localhost:8787 for a self-hosted instance
 
 Example (Claude Code):
-  claude mcp add modelfit -e MODELFIT_API_KEY=mf_live_... -- python3 /path/to/modelfit_mcp.py
+  claude mcp add lom -e LOM_API_KEY=mf_live_... -- python3 /path/to/lom_mcp.py
 
-Clients that speak Streamable HTTP can skip this file and connect to {MODELFIT_URL}/mcp directly with the header
+Clients that speak Streamable HTTP can skip this file and connect to {LOM_URL}/mcp directly with the header
 'Authorization: Bearer mf_live_...'.
 """
 
@@ -27,7 +27,7 @@ TIMEOUT = 30
 
 
 def endpoint():
-    base = (os.environ.get("MODELFIT_URL") or "https://modelfit.ai").rstrip("/")
+    base = (os.environ.get("LOM_URL") or "https://modelfit.ai").rstrip("/")
     return base if base.endswith("/mcp") else base + "/mcp"
 
 
@@ -43,7 +43,7 @@ def forward(line, url, key):
         return rpc_error(None, "parse error", -32700)
     ids = [m.get("id") for m in (msg if isinstance(msg, list) else [msg]) if isinstance(m, dict) and "method" in m and "id" in m]
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-               "User-Agent": "modelfit-mcp-bridge/1.0"}
+               "User-Agent": "lom-mcp-bridge/1.0"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     req = urllib.request.Request(url, data=line.encode("utf-8"), headers=headers, method="POST")
@@ -58,21 +58,21 @@ def forward(line, url, key):
             detail = json.loads(e.read()).get("error") or e.reason
         except ValueError:
             detail = e.reason
-        hint = " (set MODELFIT_API_KEY to a key from Settings -> API keys)" if e.code == 401 else ""
+        hint = " (set LOM_API_KEY to a key from Settings -> API keys)" if e.code == 401 else ""
         why = f"League of Models returned {e.code}: {detail}{hint}"
     except (urllib.error.URLError, OSError, ValueError) as e:
         why = f"could not reach {url}: {getattr(e, 'reason', e)}"
     if not ids:
-        print(f"modelfit-mcp: {why}", file=sys.stderr)
+        print(f"lom-mcp: {why}", file=sys.stderr)
         return None
     errs = [rpc_error(i, why) for i in ids]
     return errs if isinstance(msg, list) else errs[0]
 
 
 def main():
-    url, key = endpoint(), (os.environ.get("MODELFIT_API_KEY") or "").strip()
+    url, key = endpoint(), (os.environ.get("LOM_API_KEY") or "").strip()
     if not key:
-        print("modelfit-mcp: MODELFIT_API_KEY is not set; only a self-hosted instance will answer", file=sys.stderr)
+        print("lom-mcp: LOM_API_KEY is not set; only a self-hosted instance will answer", file=sys.stderr)
     for line in sys.stdin:
         line = line.strip()
         if not line:

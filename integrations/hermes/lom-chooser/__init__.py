@@ -19,12 +19,12 @@ How it hooks in (Hermes >= 0.19):
   once a day for a newer plugin version (``auto_update``). Neither runs on the model-call path.
 * ``chooser_preferences`` tool: lets the agent change this session's preferences when the user asks in plain
   words ("use cheaper models for the rest of this chat"); it cannot loosen the caps and exclusions in config.yaml.
-* ``modelfit-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
+* ``lom-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
 
 Fail-open: if the API is slow (timeout, default 1.5 s), down, or returns an error, Hermes proceeds with the model it
 would have used (the session's incumbent if the Chooser already switched it, so the prompt cache is kept).
 
-Configuration: ``MODELFIT_API_KEY`` (required) and, optionally, ``plugins.entries.modelfit-chooser`` in
+Configuration: ``LOM_API_KEY`` (required) and, optionally, ``plugins.entries.lom-chooser`` in
 ``~/.hermes/config.yaml``. See README.md.
 """
 
@@ -39,8 +39,8 @@ from types import SimpleNamespace
 from . import client as rc
 
 logger = logging.getLogger(__name__)
-PLUGIN_ID = "modelfit-chooser"
-_ANCHOR = "_modelfit_chooser_process_state"
+PLUGIN_ID = "lom-chooser"
+_ANCHOR = "_lom_chooser_process_state"
 _OWNER = object()  # this copy of the module; register() makes it the one whose hooks act
 
 
@@ -81,9 +81,9 @@ def _load_config():
         from hermes_cli.config import load_config  # Hermes' own config.yaml loader
 
         entries = ((load_config() or {}).get("plugins") or {}).get("entries") or {}
-        cfg = entries.get(PLUGIN_ID) or entries.get("modelfit-router") or {}  # 1.0 used the "router" name
+        cfg = entries.get(PLUGIN_ID) or entries.get("lom-router") or {}  # 1.0 used the "router" name
     except Exception as e:  # running outside Hermes (tests) or an older config layout
-        logger.debug("modelfit-chooser: no Hermes config (%s)", e)
+        logger.debug("lom-chooser: no Hermes config (%s)", e)
     return rc.Config(cfg if isinstance(cfg, dict) else {})
 
 
@@ -154,7 +154,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     host = rc.PROVIDER_MAP.get((provider or "").lower())
     if decision is None:
         if _state["client"].last_error:
-            _log("modelfit-chooser: no decision (%s); request unchanged", _state["client"].last_error)
+            _log("lom-chooser: no decision (%s); request unchanged", _state["client"].last_error)
         # keep the incumbent (and its warm cache) rather than snapping back to the default model
         if eff["mode"] == "apply" and sess.last_model and sess.last_model != request.get("model") \
                 and host in rc.REWRITABLE and sess.last_provider == host:
@@ -171,7 +171,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     applied_provider = decision.get("provider") if new else host
     sess.pending[api_request_id or "_"] = {"model": sent, "provider": applied_provider, "decision": decision,
                                            "applied": bool(new)}
-    _log("modelfit-chooser: %s -> %s via %s, reasoning %s (%s; expected $%s)", decision.get("decision"),
+    _log("lom-chooser: %s -> %s via %s, reasoning %s (%s; expected $%s)", decision.get("decision"),
          decision.get("model"), decision.get("provider"), (decision.get("reasoning") or {}).get("effort") or "n/a",
          "applied" if new else "advisory", (decision.get("cost") or {}).get("expected_request_usd"))
     if new is None:
@@ -196,7 +196,7 @@ def _native_switch(sess, session_id, model, provider):
     try:
         ok = bool(fn(session_id=session_id, model=model, provider=provider, scope="session"))
     except Exception as e:  # never break the call over it
-        _log("modelfit-chooser: native switch to %s failed (%s); rewriting in place", model, e)
+        _log("lom-chooser: native switch to %s failed (%s); rewriting in place", model, e)
         return False
     if ok:
         sess.native_model = model
@@ -255,7 +255,7 @@ def on_session_end(session_id=None, **_):
     s = _state["sessions"].get(session_id)
     if s.ledger.calls:
         led = s.ledger.as_dict()
-        _log("modelfit-chooser: session %s: %s calls, %s switches, spent $%s, saved $%s vs default model",
+        _log("lom-chooser: session %s: %s calls, %s switches, spent $%s, saved $%s vs default model",
              session_id, led["calls"], led["switches"], led["spent_usd"], led["saved_usd"])
     _drop(session_id)
 
@@ -778,7 +778,7 @@ def _status(explain=False):
     cfg = _state["config"]
     sync, up = _state["modes"], _state["updater"]
     lines = [f"League of Models Chooser v{rc.VERSION}  mode={cfg.mode}  profile={cfg.profile}  api={cfg.base_url}"
-             + ("" if cfg.api_key else "  (MODELFIT_API_KEY not set: the Chooser is off)")]
+             + ("" if cfg.api_key else "  (LOM_API_KEY not set: the Chooser is off)")]
     cl = _state["client"]
     if cl and cl.last_latency_ms is not None:
         lines.append(f"last API latency: {cl.last_latency_ms} ms")
@@ -911,7 +911,7 @@ def uninstall(confirm=False, purge=False):
     if not confirm:
         return (f"League of Models Chooser: this removes the plugin from Hermes profile {_profile_label()} only: it disables "
                 f"it and deletes {pdir}. Other profiles are not touched. To go ahead: /chooser uninstall confirm "
-                "(add `purge` to also remove the MODELFIT_* lines, the API key, from this profile's .env). "
+                "(add `purge` to also remove the LOM_* lines, the API key, from this profile's .env). "
                 "To only turn it off: /chooser disable")
     _stop_now()
     lines = [f"League of Models Chooser: uninstalling from Hermes profile {_profile_label()}."]
@@ -930,13 +930,13 @@ def uninstall(confirm=False, purge=False):
     env = _hermes_home() / ".env"
     if purge and env.exists():
         try:
-            kept = [ln for ln in env.read_text().splitlines(True) if not ln.lstrip().removeprefix("export ").startswith("MODELFIT_")]
+            kept = [ln for ln in env.read_text().splitlines(True) if not ln.lstrip().removeprefix("export ").startswith("LOM_")]
             env.write_text("".join(kept))
-            lines.append(f"  removed the MODELFIT_* lines from {env} (revoke the key in the app too: Settings -> API keys)")
+            lines.append(f"  removed the LOM_* lines from {env} (revoke the key in the app too: Settings -> API keys)")
         except OSError as e:
             lines.append(f"  could not edit {env}: {e}")
     elif not purge:
-        lines.append(f"  the MODELFIT_* lines stay in {env} (/chooser uninstall confirm purge removes them)")
+        lines.append(f"  the LOM_* lines stay in {env} (/chooser uninstall confirm purge removes them)")
     lines.append("Done. It stopped choosing now; restart Hermes (/restart in a gateway chat) to unload it.")
     return "\n".join(lines)
 
@@ -1019,7 +1019,7 @@ def _start_background():
         if _state["config"].api_key and _state["bg"] is None and _state["modes"]:
             _state["bg"] = rc.start_background(_state["modes"], _state["updater"])
     except Exception as e:  # noqa: BLE001
-        logger.debug("modelfit-chooser: background sync not started (%s)", e)
+        logger.debug("lom-chooser: background sync not started (%s)", e)
 
 
 # ── registration ────────────────────────────────────────────────────────────────────
@@ -1038,15 +1038,15 @@ def register(ctx):
         try:
             ctx.register_tool(name="chooser_preferences", toolset=PLUGIN_ID, schema=TOOL_SCHEMA,
                               handler=chooser_preferences_tool, check_fn=lambda: bool(_state["config"] and _state["config"].api_key),
-                              requires_env=["MODELFIT_API_KEY"], description=TOOL_SCHEMA["description"], emoji="🎯")
+                              requires_env=["LOM_API_KEY"], description=TOOL_SCHEMA["description"], emoji="🎯")
         except Exception as e:  # older Hermes, or the name is taken
-            logger.debug("modelfit-chooser: tool not registered (%s)", e)
+            logger.debug("lom-chooser: tool not registered (%s)", e)
     skill = Path(__file__).parent / "skills" / "model-chooser" / "SKILL.md"
     if skill.exists() and hasattr(ctx, "register_skill"):
         try:
             ctx.register_skill("model-chooser", skill, description="How the League of Models Chooser picks models per call.")
         except Exception as e:  # older Hermes without plugin skills
-            logger.debug("modelfit-chooser: skill not registered (%s)", e)
+            logger.debug("lom-chooser: skill not registered (%s)", e)
     _start_background()
     if not _state["config"].api_key:
-        logger.warning("modelfit-chooser: MODELFIT_API_KEY is not set; requests pass through unchanged")
+        logger.warning("lom-chooser: LOM_API_KEY is not set; requests pass through unchanged")

@@ -1,6 +1,6 @@
 import unittest
 
-from modelfit.names import NameIndex, parse_benchmark_name, slug, strip_date
+from lom.names import NameIndex, parse_benchmark_name, slug, strip_date
 
 
 class SlugTests(unittest.TestCase):

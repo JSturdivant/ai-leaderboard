@@ -4,7 +4,7 @@ import sqlite3
 import time
 import unittest
 
-from modelfit import db, plans, router, tenants
+from lom import db, plans, router, tenants
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -148,7 +148,7 @@ class RetiredGatewayTests(ServerCase):
         self.assertTrue(r.getheader("ETag"))
         self.assertEqual(self.agent.call("GET", "/v1/routes/Cheap?context=999999999", headers=h)[1]["model"], None)
         st, models, _ = self.agent.call("GET", "/v1/models", headers=h)
-        self.assertEqual((models["object"], models["data"][0]["id"], models["data"][0]["modelfit"]["routes_to"]), ("list", "Cheap", "acme/alpha-1"))
+        self.assertEqual((models["object"], models["data"][0]["id"], models["data"][0]["lom"]["routes_to"]), ("list", "Cheap", "acme/alpha-1"))
         self.assertIn("Cheap", self.agent.call("GET", "/v1/routes", headers=h)[1]["routes"])
 
     @helpers.capped_free

@@ -1,7 +1,7 @@
 """Model Context Protocol server: lets an agent (or the model behind it) fetch the latest alias config as tools/resources.
 
 Transport-agnostic JSON-RPC 2.0. The web server mounts it at POST /mcp (Streamable HTTP, JSON responses, stateless,
-authenticated with a workspace API key); web/downloads/modelfit_mcp.py bridges stdio clients to that endpoint.
+authenticated with a workspace API key); web/downloads/lom_mcp.py bridges stdio clients to that endpoint.
 
 The data comes from a backend object with two methods, so this module never touches the database itself:
   backend.config(only=None)        -> alias config dict (see aliasconfig.build); KeyError for unknown aliases
@@ -16,7 +16,7 @@ from . import aliasconfig
 VERSION = "1.0.0"
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "modelfit", "title": "League of Models aliases", "version": VERSION}
+SERVER_INFO = {"name": "lom", "title": "League of Models aliases", "version": VERSION}
 INSTRUCTIONS = (
     "League of Models keeps each model alias (a named slot such as 'Coding' or 'Cheap') pointed at the best model for it as "
     "prices and benchmarks change. Before choosing a model id for a task, call list_aliases or get_alias_model and use "
@@ -53,7 +53,7 @@ TOOLS = [
         "title": "Download the alias config",
         "description": "The latest alias config: for every alias its model, fallbacks, fit, cost per million tokens, "
                        "context window, tool support and requirements, plus version/etag and the API base URL. "
-                       "format='env' returns a dotenv file (MODELFIT_ALIAS_<NAME>=vendor/model) ready to save.",
+                       "format='env' returns a dotenv file (LOM_ALIAS_<NAME>=vendor/model) ready to save.",
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
             "format": {"type": "string", "enum": list(aliasconfig.FORMATS), "default": "json"},
             "aliases": _ALIASES,
@@ -62,10 +62,10 @@ TOOLS = [
     },
 ]
 RESOURCES = [
-    {"uri": "modelfit://aliases/config.json", "name": "alias-config.json", "title": "Alias config (JSON)",
+    {"uri": "lom://aliases/config.json", "name": "alias-config.json", "title": "Alias config (JSON)",
      "mimeType": "application/json", "description": "Every alias with its current model, fallbacks, cost and capabilities."},
-    {"uri": "modelfit://aliases/config.env", "name": "alias-config.env", "title": "Alias config (dotenv)",
-     "mimeType": "text/plain", "description": "MODELFIT_ALIAS_<NAME>=vendor/model lines, one alias per pair."},
+    {"uri": "lom://aliases/config.env", "name": "alias-config.env", "title": "Alias config (dotenv)",
+     "mimeType": "text/plain", "description": "LOM_ALIAS_<NAME>=vendor/model lines, one alias per pair."},
 ]
 
 

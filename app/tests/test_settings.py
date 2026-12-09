@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from modelfit import auth, billing, plans, settings
+from lom import auth, billing, plans, settings
 
 
 class SettingsTests(unittest.TestCase):
@@ -16,21 +16,21 @@ class SettingsTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_defaults_are_selfhost_with_a_persisted_dev_key(self):
-        s = settings.load({"MODELFIT_DB": self.db})
+        s = settings.load({"LOM_DB": self.db})
         self.assertEqual((s.mode, s.cloud, s.dev_billing), ("selfhost", False, False))
-        self.assertEqual(settings.load({"MODELFIT_DB": self.db}).secret_key, s.secret_key)
+        self.assertEqual(settings.load({"LOM_DB": self.db}).secret_key, s.secret_key)
 
     def test_cloud_development_switches_plans_without_stripe(self):
-        s = settings.load({"MODELFIT_DB": self.db, "MODELFIT_MODE": "cloud"})
+        s = settings.load({"LOM_DB": self.db, "LOM_MODE": "cloud"})
         self.assertTrue(s.dev_billing)
-        s = settings.load({"MODELFIT_DB": self.db, "MODELFIT_MODE": "cloud", "STRIPE_SECRET_KEY": "sk_test"})
+        s = settings.load({"LOM_DB": self.db, "LOM_MODE": "cloud", "STRIPE_SECRET_KEY": "sk_test"})
         self.assertFalse(s.dev_billing)
 
     def test_production_refuses_insecure_settings(self):
         with self.assertRaises(SystemExit):
-            settings.load({"MODELFIT_DB": self.db, "MODELFIT_MODE": "cloud", "MODELFIT_ENV": "production"})
-        s = settings.load({"MODELFIT_DB": self.db, "MODELFIT_MODE": "cloud", "MODELFIT_ENV": "production", "MODELFIT_SECRET_KEY": "k" * 40,
-                           "MODELFIT_BASE_URL": "https://modelfit.ai/", "STRIPE_SECRET_KEY": "sk", "STRIPE_WEBHOOK_SECRET": "wh",
+            settings.load({"LOM_DB": self.db, "LOM_MODE": "cloud", "LOM_ENV": "production"})
+        s = settings.load({"LOM_DB": self.db, "LOM_MODE": "cloud", "LOM_ENV": "production", "LOM_SECRET_KEY": "k" * 40,
+                           "LOM_BASE_URL": "https://modelfit.ai/", "STRIPE_SECRET_KEY": "sk", "STRIPE_WEBHOOK_SECRET": "wh",
                            "STRIPE_PRICE_PRO_YEARLY": "price_y"})
         self.assertFalse(s.dev_billing)
         self.assertTrue(s.secure_cookies)

@@ -5,10 +5,10 @@ import copy
 import unittest
 from unittest import mock
 
-from modelfit import build as B
-from modelfit import store
-from modelfit.names import suffix_mode_label
-from modelfit.sources import artificialanalysis as aa_src, benchlm, helm, hf_openllm, livebench, vellum
+from lom import build as B
+from lom import store
+from lom.names import suffix_mode_label
+from lom.sources import artificialanalysis as aa_src, benchlm, helm, hf_openllm, livebench, vellum
 from tests.test_build import NOW, RAW, cfg
 
 
