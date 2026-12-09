@@ -97,7 +97,9 @@
         return out;
     }
     // A 402 from the API (or a locked control) opens the upgrade dialog; anything else is a toast.
+    // TEMPORARY: until billing is enabled, Free workspaces never get the upgrade popup (it would block saving); a toast instead.
     function apiFail(e) {
+        if (e.status === 402 && ME.workspace && ME.workspace.effective_plan === "free") return toast(e.message || "Not available on your plan");
         if (e.status === 402) return openUpgrade(e.body && e.body.feature, e.message);
         if (e.status === 401 && cloud()) return openSignup();
         toast(e.message || "Something went wrong");

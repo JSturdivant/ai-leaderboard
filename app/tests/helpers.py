@@ -51,3 +51,17 @@ class Env:
         settings.set_current(self.prev)
         tenants._snap.update(mtime=None, data=None)
         self.tmp.cleanup()
+
+
+# Free is uncapped until billing is enabled (see plans.py). These tests exercise the enforcement code,
+# so they put the original Free caps back for the duration of one test.
+from unittest import mock as _mock
+from modelfit import plans as _plans
+
+CAPPED_FREE_LIMITS = {"aliases": 5, "api_keys": 2, "api_requests_per_day": 1_000, "fallbacks": 3, "members": 1, "history_days": 30}
+CAPPED_FREE_FEATURES = {"routing_controls": False, "webhooks": False}
+
+
+def capped_free(fn):
+    fn = _mock.patch.dict(_plans.PLANS["free"]["limits"], CAPPED_FREE_LIMITS)(fn)
+    return _mock.patch.dict(_plans.PLANS["free"]["features"], CAPPED_FREE_FEATURES)(fn)

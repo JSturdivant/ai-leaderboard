@@ -261,6 +261,7 @@ class RankApiTests(ServerCase):
         st, out, _ = self.call("/v1/rank", {"weights": {"speedy": 1}})
         self.assertEqual((st, out["field"]), (400, "weights.speedy"))
 
+    @helpers.capped_free
     def test_workspace_key_counts_against_the_plan(self):
         owner = Client(self.port)
         owner.call("POST", "/api/auth/signup", {"email": f"r{time.time_ns()}@example.com", "password": "correcthorse"},

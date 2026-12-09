@@ -7,6 +7,7 @@ import sys
 import time
 import unittest
 
+from tests import helpers
 from modelfit import aliasconfig, db, mcp
 from tests.test_server import Client, ServerCase
 
@@ -204,6 +205,7 @@ class CloudHttpTests(ServerCase):
         self.assertEqual(mcp_call(self.agent, "tools/list")[0], 401)
         self.assertEqual(mcp_call(self.agent, "tools/list", headers={"Authorization": "Bearer mf_live_bad"})[0], 401)
 
+    @helpers.capped_free
     def test_key_access_and_metering(self):
         h = {"Authorization": f"Bearer {self.key}"}
         st, cfg, r = self.agent.call("GET", "/v1/aliases/config", headers=h)

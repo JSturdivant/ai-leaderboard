@@ -157,6 +157,7 @@ class CloudTests(ServerCase):
         codes = [self.c.call("POST", "/api/auth/login", {"email": "x@y.co", "password": "nopenope"})[0] for _ in range(12)]
         self.assertIn(429, codes)
 
+    @helpers.capped_free
     def test_free_plan_gates_and_dev_upgrade(self):
         self.signup()
         self.assertEqual(self.c.call("PUT", "/api/workspace/tuning", {"weights": {"Cheap": {"cats": {"coding": 1}}}})[0], 200)  # Free tunes weights
@@ -167,6 +168,7 @@ class CloudTests(ServerCase):
         self.assertEqual(self.c.call("GET", "/api/me")[1]["workspace"]["plan"], "pro")
         self.assertNotEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/h"})[0], 402)  # no longer gated
 
+    @helpers.capped_free
     def test_api_keys_and_metering(self):
         self.signup()
         st, k, _ = self.c.call("POST", "/api/keys", {"name": "router"})
@@ -190,6 +192,7 @@ class CloudTests(ServerCase):
         self.c.call("DELETE", f"/api/keys/{k['id']}")
         self.assertEqual(anon.call("GET", "/v1/models", headers={"Authorization": f"Bearer {k['key']}"})[0], 401)
 
+    @helpers.capped_free
     def test_key_scopes_expiry_and_usage(self):
         from modelfit import mail
         email = self.signup()
