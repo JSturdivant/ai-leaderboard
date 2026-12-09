@@ -843,6 +843,17 @@ def triage_view(tri, cached=False):
             "suggested_output_tokens": tri["suggested_output_tokens"], "cached": cached}
 
 
+FILTER_NAMES = {"tools": "require_tools", "vision": "require_vision"}  # ranker filter -> request constraint
+
+
+def applied_constraints(req):
+    """The constraints this decision enforced, after the mode merge, in the request's own names: what reached the ranker,
+    so a log shows whether a constraint arrived (an allow list the client dropped is absent here, not just unmet)."""
+    out = {FILTER_NAMES.get(k, k): v for k, v in req["filters"].items() if v not in (None, False, [])}
+    out.update({k: v for k, v in req["limits"].items() if v is not None})
+    return dict(sorted(out.items()))
+
+
 def mode_default_pick(ctx, results):
     """The user has just switched modes (`metadata.mode_changed`): the mode's default model as a ranked result, when it
     passes this request's constraints. Returns (result or None, why not or None); (None, None) when the call does not
@@ -987,7 +998,8 @@ def choose(snapshot, req, ctx):
                             for r in results if not chosen or r["model"] != chosen["model"]][: ctx["alternatives"]]
     if ctx["explain"] and chosen:
         resp["explanation"] = chosen.get("explanation", [])
-    resp["constraints"] = {"providers": ctx["providers"], "candidates": out["candidates"], "excluded": out["excluded"],
+    resp["constraints"] = {"providers": ctx["providers"], "applied": applied_constraints(req),
+                           "candidates": out["candidates"], "excluded": out["excluded"],
                            "budget_remaining_usd": round(ctx["budget_remaining"], 6) if ctx["budget_remaining"] is not None else None,
                            "switch_gain_threshold": ctx["switch_gain"], "auto_quality_floor": out["assumptions"]["auto_quality_floor"]}
     resp["profile"] = ctx["profile"]

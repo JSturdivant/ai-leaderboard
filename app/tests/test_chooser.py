@@ -135,6 +135,22 @@ class ChooseTests(unittest.TestCase):
         self.assertNotEqual(r["model"], "chatty/lite")
         r = run(self.snap, {"messages": CHAT, "constraints": {"countries": ["FR"]}})
         self.assertEqual(r["model"], "mid/general")
+        self.assertEqual(r["constraints"]["applied"], {"countries": ["FR"]})
+
+    def test_country_allowlist_moves_a_warm_incumbent_even_mid_tool_loop(self):
+        body = {"messages": CODE, "incumbent": {"model": "chatty/lite", "provider": "openrouter"},
+                "metadata": {"api_call_index": 3, "cached_tokens": 20000, "seconds_since_last_request": 1.5,
+                             "input_tokens": 20000, "prefix_tokens": 20000},
+                "constraints": {"providers": ["openrouter"], "countries": ["us"]}}
+        r = run(self.snap, body)
+        self.assertEqual(r["decision"], "switch")
+        self.assertNotEqual(r["model"], "chatty/lite")
+        self.assertEqual((r["incumbent"]["eligible"], r["incumbent"]["excluded_reason"]), (False, "country_filter"))
+        self.assertEqual(r["constraints"]["applied"], {"countries": ["US"]})    # what the decision enforced, normalized
+        self.assertNotIn("chatty/lite", [a["model"] for a in r["alternatives"]])
+        del body["constraints"]["countries"]                              # not sent: the warm incumbent may stay
+        r = run(self.snap, body)
+        self.assertNotIn("countries", r["constraints"]["applied"])
 
     def test_session_budget_caps_the_request(self):
         big = [{"role": "user", "content": "Refactor this module: " + "x = 1\n" * 20000}]
