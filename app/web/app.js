@@ -2495,6 +2495,56 @@
             `${parts ? ` · ${parts} = <b>${esc(sc.total)}</b> vs ${esc(sc.threshold)}` : ""}.`;
         return `<p class="cl-why">${icon("route")}<span>${nums}</span></p>`;
     }
+    // the conclusions of the calculation behind a decision: what it came to (in words), the models compared, the
+    // stay-vs-switch dollars, and the weights, quality bar and filters that were applied
+    const signed = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + num1(v));
+    const modelName = (id) => esc(bareName((byId[id] || {}).name || id || "—"));
+    const ROLE_TAG = { chosen: ["good", "chosen"], stay: ["good", "stay"], incumbent: ["muted", "current"], alternative: ["muted", ""] };
+    function rankingTable(c) {
+        const rk = c.ranking || [];
+        if (!rk.length) return "";
+        const parts = (x) => Object.entries(x.parts || {}).filter(([, v]) => v).map(([k, v]) => `${esc(k)} ${num1(v)}`).join(" · ");
+        const rows = rk.map((x) => {
+            const [cls, label] = ROLE_TAG[x.role] || ROLE_TAG.alternative;
+            return `<tr><td>${modelName(x.model)}${label ? ` <span class="pill ${cls}">${label}</span>` : ""}</td><td class="num"><b>${num1(x.score)}</b></td>
+                <td class="num">${num1(x.quality)}${x.meets_target === false ? ' <span class="muted" title="below the quality this ask needs">↓</span>' : ""}</td>
+                <td class="num">${usd6(x.call_usd)}</td><td class="num">${x.vs_stay != null && x.cost_basis !== "reference" ? "×" + esc(Number(x.vs_stay.toPrecision(2))) : "—"}</td>
+                <td class="num">${num1(x.speed)}</td><td class="muted">${parts(x)}</td></tr>`;
+        }).join("");
+        return `<div class="table-wrapper"><table class="plain cl-calc"><tr><th>Compared</th><th class="num">Score</th><th class="num">Quality</th><th class="num">This call</th><th class="num" title="cost relative to staying (hop: one call there and back; move: the session moves)">Cost vs stay</th><th class="num">Speed</th><th>Weighted points</th></tr>${rows}</table></div>`;
+    }
+    function ledgerTable(L) {
+        if (!L) return "";
+        const st = L.stay || {}, to = L.switch || {}, sc = L.score || {}, q = L.quality || {};
+        const n = (L.context_tokens || 0);
+        const ctxCell = (m) => `${usd6(m.context_usd)}<small>${(m.cached_tokens || 0).toLocaleString()} of ${n.toLocaleString()} tok cached ($${esc(m.cache_read_per_m ?? "—")}/M), rest at $${esc(m.input_per_m ?? "—")}/M${m.write_premium_per_m ? ` + $${esc(m.write_premium_per_m)}/M write` : ""}</small>`;
+        const per = L.basis === "hop" ? "this call, then back" : `per call over ${esc(L.horizon_turns)} turns (session moves)`;
+        const parts = Object.entries(sc).filter(([k]) => k !== "total" && k !== "threshold" && sc[k]).map(([k, v]) => `${esc(k)} ${signed(v)}`).join(", ") || "no difference";
+        const net = L.net_usd >= 0 ? `Switching saves <b>${usd6(L.net_usd)}</b>${L.net_percent != null ? ` (${esc(Math.abs(L.net_percent))}%)` : ""}` : `Switching costs <b>${usd6(-L.net_usd)}</b> more${L.net_percent != null && L.net_percent >= -100 ? ` (${esc(Math.abs(L.net_percent))}%)` : ""}`;
+        return `<div class="table-wrapper"><table class="plain cl-calc"><tr><th>Stay vs switch</th><th class="num">Stay: ${modelName(st.model)}</th><th class="num">Switch: ${modelName(to.model)}</th></tr>
+            <tr><td>The ${n.toLocaleString()}-token conversation</td><td class="num">${ctxCell(st)}</td><td class="num">${ctxCell(to)}</td></tr>
+            <tr><td>This call</td><td class="num">${usd6(st.call_usd)}</td><td class="num">${usd6(to.call_usd)}</td></tr>
+            ${L.basis === "hop" && to.return_usd ? `<tr><td>Coming back later (re-sync ${modelName(st.model)})</td><td class="num">—</td><td class="num">${usd6(to.return_usd)}</td></tr>` : ""}
+            <tr><td>Cost, ${per}</td><td class="num"><b>${usd6(L.stay_usd)}</b></td><td class="num"><b>${usd6(L.switch_usd)}</b></td></tr>
+            <tr><td>Quality${q.target != null ? ` (this ask needs ${num1(q.target)}${q.floor != null ? `, floor ${num1(q.floor)}` : ""})` : ""}</td><td class="num">${num1(q.current)}</td><td class="num">${num1(q.alternative)}${q.alternative_meets_target === false ? ' <span class="muted">↓</span>' : ""}</td></tr>
+            <tr><td colspan="3">${net}. Weighted by the mode: ${parts} = <b>${signed(sc.total)}</b> against the <b>${esc(sc.threshold)}</b> a switch needs.</td></tr></table></div>`;
+    }
+    function criteriaLine(c) {
+        const w = c.weights || {}, q = c.quality || {}, f = c.filters || {};
+        const LBL = { performance: "quality", savings: "cost", latency: "speed" };
+        const ws = Object.entries(w).filter(([k, v]) => k !== "basis" && v).map(([k, v]) => `${esc(LBL[k] || k)} ${Math.round(v * 100)}%`).join(" · ");
+        const bar = q.target != null ? `Quality bar <b>${num1(q.target)}</b> (${Math.round((q.required_share || 0) * 100)}% of the best, ${num1(q.best)} ${modelName(q.best_model)})${q.floor != null ? `, floor <b>${num1(q.floor)}</b>` : ""}.` : (q.floor != null ? `Quality floor <b>${num1(q.floor)}</b>.` : "");
+        const ex = Object.entries(f.excluded || {}).map(([k, v]) => `${esc(k.replace(/_/g, " "))} ${esc(v)}`).join(", ");
+        return `<p class="cl-why">${icon("sliders")}<span>${f.candidates ? `Weights${w.basis ? ` (${esc(w.basis)})` : ""}: ${ws || "—"}. ` : ""}${bar} ${esc(f.candidates ?? "?")} candidate${f.candidates === 1 ? "" : "s"} scored${ex ? `; excluded: ${ex}` : ""}.</span></p>`;
+    }
+    function calcBlock(r) {
+        const c = r.calculation;
+        if (!c) return null;
+        const re = r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}${r.reasoning.expected_usd ? `; thinking ≈${usd6(r.reasoning.expected_usd)}` : ""}).` : "";
+        const dec = { switch: "good", choose: "good", stay: "muted", none: "muted" }[c.decision] || "muted";
+        return `<p class="cl-why">${icon("check")}<span><span class="pill ${dec}">${esc(c.decision)}</span> ${esc(c.conclusion)}${re}</span></p>
+            ${rankingTable(c)}${ledgerTable(r.switching && r.switching.ledger)}${criteriaLine(c)}`;
+    }
     const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
@@ -2502,7 +2552,7 @@
             <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
             <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
             ${taskCell(x)}
-            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}</td>
+            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}${x.switch_net_usd != null ? `<small title="Switching to the best alternative, per call (stay minus switch): the stay-vs-switch math behind this decision">${x.switch_net_usd >= 0 ? "switch saves " : "switch costs "}${usd6(Math.abs(x.switch_net_usd))}</small>` : ""}</td>
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
@@ -2558,7 +2608,9 @@
         try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
         const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
         const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
-        det.innerHTML = `<td colspan="9">${modeLine}${triageLines(r.triage)}${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        const errLine = e.status >= 400 && e.error ? `<p class="cl-why">${icon("info")}<span><span class="pill bad">error ${esc(e.status)}</span> ${esc(e.error)}</span></p>` : "";
+        const math = calcBlock(r) || `${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}`;
+        det.innerHTML = `<td colspan="9">${errLine}${modeLine}${triageLines(r.triage)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {

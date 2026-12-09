@@ -573,6 +573,9 @@ class ChooseApiTests(ServerCase):
         entry = self.c.call("GET", f"/api/chooser/log/{first['id']}")[1]
         self.assertEqual(entry["request"]["messages"], body["messages"])     # the payload as received
         self.assertEqual(entry["response"]["model"], out["model"])           # and the full answer
+        self.assertEqual(entry["response"]["calculation"]["conclusion"], out["calculation"]["conclusion"])   # and what the math came to
+        self.assertTrue(entry["response"]["calculation"]["ranking"])
+        self.assertTrue(bad["error"].startswith("profile: ") and not bad["error"].startswith("profile: profile"))
         self.assertEqual(self.c.call("GET", "/api/chooser/log?session=nope")[1]["items"], [])
         self.assertEqual(len(self.c.call("GET", "/api/chooser/log?decision=error")[1]["items"]), 1)
         self.assertEqual(self.c.call("GET", "/api/chooser/log/999999")[0], 404)

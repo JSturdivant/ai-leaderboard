@@ -197,5 +197,78 @@ class QualityGateTests(unittest.TestCase):
         self.assertNotEqual(r["incumbent"]["excluded_reason"], "below_auto_quality_floor")
 
 
+class CalculationConclusionsTests(unittest.TestCase):
+    """`calculation`: what the math came to, for every kind of decision (this is what the Chooser log shows)."""
+
+    def setUp(self):
+        self.snap = snap_with(SMALL_CODER)
+
+    def calc(self, body):
+        r = run(self.snap, body)
+        return r, r["calculation"]
+
+    def test_a_choice_says_why_it_won_and_the_parts_add_up(self):
+        r, c = self.calc({"messages": [EASY]})
+        self.assertEqual((r["decision"], c["decision"]), ("choose", "choose"))
+        top = c["ranking"][0]
+        self.assertEqual((top["model"], top["role"], top["score"]), (r["model"], "chosen", r["score"]))
+        m = c["margin"]
+        self.assertEqual(m["over"], c["ranking"][1]["model"])
+        self.assertAlmostEqual(m["points"], r["score"] - c["ranking"][1]["score"], delta=0.02)
+        self.assertAlmostEqual(sum(m["parts"].values()), m["points"], delta=0.1)       # quality + cost + speed ... = the margin
+        self.assertIn(f"Chose {r['model']}", c["conclusion"])
+        self.assertIn(f"{m['points']:.1f} ahead of {m['over']}", c["conclusion"])
+        self.assertIn("this ask needs", c["conclusion"])
+        q = c["quality"]
+        self.assertEqual((q["target"], q["chosen"]), (r["fit"]["sufficiency"]["target"], r["fit"]["sufficiency"]["chosen_performance"]))
+        self.assertEqual(c["weights"]["basis"], r["fit"]["weights_basis"])
+        self.assertEqual(c["filters"]["candidates"], r["constraints"]["candidates"])
+
+    def test_stay_and_switch_conclusions_carry_the_dollars_and_the_weighted_gap(self):
+        base = {"messages": convo(30) + [EASY], "incumbent": "coder/pro", "metadata": {"seconds_since_last_request": 20}}
+        stay, cs = self.calc({**base, "tradeoff": PERF_HEAVY})
+        sw, csw = self.calc({**base, "tradeoff": COST_HEAVY})
+        self.assertEqual((stay["decision"], sw["decision"]), ("stay", "switch"))
+        self.assertTrue(cs["conclusion"].startswith("Stay on coder/pro: switching to "))
+        self.assertIn("more per call", cs["conclusion"])                               # the dearer alternative
+        self.assertTrue(csw["conclusion"].startswith("Switch to small/coder: it saves"))
+        for r, c in ((stay, cs), (sw, csw)):
+            L = r["switching"]["ledger"]
+            self.assertIn(f"= {L['score']['total']:+.1f} against the {L['score']['threshold']:g}", c["conclusion"])
+            self.assertEqual({x["role"] for x in c["ranking"]} & {"stay", "chosen", "incumbent"},
+                             {"stay"} if r["decision"] == "stay" else {"chosen", "incumbent"})
+            self.assertIsNone(c["margin"])                                             # the ledger is the comparison
+        self.assertEqual([x["model"] for x in csw["ranking"][:2]], ["small/coder", "coder/pro"])
+        self.assertEqual(csw["ranking"][1]["role"], "incumbent")
+
+    def test_leaving_an_excluded_incumbent_is_explained(self):
+        r, c = self.calc({"messages": [EASY], "incumbent": "chatty/lite", "constraints": {"exclude_models": ["chatty/lite"]}})
+        self.assertEqual(r["decision"], "switch")
+        self.assertTrue(c["conclusion"].startswith("Left chatty/lite: it fails this request's constraints (excluded_model)."))
+        self.assertIn(f"Chose {r['model']}", c["conclusion"])
+        self.assertEqual(c["filters"]["excluded"]["excluded_model"], 1)
+
+    def test_nothing_passing_and_a_lone_incumbent(self):
+        r, c = self.calc({"messages": [EASY], "constraints": {"models": ["nope/none"]}})
+        self.assertEqual((r["decision"], c["ranking"], c["filters"]["candidates"]), ("none", [], 0))
+        self.assertIn("No model passes the constraints (not_in_models_allowlist", c["conclusion"])
+        r, c = self.calc({"messages": [EASY], "incumbent": "coder/pro", "constraints": {"models": ["coder/pro"]}})
+        self.assertEqual(r["decision"], "stay")
+        self.assertIn("no other model passes the constraints", c["conclusion"])
+        self.assertEqual([x["role"] for x in c["ranking"]], ["stay"])
+
+    def test_a_return_trip_shows_the_re_sync_in_the_conclusion_basis(self):
+        body = {"messages": convo(30) + [EASY, {"role": "assistant", "content": "for y in range(100, 2027): print(y)"},
+                                         {"role": "user", "content": "ok, back to the scheduler: fix the deadlock in that trace, it still hangs"}],
+                "incumbent": "small/coder", "tradeoff": {"performance": 0.65, "cost": 0.35},
+                "constraints": {"models": ["small/coder", "coder/pro"]},
+                "metadata": {"seconds_since_last_request": 15,
+                             "model_caches": [{"model": "coder/pro", "cached_tokens": 88_000, "seconds_since_last_request": 40}]}}
+        r, c = self.calc(body)
+        self.assertEqual((r["decision"], r["model"]), ("switch", "coder/pro"))
+        self.assertIn("Switch to coder/pro", c["conclusion"])
+        self.assertEqual(c["ranking"][0]["model"], "coder/pro")
+
+
 if __name__ == "__main__":
     unittest.main()
