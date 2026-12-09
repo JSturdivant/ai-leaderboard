@@ -145,6 +145,11 @@ MIGRATIONS = [
     ALTER TABLE chooser_log ADD COLUMN transport_usd REAL;
     ALTER TABLE chooser_log ADD COLUMN switch_net_usd REAL;
     """,
+    # 7: the Chooser log shows each call's mode and the constraints that were enforced (after the mode merge)
+    """
+    ALTER TABLE chooser_log ADD COLUMN mode_name TEXT;
+    ALTER TABLE chooser_log ADD COLUMN constraints TEXT;
+    """,
 ]
 
 _local = threading.local()

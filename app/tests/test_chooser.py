@@ -599,11 +599,16 @@ class ChooseApiTests(ServerCase):
         self.assertEqual((first["dependence"], first["context_weight"]), ("no_context", 0.0))
         self.assertEqual(out["triage"]["scope"]["ask_preview"], body["messages"][0]["content"])
         self.assertIn("complexity_drivers", out["triage"])
+        # the mode and the constraints it enforced are on every row (None when the call had none)
+        self.assertEqual(first["mode_name"], (out.get("mode") or {}).get("name"))
+        self.assertEqual(first["constraints"], out["constraints"]["applied"] or None)
+        self.assertIsNone(bad["mode_name"])
         self.assertEqual(log["stats"]["last_24h"]["requests"], 3)
         self.assertEqual(log["stats"]["sessions"][0]["session_id"], "sess-1")
         entry = self.c.call("GET", f"/api/chooser/log/{first['id']}")[1]
         self.assertEqual(entry["request"]["messages"], body["messages"])     # the payload as received
         self.assertEqual(entry["response"]["model"], out["model"])           # and the full answer
+        self.assertEqual(entry["constraints"], first["constraints"])         # parsed, not the stored JSON text
         self.assertEqual(entry["response"]["calculation"]["conclusion"], out["calculation"]["conclusion"])   # and what the math came to
         self.assertTrue(entry["response"]["calculation"]["ranking"])
         self.assertTrue(bad["error"].startswith("profile: ") and not bad["error"].startswith("profile: profile"))
