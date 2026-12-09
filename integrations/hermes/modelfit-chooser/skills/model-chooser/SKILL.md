@@ -25,7 +25,8 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   log in the League of Models app.
 - **Modes:** the workspace defines named Chooser modes (a performance mix, a cost/speed tradeoff, caps and
   exclusions). With nothing chosen, the workspace's default mode applies. `/chooser modes` lists them with their
-  default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back.
+  default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back. Switching also
+  moves the session to the new mode's default model on the next call (when it fits that request).
   `/chooser save <name> [note]` saves this session's current settings as a new mode (add `--overwrite` to replace one)
   and switches to it.
 - **Priorities:** `/chooser tradeoff` shows how performance, cost and latency are weighed; `/chooser tradeoff 50/30/20`,

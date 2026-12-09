@@ -19,7 +19,9 @@ Decision rules:
 * the ranker's switching block decides stay / switch: switch only when the best alternative beats the incumbent by
   `options.min_switch_gain` points (default 2) with cache costs priced in; inside a tool loop (api_call_index > 1)
   the bar is `options.mid_turn_switch_gain` (default 8), since a switch there throws away a cache built seconds ago;
-* an incumbent that fails a constraint (excluded model, over budget, context too small...) is always switched away from.
+* an incumbent that fails a constraint (excluded model, over budget, context too small...) is always switched away from;
+* `metadata.mode_changed` (the user just switched modes): the mode's default model, when it passes this request's
+  constraints, is chosen outright, without the switch bar (mode_default_pick). After that call the usual rules apply.
 
 Chooser Modes (docs/CHOOSER_MODES.md): `mode` names a mode (an alias plus Chooser settings); with neither `mode` nor
 `profile`, the workspace's default mode applies. A mode supplies its performance mix as the prior of the request fit,
@@ -60,7 +62,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
               "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
-               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches"}
+               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -362,6 +364,9 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         remaining = max(0.0, float(budget) - float(spent or 0))
         max_req = remaining if max_req is None else min(float(max_req), remaining)
 
+    mode_changed = meta.get("mode_changed")
+    if mode_changed is not None and not isinstance(mode_changed, bool):
+        raise ChooseError("metadata.mode_changed", "must be true or false")
     call_idx = meta.get("api_call_index")
     if call_idx is not None and (isinstance(call_idx, bool) or not isinstance(call_idx, int) or call_idx < 1):
         raise ChooseError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
@@ -440,7 +445,7 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
            "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
-           "weights_basis": weights_basis,
+           "weights_basis": weights_basis, "mode_changed": bool(mode_changed),
            "reasoning_effort": effort, "max_reasoning_effort": max_effort,
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
@@ -729,7 +734,7 @@ def _quality_clause(q):
     return s + "."
 
 
-def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason):
+def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason, forced=None):
     """The conclusions of the calculation behind a decision, for every decision type: a plain-words conclusion,
     the models compared (score and its weighted parts), the weights and quality bar that were applied, and what the
     filters removed. The stay/switch dollars are in `switching.ledger`; this block says what they came to."""
@@ -760,7 +765,7 @@ def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, 
         add(r, "alternative")
     ledger = (sw or {}).get("ledger")
     margin = None
-    if chosen is not None and decision in ("choose", "switch") and not (ledger and cur is not None):
+    if chosen is not None and forced is None and decision in ("choose", "switch") and not (ledger and cur is not None):
         rival = next((r for r in results if r["model"] != chosen["model"] and (cur is None or r["model"] != cur["model"])), None)
         if rival is not None:
             margin = {"over": rival["model"], "points": round(chosen["score"] - rival["score"], 2),
@@ -769,6 +774,29 @@ def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, 
     if decision == "none":
         ex = ", ".join(f"{k} {v}" for k, v in list(out["excluded"].items())[:4])
         conclusion = "No model passes the constraints" + (f" ({ex})" if ex else "") + ". Keep the current model."
+    elif forced is not None:
+        name = ctx["mode"]["name"]
+        usd = ranker._usd(chosen["cost"]["estimated_request_usd"])
+        if decision == "stay":
+            conclusion = f"Stay on {chosen['model']}: the mode changed to {name} and this is already its default model."
+        else:
+            left = ""
+            if cur is None and inc_id:
+                left = (f"{inc_id} is not in today's market data. " if excluded_reason == "unknown_model"
+                        else f"{inc_id} fails this request's constraints ({excluded_reason}). ")
+            vs = ""
+            if cur is not None:
+                was = ranker._usd(cur["cost"]["estimated_request_usd"])
+                vs = f" {cur['model']} scored {cur['score']:.1f} and would cost {was}."
+            math = ""
+            if ledger and cur is not None and ledger["switch"]["model"] == chosen["model"] and (sw or {}).get("recommendation") == "stay":
+                net, sc = ledger["net_usd"], ledger["score"]
+                math = (f" The usual math alone would have stayed: switching {'saves' if net >= 0 else 'costs'} {ranker._usd(abs(net))}"
+                        f"{'' if net >= 0 else ' more'} per call, {sc['total']:+.1f} against the {sc['threshold']:g} a switch needs.")
+            conclusion = (f"{left}Switched to {chosen['model']}: the mode changed to {name} and this is its default model "
+                          f"(score {chosen['score']:.1f}, rank {chosen['rank']} of {len(results)}). Expected cost {usd} for this call."
+                          + vs + math)
+        conclusion += _quality_clause(quality)
     elif decision in ("stay", "switch") and ledger and cur is not None:
         L, sc = ledger, ledger["score"]
         alt, net = L["switch"]["model"], L["net_usd"]
@@ -815,6 +843,22 @@ def triage_view(tri, cached=False):
             "suggested_output_tokens": tri["suggested_output_tokens"], "cached": cached}
 
 
+def mode_default_pick(ctx, results):
+    """The user has just switched modes (`metadata.mode_changed`): the mode's default model as a ranked result, when it
+    passes this request's constraints. Returns (result or None, why not or None); (None, None) when the call does not
+    carry the flag or no mode applies."""
+    mode = ctx.get("mode") or {}
+    if not ctx.get("mode_changed") or not mode.get("name"):
+        return None, None
+    dm = ((mode.get("default_model") or {}).get("model") or "").lower()
+    if not dm:
+        return None, f"{mode['name']} has no default model"
+    hit = next((r for r in results if r["model"].lower() == dm), None)
+    if hit is None:
+        return None, f"{mode['name']}'s default model {dm} does not pass this request's constraints"
+    return hit, None
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
@@ -845,6 +889,7 @@ def choose(snapshot, req, ctx):
     if inc_id and inc_quote is None:
         excluded_reason = "unknown_model"
 
+    forced, forced_note = mode_default_pick(ctx, results)
     if not results:
         decision, chosen = "none", None
         if ctx["providers"] == []:
@@ -852,6 +897,14 @@ def choose(snapshot, req, ctx):
         else:
             reason = ("No model passes the constraints for this request (" +
                       ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
+    elif forced is not None:
+        chosen, name = forced, ctx["mode"]["name"]
+        if not inc_id:
+            decision, reason = "choose", f"Mode {name}: starting on its default model {chosen['model']}."
+        elif cur is not None and chosen["model"] == cur["model"]:
+            decision, reason = "stay", f"Mode changed to {name}: already on its default model {chosen['model']}."
+        else:
+            decision, reason = "switch", f"Mode changed to {name}: switching to its default model {chosen['model']}."
     elif not inc_id:
         decision, chosen = "choose", results[0]
         reason = f"Best fit for this {task['label'] or task['category']} request."
@@ -867,8 +920,10 @@ def choose(snapshot, req, ctx):
     else:
         decision, chosen = "stay", cur
         reason = (sw or {}).get("reason") or "The current model is the best fit."
-    if ctx["mid_turn"] and decision == "switch" and cur is not None:
+    if ctx["mid_turn"] and decision == "switch" and cur is not None and forced is None:
         reason += f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)"
+    if forced_note and decision != "none":
+        reason += f" (Mode changed, but {forced_note}; chose by the usual rules.)"
 
     resp = {"object": "model.choice", "id": "cho_" + secrets.token_hex(8), "decision": decision,
             "model": chosen["model"] if chosen else (inc_id or None),
@@ -910,7 +965,8 @@ def choose(snapshot, req, ctx):
     savings = {"vs_incumbent": None, "vs_default": None, "switching_cost_usd": 0.0, "breakeven_turn": None}
     if chosen and inc_quote:
         savings["vs_incumbent"] = _savings(inc_req, inc_h, req_usd, h_usd)
-    if decision == "switch" and sw and cur is not None:
+    about_chosen = forced is None or (sw or {}).get("best_alternative") == chosen["model"]   # the ledger prices the best alternative
+    if decision == "switch" and sw and cur is not None and about_chosen:
         savings["switching_cost_usd"] = sw.get("switching_cost_usd", 0.0)
         savings["breakeven_turn"] = sw.get("breakeven_turn")
     default = ctx["default"]
@@ -941,8 +997,12 @@ def choose(snapshot, req, ctx):
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
     resp["triage"] = triage_view(tri, cached)
-    resp["switching"] = switching_view(sw, decision)
-    resp["calculation"] = calculation_view(decision, chosen, cur, results, sw, out, ctx, resp["fit"], inc_id, excluded_reason)
+    resp["switching"] = switching_view(sw, decision) if forced is None or (decision == "switch" and about_chosen) else None
+    resp["mode_switch"] = {"requested": True, "mode": (ctx.get("mode") or {}).get("name"),
+                           "default_model": ((ctx.get("mode") or {}).get("default_model") or {}).get("model"),
+                           "applied": forced is not None, "note": forced_note} if ctx.get("mode_changed") else None
+    resp["calculation"] = calculation_view(decision, chosen, cur, results, sw, out, ctx, resp["fit"], inc_id, excluded_reason,
+                                           forced=forced)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

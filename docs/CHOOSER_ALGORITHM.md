@@ -210,6 +210,17 @@ to a long warm context but wins once it is cold, and a return to a model that st
 Nothing passes → `none` (keep what you have). The response also reports the breakeven turn of switching and the
 cheapest near-equivalent (performance within 2 points) for cost alone.
 
+**A mode switch** (`metadata.mode_changed: true`, sent for one call when the user picks another mode) overrides the
+bar: the mode's own default model (`mode.default_model`) is chosen outright when it passes the hard filters. It is a
+`switch` away from any other incumbent (including one that fails a filter), `stay` when the session is already on
+it, and `choose` on a first call. When the default model is missing, or fails the request's constraints, the usual
+rules decide and `mode_switch.note` says why. The call after that is back to the usual rules, so the mode's own
+ranking can move the session on if the default model is a poor fit for the next ask. In the response, `mode_switch`
+is `{requested, mode, default_model, applied, note}` (`null` without the flag), the reason starts "Mode changed to
+Coding: switching to its default model …", and `calculation.conclusion` says it was the mode and not the math,
+adding what the usual math alone would have done when the ledger prices this same move. `switching` is `null`
+unless it prices the same move.
+
 ## 6. Reasoning level
 
 `reasoning_effort: auto`: base = complexity (low → low, medium → medium, high → high); +1 for reasoning/maths-heavy

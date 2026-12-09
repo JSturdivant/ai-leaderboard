@@ -540,6 +540,21 @@ class ChooseApiTests(ServerCase):
         self.assertEqual(out["data"][0]["name"], "default")
         self.assertIn("Cheap", [p["name"] for p in out["data"]])
 
+    def test_a_mode_switch_over_http_chooses_the_modes_default_model(self):
+        hdrs = {"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""}
+        agent = Client(self.port)
+        modes = {m["name"]: (m.get("default_model") or {}).get("model") for m in agent.call("GET", "/v1/choose/modes", headers=hdrs)[1]["data"]}
+        self.assertEqual(modes, {"Cheap": "acme/alpha-1", "Free": "acme/beta-free:free"})
+        body = {"prompt": "write a sorting function in python", "metadata": {"mode_changed": True, "seconds_since_last_request": 10}}
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/beta-free:free"}, headers=hdrs)
+        self.assertEqual((st, out["decision"], out["model"]), (200, "switch", "acme/alpha-1"), out)
+        self.assertEqual(out["mode_switch"], {"requested": True, "mode": "Cheap", "default_model": "acme/alpha-1", "applied": True, "note": None})
+        self.assertTrue(out["calculation"]["conclusion"].startswith("Switched to acme/alpha-1: the mode changed to Cheap"))
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/alpha-1"}, headers=hdrs)
+        self.assertEqual((out["decision"], out["model"]), ("stay", "acme/alpha-1"))
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "metadata": {"mode_changed": "yes"}}, headers=hdrs)
+        self.assertEqual((st, out.get("field")), (400, "metadata.mode_changed"))
+
     def test_every_request_is_logged_for_the_workspace(self):
         self.c.call("POST", "/api/auth/signup", {"email": f"c{time.time_ns()}@example.com", "password": "correcthorse"})
         key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]

@@ -5,7 +5,7 @@ import copy
 import unittest
 
 from modelfit import chooser, ranker
-from tests.test_chooser import _model, market, run
+from tests.test_chooser import MODES, _model, market, run, run_modes
 
 CODE_BLOB = ("```python\ndef handler(evt):\n    for k, v in evt.items():\n        if not v: raise ValueError(k)\n"
              "    return {k: str(v) for k, v in evt.items()}\n```\n") * 40
@@ -272,3 +272,91 @@ class CalculationConclusionsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModeSwitchTests(unittest.TestCase):
+    """The user has just switched modes (metadata.mode_changed): the mode's default model is chosen outright."""
+
+    def call(self, incumbent, changed=True, mode="Coding", pairs=10, **extra):
+        meta = {"seconds_since_last_request": 20, **({"mode_changed": True} if changed else {})}
+        body = {"messages": convo(pairs) + [EASY], "incumbent": incumbent, "mode": mode, "metadata": meta, **extra}
+        return run_modes(market(), body)
+
+    def test_the_mode_default_model_is_chosen_without_the_switch_bar(self):
+        for inc in ("frontier/max", "mid/general"):
+            usual = self.call(inc, changed=False)                       # a warm cache keeps the incumbent
+            self.assertEqual((usual["decision"], usual["model"]), ("stay", inc))
+            self.assertIsNone(usual["mode_switch"])
+            r = self.call(inc)
+            self.assertEqual((r["decision"], r["model"]), ("switch", "coder/pro"))
+            self.assertEqual(r["reason"], "Mode changed to Coding: switching to its default model coder/pro.")
+            self.assertEqual(r["mode_switch"], {"requested": True, "mode": "Coding", "default_model": "coder/pro",
+                                                "applied": True, "note": None})
+            self.assertEqual(r["provider"], "openrouter")
+            self.assertEqual(r["request_model"], "coder/pro")
+
+    def test_already_on_the_default_model_stays(self):
+        r = self.call("coder/pro")
+        self.assertEqual((r["decision"], r["model"]), ("stay", "coder/pro"))
+        self.assertIn("already on its default model", r["reason"])
+        self.assertTrue(r["mode_switch"]["applied"])
+
+    def test_the_first_call_of_a_session_starts_on_the_default_model(self):
+        r = run_modes(market(), {"messages": convo(1) + [EASY], "mode": "Coding", "metadata": {"mode_changed": True}})
+        self.assertEqual((r["decision"], r["model"]), ("choose", "coder/pro"))
+        self.assertIn("starting on its default model", r["reason"])
+
+    def test_the_default_model_must_still_pass_the_constraints(self):
+        r = self.call("mid/general", constraints={"exclude_models": ["coder/pro"]})
+        self.assertNotEqual(r["model"], "coder/pro")
+        self.assertFalse(r["mode_switch"]["applied"])
+        self.assertIn("does not pass this request's constraints", r["mode_switch"]["note"])
+        self.assertIn("Mode changed, but", r["reason"])                  # the usual rules decided; the reason says so
+        self.assertIn("chose by the usual rules", r["reason"])
+
+    def test_a_mode_without_a_default_model_or_no_mode_changes_nothing(self):
+        for mode, note in (("Frugal", "Frugal has no default model"), ("none", None)):
+            r = self.call("coder/pro", mode=mode)
+            self.assertFalse(r["mode_switch"]["applied"], mode)
+            self.assertEqual(r["mode_switch"]["note"], note)
+            self.assertEqual(r["decision"], self.call("coder/pro", changed=False, mode=mode)["decision"])
+
+    def test_leaving_an_excluded_incumbent_for_the_default_model(self):
+        r = self.call("tiny/notools")                                   # excluded by the mode
+        self.assertEqual((r["decision"], r["model"]), ("switch", "coder/pro"))
+        self.assertIn("tiny/notools fails this request's constraints", r["calculation"]["conclusion"])
+
+    def test_the_calculation_says_it_was_the_mode_not_the_math(self):
+        r = self.call("frontier/max")
+        c = r["calculation"]
+        self.assertEqual(c["decision"], "switch")
+        self.assertRegex(c["conclusion"], r"^Switched to coder/pro: the mode changed to Coding and this is its default model "
+                                          r"\(score [\d.]+, rank \d+ of \d+\)\. Expected cost ≈?\$[\d.]+ for this call\. "
+                                          r"frontier/max scored [\d.]+ and would cost ≈?\$[\d.]+\.")
+        self.assertEqual([x["role"] for x in c["ranking"]][:2], ["chosen", "incumbent"])
+        self.assertIsNone(c["margin"])                                   # nothing was "ahead of" anything
+        # coder/pro is also the best alternative, so the ledger prices exactly this move, and says the math alone would stay
+        self.assertEqual((r["switching"]["recommendation"], r["switching"]["decision"]), ("stay", "switch"))
+        self.assertIn("The usual math alone would have stayed: switching saves", c["conclusion"])
+        self.assertIn("against the 5 a switch needs", c["conclusion"])
+        # a mode whose default model is not the best alternative: the ledger would price a different move, so it is left out
+        modes = {**MODES, "Coding": {**MODES["Coding"], "default_model": {"model": "nous/hermes-5", "provider": "nous"}}}
+        other = run_modes(market(), {"messages": convo(10) + [EASY], "incumbent": "frontier/max", "mode": "Coding",
+                                     "metadata": {"seconds_since_last_request": 20, "mode_changed": True}}, modes=modes)
+        self.assertEqual((other["decision"], other["model"]), ("switch", "nous/hermes-5"))
+        self.assertIsNone(other["switching"])
+        self.assertEqual(other["savings"]["switching_cost_usd"], 0.0)
+        self.assertNotIn("usual math", other["calculation"]["conclusion"])
+        stay = self.call("coder/pro")["calculation"]["conclusion"]
+        self.assertTrue(stay.startswith("Stay on coder/pro: the mode changed to Coding and this is already its default model"), stay)
+
+    def test_it_is_a_one_call_event_not_a_setting(self):
+        r = self.call("coder/pro", changed=False, mode="Coding")         # the next call carries no flag: the usual rules
+        self.assertIsNone(r["mode_switch"])
+        self.assertNotIn("Mode changed", r["reason"])
+
+    def test_the_flag_is_validated(self):
+        for bad in ("yes", 1, [True]):
+            with self.assertRaises(chooser.ChooseError) as cm:
+                chooser.parse({"messages": convo(1) + [EASY], "metadata": {"mode_changed": bad}})
+            self.assertEqual(cm.exception.field, "metadata.mode_changed")

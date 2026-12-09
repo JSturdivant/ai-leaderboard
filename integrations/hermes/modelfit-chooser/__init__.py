@@ -39,7 +39,7 @@ from . import client as rc
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "modelfit-chooser"
 _state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None, "modes": None, "updater": None, "bg": None, "disabled": None, "ctx": None}
+          "pending": None, "pending_mode_changed": False, "modes": None, "updater": None, "bg": None, "disabled": None, "ctx": None}
 
 
 def _load_config():
@@ -67,7 +67,7 @@ def configure(config=None):
     """(Re)initialise from a Config (tests) or from env + Hermes config."""
     c = config or _load_config()
     cl = rc.ChooserClient(c)
-    _state.update(config=c, client=cl, sessions=rc.Sessions(), current=None, pending=None,
+    _state.update(config=c, client=cl, sessions=rc.Sessions(), current=None, pending=None, pending_mode_changed=False,
                   modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
     return c
 
@@ -81,7 +81,8 @@ def _session(session_id):
     sess = _state["sessions"].get(session_id)
     if _state["pending"] is not None and not sess.ledger.calls and not sess.pending:
         sess.prefs = _state["pending"]
-        _state["pending"] = None
+        sess.mode_changed = _state["pending_mode_changed"]
+        _state["pending"], _state["pending_mode_changed"] = None, False
     _state["current"] = sess.id
     return sess
 
@@ -108,6 +109,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
                                    agent_version=_state["hermes_version"], platform=platform)
         decision = _state["client"].choose(payload)
         if decision is not None:
+            sess.mode_changed = False                     # the server has acted on it (or could not: it says so in the log)
             sess.ledger.chosen += 1
             if not api_call_count or api_call_count <= 1:
                 sess.turn_decision = decision
@@ -272,7 +274,7 @@ def _guard(group, field, value):
 
 def set_prefs(assignments, session_id=None, source="user"):
     sess, label = _prefs_target(session_id)
-    layer, done = _layer(sess), []
+    layer, done, switched = _layer(sess), [], ""
     for group, field, value in assignments:
         if source == "agent":
             value = _guard(group, field, value)
@@ -280,10 +282,11 @@ def set_prefs(assignments, session_id=None, source="user"):
             _pick_mode(layer, value)
             s = layer["session"]
             done.append(f"{'mode' if 'chooser_mode' in s else 'profile'}={s.get('chooser_mode') or s.get('profile')}")
+            switched = _mode_switched(sess, layer)
             continue
         layer[group][field] = value
         done.append(f"{group + '.' if group != 'session' else ''}{field}={_fmt_val(value)}")
-    return f"League of Models Chooser: set {', '.join(done)} for {label} (until it ends)."
+    return f"League of Models Chooser: set {', '.join(done)} for {label} (until it ends)." + switched
 
 
 def _pick_mode(layer, name):
@@ -311,6 +314,28 @@ def _pick_mode(layer, name):
     s["profile"] = name
 
 
+def _mode_switched(sess, layer):
+    """A Chooser mode was just picked (not a local config.yaml profile, which has no default model): the next
+    decision starts from that mode's default model (metadata.mode_changed). Returns what to tell the user."""
+    name = layer["session"].get("chooser_mode")
+    if not name:
+        return ""
+    if sess is not None:
+        sess.mode_changed, sess.turn_decision = True, None    # a tool loop already under way re-chooses
+    else:
+        _state["pending_mode_changed"] = True
+    sync = _state["modes"]
+    shown = (sync.default_mode if sync else None) if name.lower() == "default" else name
+    hit = sync.find(shown) if sync and shown else None
+    dm = ((hit or {}).get("default_model") or {}).get("model")
+    how = rc.effective(_state["config"], SimpleNamespace(prefs=layer))["mode"]
+    if not dm or how == "off":
+        return ""
+    if how == "advise":
+        return f" Advise mode: the Chooser will recommend its default model, {dm}, on the next call, not switch."
+    return f" The next call switches to its default model, {dm}, if it passes that request's constraints."
+
+
 def _mode_names():
     sync = _state["modes"]
     names = ["default"] + [m["name"] for m in (sync.modes if sync else [])]
@@ -332,7 +357,7 @@ def clear_prefs(session_id=None):
     if sess is not None:
         sess.clear_prefs()
     else:
-        _state["pending"] = None
+        _state["pending"], _state["pending_mode_changed"] = None, False
     return f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
 
 
@@ -382,9 +407,11 @@ def set_mode(name, session_id=None, source="user"):
     layer = _layer(sess)
     _pick_mode(layer, name)
     picked = layer["session"].get("chooser_mode") or layer["session"].get("profile")
+    switched = _mode_switched(sess, layer)
     if picked == "default":
-        return f"League of Models Chooser: {label} uses the workspace's default mode ({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})."
-    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)."
+        return (f"League of Models Chooser: {label} uses the workspace's default mode "
+                f"({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})." + switched)
+    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)." + switched
 
 
 _TRADEOFF_OF = {"performance": "performance", "quality": "performance", "cost": "cost", "savings": "cost", "price": "cost",
@@ -660,6 +687,7 @@ def handle_command(raw_args=""):
         if verb == "reset":
             _state["sessions"] = rc.Sessions()
             _state["current"] = _state["pending"] = None
+            _state["pending_mode_changed"] = False
             return "League of Models Chooser: session stats and session preferences cleared."
         if verb == "show":
             return describe()
@@ -876,7 +904,7 @@ TOOL_SCHEMA = {
     "description": ("Show or change how the League of Models Chooser picks the model for the rest of THIS session "
                     "(not saved). Use only when the user asks, e.g. 'use cheaper models', 'only European models', "
                     "'switch to the Coding mode', 'think harder'. action=mode takes a Chooser mode name (list them with "
-                    "action=modes) or 'default'; action=save_mode saves this session's settings as a new named mode "
+                    "action=modes) or 'default', and moves the session to that mode's default model on the next call; action=save_mode saves this session's settings as a new named mode "
                     "for the workspace (only when the user asks). action=set takes settings like "
                     "{\"weights.cost\": 0.7} or {\"constraints.exclude_countries\": \"CN\"} or "
                     "{\"options.reasoning_effort\": \"high\"}; action=profile is an alias of mode. action=tradeoff sets the soft "
