@@ -315,12 +315,90 @@ def _guard(group, field, value):
     return value
 
 
+def _underlying(layer):
+    """What config.yaml, MODELFIT/LOM env vars and the session's local profile set, under the session's own overrides."""
+    return rc.effective(_state["config"], SimpleNamespace(prefs={**rc._empty_layer(), "session": dict(layer["session"])}))
+
+
+def _removal(layer, targets, source):
+    """Plan dropping (group, field) settings from the session. Returns (ops, notes, remaining); changes nothing.
+    Any setting: the session's own override is popped, which falls back to what config.yaml / env / the local profile
+    set. Constraints are hard limits, so beyond that the user can lift a value those set, for this session (a REMOVE
+    marker); the agent cannot, and `remaining` lists what keeps applying."""
+    base, ops, notes, remaining = _underlying(layer), [], [], []
+    for g, f in targets:
+        under = base.get(g, {}).get(f) if g != "session" else None
+        name = f"{g + '.' if g != 'session' else ''}{f}"
+        own = f in layer[g] and layer[g][f] is not rc.REMOVE
+        if g == "constraints" and under is not None:
+            if source == "agent":
+                if own:
+                    ops.append((g, f, "pop"))
+                    notes.append(f"{name} (this session's override)")
+                remaining.append(f"{name}={_fmt_val(under)}")
+            else:
+                ops.append((g, f, "mask"))
+                notes.append(f"{name} (was {_fmt_val(under)} from config.yaml or the profile)")
+        elif f in layer[g]:
+            ops.append((g, f, "pop"))
+            notes.append(name + (f" (back to {_fmt_val(under)})" if under is not None else ""))
+    return ops, notes, remaining
+
+
+def _remaining_note(remaining):
+    if not remaining:
+        return ""
+    return (f" STILL IN EFFECT: {', '.join(remaining)} is set in config.yaml (or a MODELFIT/LOM env var or a local profile); "
+            "an agent cannot lift it. The user can, for this session, with "
+            f"/chooser unset {' '.join(r.split('=')[0] for r in remaining)}, or by editing config.yaml.")
+
+
+def _apply_removal(layer, ops):
+    for g, f, how in ops:
+        if how == "mask":
+            layer[g][f] = rc.REMOVE
+        else:
+            layer[g].pop(f, None)
+
+
+MODE_LISTS = ("countries", "exclude_countries", "vendors", "exclude_vendors", "models", "exclude_models")
+
+
+def _mode_list_note(eff):
+    """The allow/deny lists the active server mode adds on the Chooser's side: a request can tighten them, never drop them."""
+    sync, name = _state["modes"], _active_server_mode(eff)
+    m = (sync.find(name) if sync and name else None) or {}
+    c = {k: v for k, v in (m.get("constraints") or {}).items() if k in MODE_LISTS and v}
+    if not c:
+        return ""
+    return (f" Mode {m.get('name', name)} also enforces {', '.join(f'{k}={_fmt_val(v)}' for k, v in sorted(c.items()))} "
+            "on the Chooser's side; to drop that, edit or leave the mode.")
+
+
+def _in_effect(sess, layer):
+    """One line: the constraints the next request carries, so a change can be checked right away."""
+    eff = rc.effective(_state["config"], sess if sess is not None else SimpleNamespace(prefs=layer))
+    c = eff["constraints"]
+    sent = ", ".join(f"{k}={_fmt_val(v)}" for k, v in sorted(c.items())) or "none"
+    return f" Constraints the next request sends: {sent}." + _mode_list_note(eff)
+
+
 def set_prefs(assignments, session_id=None, source="user"):
     sess, label = _prefs_target(session_id)
     layer, done, switched = _layer(sess), [], ""
-    for group, field, value in assignments:
+    planned, removals = [], []
+    for group, field, value in assignments:       # validate everything first: a refused setting changes nothing
+        if value is rc.REMOVE:
+            if group == "session" and field in ("profile", "chooser_mode"):
+                raise rc.PrefError("to leave a mode, pick another one or 'default'")
+            removals.append((group, field))
+            continue
         if source == "agent":
             value = _guard(group, field, value)
+        planned.append((group, field, value))
+    ops, notes, remaining = _removal(layer, removals, source)
+    _apply_removal(layer, ops)
+    for group, field, value in planned:
         if group == "session" and field in ("profile", "chooser_mode"):
             _pick_mode(layer, value)
             s = layer["session"]
@@ -329,7 +407,10 @@ def set_prefs(assignments, session_id=None, source="user"):
             continue
         layer[group][field] = value
         done.append(f"{group + '.' if group != 'session' else ''}{field}={_fmt_val(value)}")
-    return f"League of Models Chooser: set {', '.join(done)} for {label} (until it ends)." + switched
+    what = ([f"set {', '.join(done)}"] if done else []) + ([f"removed {', '.join(notes)}"] if notes else []) \
+        + ([f"nothing to remove for {', '.join(f for _, f in removals)} in this session"] if removals and not notes else [])
+    return (f"League of Models Chooser: {'; '.join(what)} for {label} (until it ends)." + switched
+            + _remaining_note(remaining) + _in_effect(sess, layer))
 
 
 def _pick_mode(layer, name):
@@ -385,14 +466,27 @@ def _mode_names():
     return ", ".join(names + list(_state["config"].profiles))
 
 
-def unset_prefs(keys, session_id=None):
+def unset_prefs(keys, session_id=None, source="user"):
+    """Drop settings: a setting name, or a group name (constraints, weights...) for all of the session's own overrides
+    in it. All names are checked before anything changes."""
     sess, label = _prefs_target(session_id)
-    layer, gone = _layer(sess), []
+    layer, targets = _layer(sess), []
+    keys = [str(k).strip() for k in keys or [] if str(k).strip()]
+    if not keys:
+        raise rc.PrefError("name the settings to drop, e.g. keys=['constraints.countries', 'constraints.exclude_countries']")
     for k in keys:
-        g, f = rc.resolve_key(k)
-        if layer[g].pop(f, None) is not None:
-            gone.append(k)
-    return f"League of Models Chooser: cleared {', '.join(gone) or 'nothing'} for {label}."
+        g = {"constraint": "constraints", "option": "options", "weight": "weights"}.get(k.lower(), k.lower())
+        if g in ("constraints", "options", "weights", "performance", "tradeoff"):
+            targets += [(g, f) for f in layer[g]]
+        else:
+            targets.append(rc.resolve_key(k))
+    targets = list(dict.fromkeys(targets))
+    ops, notes, remaining = _removal(layer, targets, source)
+    _apply_removal(layer, ops)
+    head = (f"League of Models Chooser: removed {', '.join(notes)} for {label}." if notes else
+            f"League of Models Chooser: {', '.join(keys)} {'was' if len(keys) == 1 else 'were'} not set for {label}; "
+            "nothing changed.")
+    return head + _remaining_note(remaining) + _in_effect(sess, layer)
 
 
 def clear_prefs(session_id=None):
@@ -401,7 +495,8 @@ def clear_prefs(session_id=None):
         sess.clear_prefs()
     else:
         _state["pending"], _state["pending_mode_changed"] = None, False
-    return f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
+    return (f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
+            + _in_effect(sess, _layer(sess) or rc._empty_layer()))
 
 
 def _fmt_tradeoff(t):
@@ -504,7 +599,9 @@ def save_mode(name, note="", overwrite=False, session_id=None):
         sync.refresh(force=True)
     layer = _layer(sess)
     for g in ("constraints", "options", "weights", "performance", "tradeoff"):
+        masked = [f for f, v in layer[g].items() if v is rc.REMOVE]
         layer[g].clear()          # now part of the mode itself
+        layer[g].update({f: rc.REMOVE for f in masked})   # but a config.yaml value the user lifted stays lifted
     layer["session"].pop("profile", None)
     layer["session"]["chooser_mode"] = saved
     return f"League of Models Chooser: saved mode '{saved}' (based on {base or 'nothing'}) and switched {label} to it."
@@ -691,9 +788,13 @@ def describe(session_id=None):
     lines = [f"Chooser preferences for {label}: profile '{eff['profile']}' ({shown})"
              + f", mode {eff['mode']}, {'every call' if eff['every_call'] else 'once per user turn'}"]
     for g in ("constraints", "weights", "tradeoff", "performance", "options"):
-        if eff[g]:
-            lines.append(f"  {g}: " + ", ".join(f"{k}={_fmt_val(v)}{' *' if k in layer.get(g, {}) else ''}"
-                                                for k, v in sorted(eff[g].items())))
+        shown = [f"{k}={_fmt_val(v)}{' *' if k in layer.get(g, {}) else ''}" for k, v in sorted(eff[g].items())]
+        shown += [f"{k} removed *" for k, v in sorted(layer.get(g, {}).items()) if v is rc.REMOVE]
+        if shown:
+            lines.append(f"  {g}: " + ", ".join(shown))
+    note = _mode_list_note(eff)
+    if note:
+        lines.append("  " + note.strip())
     if eff["task"]:
         lines.append(f"  task: {eff['task']}")
     if any(layer[g] for g in layer):
@@ -953,8 +1054,12 @@ TOOL_SCHEMA = {
                     "{\"options.reasoning_effort\": \"high\"}; action=profile is an alias of mode. action=tradeoff sets the soft "
                     "performance/cost/latency priorities, e.g. tradeoff='50/30/20', 'cost=60', 'quality', 'thrifty', "
                     "'auto' or 'reset' (different from the hard price cap, which is constraints.max_blended_cost); "
-                    "save=true stores it in the active mode (only when the user asks). Caps and exclusions from "
-                    "config.yaml cannot be loosened."),
+                    "save=true stores it in the active mode (only when the user asks). To REMOVE a setting the user "
+                    "set earlier (e.g. 'drop the country limits'), use action=unset with keys such as "
+                    "[\"constraints.countries\", \"constraints.exclude_countries\"] (or the group name \"constraints\" for all "
+                    "of this session's constraints), or action=clear for everything; action=set with the value none does "
+                    "the same. Then read the result: it lists the constraints the next request sends. Caps and "
+                    "exclusions from config.yaml cannot be loosened."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -966,8 +1071,8 @@ TOOL_SCHEMA = {
             "name": {"type": "string", "description": "For action=save_mode: the new mode's name."},
             "note": {"type": "string", "description": "For action=save_mode: what the mode is for."},
             "overwrite": {"type": "boolean", "description": "For action=save_mode: replace an existing mode of that name."},
-            "settings": {"type": "object", "description": "For action=set: setting -> value, e.g. {\"weights.cost\": 0.7}."},
-            "keys": {"type": "array", "items": {"type": "string"}, "description": "For action=unset: settings to drop."},
+            "settings": {"type": "object", "description": "For action=set: setting -> value, e.g. {\"weights.cost\": 0.7}. A value of none/null/[] removes the setting."},
+            "keys": {"type": "array", "items": {"type": "string"}, "description": "For action=unset: settings to drop, e.g. constraints.countries, or a group name (constraints, weights, options) for all of this session's overrides in it."},
         },
         "required": ["action"],
     },
@@ -1003,7 +1108,12 @@ def chooser_preferences_tool(args, **kw):
                 pairs.append((g, f, rc.parse_value(g, f, v)))
             text = set_prefs(pairs, sid, "agent")
         elif action == "unset":
-            text = unset_prefs([str(k) for k in (args.get("keys") or [])], sid)
+            keys = args.get("keys") or args.get("settings") or []
+            if isinstance(keys, str):
+                keys = keys.replace(",", " ").split()
+            elif isinstance(keys, dict):                  # {"constraints.countries": null}: the names to drop
+                keys = list(keys)
+            text = unset_prefs([str(k) for k in keys], sid, "agent")
         elif action == "clear":
             text = clear_prefs(sid)
         else:

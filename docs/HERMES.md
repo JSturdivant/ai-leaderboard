@@ -195,7 +195,7 @@ cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 ```
-League of Models Chooser v1.6.1  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.6.2  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -386,7 +386,8 @@ Each request's settings are built in three layers. Later layers win, key by key:
 | `/chooser profiles` | List `default`, your local profiles and your Picks aliases (with their caps and requirements). |
 | `/chooser profile Coding` | Use a profile for this session. `/chooser profile default` goes back. |
 | `/chooser set weights.cost=0.7 options.reasoning_effort=low` | Override single settings for this session. Any request field works: `constraints.*`, `weights.*`, `performance.*`, `options.*`, plus `task`, `mode`, `every_call`. Lists are comma-separated (`constraints.exclude_countries=CN,RU`). Bare names resolve when unambiguous (`cost=0.7`, `providers=openrouter`, `budget=2`, `effort=high`). |
-| `/chooser unset weights.cost` | Drop one override. |
+| `/chooser unset weights.cost` | Drop one session override: the setting goes back to what `config.yaml` or the profile says. A group name (`constraints`, `weights`, `options`) drops all of this session's overrides in it. |
+| `/chooser unset constraints.countries constraints.exclude_countries` | Remove the country limits for this session, including one set in `config.yaml`, a `LOM_CHOOSER_*` env var or the profile. Constraints are hard limits, so unlike other settings they are lifted outright, not reverted. `/chooser clear` brings the config values back. The reply lists the constraints the next request sends. |
 | `/chooser show` | What applies now, with session overrides marked `*`. |
 | `/chooser clear` | Drop all of this session's overrides. |
 
@@ -820,6 +821,7 @@ To run the plugin against a local instance, start `python3 server.py` in `app/` 
 | `last error: HTTP 400 … profile` | The configured `profile` is not a local profile or a Picks alias of the key's workspace (`/chooser profiles`). |
 | The reasoning level is not applied | It is applied only in `apply` mode on OpenRouter or Nous Portal, and only for models with adjustable reasoning. Check `options.reasoning_effort` is not `off`. |
 | `last error: timeout` | Raise `timeout_ms`, or self-host near the agent. Calls proceed unchanged meanwhile. |
+| You asked the agent to remove constraints and they are still sent | Read the tool's reply: it ends with "Constraints the next request sends: …". The agent can remove only what the session set. A limit from `config.yaml`, an env var or a local profile is reported as `STILL IN EFFECT`: send `/chooser unset <name>` yourself, or edit `config.yaml`. A Chooser mode can also carry country lists; they apply on the server and show in `/chooser show`, so switch or edit the mode. Plugins before 1.6.2 rejected `none`/empty values and refused to lift config limits without saying so. |
 | A session preference (e.g. `countries=US`) shows in `/chooser show` but decisions ignore it | Check the decision's `constraints.applied`: it lists every constraint the Chooser enforced. If the preference is missing there, the request went out without it. Plugins before 1.6.1 lost session preferences when Hermes loaded the plugin again in a running process; update the plugin. For a constraint that must always hold, put it in `config.yaml` (`constraints:`) or a Chooser mode instead. |
 | `decision: none` | Constraints exclude everything for this request (see `constraints.excluded`). A common cause is `max_cost_per_request` combined with a long context. |
 | Plugin not loaded | `hermes plugins list`. It must appear under `plugins.enabled`, and Hermes must be 0.19+ (`hermes --version`). |

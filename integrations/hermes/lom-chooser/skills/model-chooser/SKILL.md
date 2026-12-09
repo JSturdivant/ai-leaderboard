@@ -42,6 +42,12 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   `{"action": "save_mode", "name": "Mine", "note": "..."}` (only when the user asks to keep these settings as a mode) or
   `{"action": "set", "settings": {"options.reasoning_effort": "high"}}`. It changes this session only and cannot
   loosen the caps and exclusions in config.yaml. Only use it when the user asks.
+- **Removing a setting** ("drop the country limits", "no more US-only"): `{"action": "unset", "keys": ["constraints.countries",
+  "constraints.exclude_countries"]}` (or `"constraints"` for all of this session's constraints; `{"action": "clear"}` for
+  everything). Then read the reply: it ends with "Constraints the next request sends: …". If it says `STILL IN EFFECT`,
+  that limit comes from config.yaml, an env var or a profile and you cannot lift it: tell the user it is still on and that
+  they can send `/chooser unset <name>` for this session or edit config.yaml. Never tell the user a limit is removed
+  unless the reply's list no longer contains it.
 - **Turn it off or advisory-only:** `/chooser off`, `/chooser advise` (recommend, never switch), `/chooser apply`.
   These last for the running process. For a permanent change, set `mode` in config.
 - **Turn it off for good, or remove it (this Hermes profile only):** tell the user to send `/chooser disable` (stops it now

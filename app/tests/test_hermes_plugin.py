@@ -339,7 +339,7 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         shown = plugin.handle_command("show")
         self.assertIn("profile 'frugal'", shown)
         self.assertIn("cost=0.6 *", shown)
-        self.assertIn("cleared weights.cost", plugin.handle_command("unset weights.cost"))
+        self.assertIn("removed weights.cost (back to 0.8)", plugin.handle_command("unset weights.cost"))   # the profile's again
         self.assertIn("back to the 'default' profile", plugin.handle_command("clear"))
         self.assertFalse(plugin._state["sessions"].get("s1").has_prefs())
 
@@ -397,6 +397,91 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
             for k in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
                 del sys.modules[k]
 
+    def _sent_countries(self, cl, sid="r1", n=[1]):
+        n[0] += 1
+        self.call(sid, n[0])
+        c = cl.payloads[-1].get("constraints") or {}
+        return {k: v for k, v in c.items() if "countr" in k}
+
+    def test_removing_country_constraints_reaches_the_next_request(self):
+        """'Remove all country constraints' must change what the next request sends, however the agent words it."""
+        tool = plugin.chooser_preferences_tool
+        for removal in ({"action": "unset", "keys": ["constraints.countries", "constraints.exclude_countries"]},
+                        {"action": "unset", "keys": ["countries", "exclude_countries"]},
+                        {"action": "unset", "keys": "countries, exclude_countries"},
+                        {"action": "unset", "keys": ["constraints"]},
+                        {"action": "unset", "settings": {"constraints.countries": None, "constraints.exclude_countries": None}},
+                        {"action": "set", "settings": {"constraints.countries": "none", "exclude_countries": []}},
+                        {"action": "set", "settings": {"countries": "", "exclude_countries": None}},
+                        {"action": "set", "settings": {"countries": "any", "exclude_countries": "none"}},
+                        {"action": "clear"}):
+            with self.subTest(removal):
+                plugin.configure(rc.Config({"providers": ["openrouter"]}, env={"LOM_API_KEY": "mf_test"}))
+                cl = self.stub(*[decision("coder/pro")] * 3)
+                self.call("r1", 1)
+                tool({"action": "set", "settings": {"countries": "us", "constraints.exclude_countries": "CN,ru"}}, session_id="r1")
+                self.assertEqual(self._sent_countries(cl), {"countries": ["US"], "exclude_countries": ["CN", "RU"]})
+                out = json.loads(tool(removal, session_id="r1"))
+                self.assertTrue(out["ok"], out)
+                self.assertEqual(self._sent_countries(cl), {})
+                self.assertIn("next request sends: none", out["result"])
+
+    def test_removing_one_country_constraint_keeps_the_other_and_says_what_is_sent(self):
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("r1", 1)
+        plugin.handle_command("set countries=US exclude_countries=CN")
+        out = plugin.handle_command("unset countries")
+        self.assertIn("removed constraints.countries", out)
+        self.assertIn("exclude_countries=CN", out)                         # the result shows what is still sent
+        self.assertEqual(self._sent_countries(cl), {"exclude_countries": ["CN"]})
+        self.assertIn("nothing changed", plugin.handle_command("unset countries"))   # already gone: said, not silent
+        self.assertIn("nothing to remove", json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": "none"}}, session_id="r1"))["result"])
+
+    def test_a_bad_setting_changes_nothing_and_countries_are_checked(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"]}, env={"LOM_API_KEY": "mf_test"}))
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("r1", 1)
+        plugin.handle_command("set countries=US")
+        for bad in ("countries=USA", "countries=United", "countries=US,none", "countries=1"):
+            self.assertIn("country codes" if "none" not in bad else "not mixed", plugin.handle_command("set " + bad))
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        # a refused assignment is refused as a whole: the removal in the same call is not applied either
+        out = json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": None, "exclude_countries": "XYZ"}}, session_id="r1"))
+        self.assertFalse(out["ok"])
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        self.assertEqual(rc.parse_value("constraints", "countries", "us,fr"), ["US", "FR"])
+        self.assertEqual(plugin.handle_command("set country=de").split(" for ")[0].split(": ")[1], "set constraints.countries=DE")
+
+    def test_a_country_limit_from_config_is_lifted_by_the_user_not_the_agent(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"], "constraints": {"countries": ["US"]}},
+                                   env={"LOM_API_KEY": "mf_test"}))
+        cl = self.stub(*[decision("coder/pro")] * 4)
+        self.call("r1", 1)
+        agent = json.loads(plugin.chooser_preferences_tool({"action": "unset", "keys": ["countries"]}, session_id="r1"))
+        self.assertIn("STILL IN EFFECT: constraints.countries=US", agent["result"])     # said plainly, not silent
+        self.assertIn("/chooser unset constraints.countries", agent["result"])
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        self.assertIn("STILL IN EFFECT", json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": "none"}}, session_id="r1"))["result"])
+        user = plugin.handle_command("unset countries")
+        self.assertIn("was US from config.yaml", user)
+        self.assertEqual(self._sent_countries(cl), {})                                  # lifted for this session
+        self.assertIn("countries removed *", plugin.handle_command("show"))
+        plugin.handle_command("clear")                                                  # the session's end of it
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+
+    def test_a_removed_config_limit_stays_removed_when_the_session_is_saved_as_a_mode(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"], "constraints": {"countries": ["US"]}},
+                                   env={"LOM_API_KEY": "mf_test"}))
+        plugin._state["client"] = cl = StubClient([decision("coder/pro")] * 3)
+        cl.save_mode = lambda body: (200, {"name": body["name"]})
+        self.call("r1", 1)
+        plugin.handle_command("unset countries")
+        self.assertIn("saved mode", plugin.handle_command("save Mine"))
+        self.assertEqual(self._sent_countries(cl), {})
+
     def test_the_tool_changes_its_own_session_and_cannot_loosen_config(self):
         self.stub(decision("coder/pro"), decision("coder/pro"))
         self.call("x")
@@ -436,7 +521,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.6.1"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.6.2"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -912,13 +997,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.6.1")
+        srv, up = self.setup_update(version="1.6.2")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
     def test_versions_are_1_5_0(self):
-        self.assertEqual(rc.VERSION, "1.6.1")
-        self.assertIn('version: "1.6.1"', (PLUGIN_DIR / "plugin.yaml").read_text())
+        self.assertEqual(rc.VERSION, "1.6.2")
+        self.assertIn('version: "1.6.2"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
