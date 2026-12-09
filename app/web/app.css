@@ -419,6 +419,9 @@ td.num { font-variant-numeric: tabular-nums; }
 .cl-table tr.cl-row { cursor: pointer; }
 .cl-table tr.cl-row:hover td, .cl-table tr.cl-row.open td { background: var(--accent-soft); }
 .cl-table td small { display: block; color: var(--text-muted); font-size: 0.72rem; margin-top: 2px; }
+.cl-table td.cl-con { max-width: 260px; }
+.cl-table td.cl-con .tag { display: inline-block; margin: 0 4px 3px 0; white-space: normal; }
+.cl-table td.cl-mode { white-space: nowrap; }
 .cl-table tr.cl-detail td { background: var(--bg-input); padding: 14px; }
 .cl-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .cl-pane-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 0.82rem; }

@@ -2548,13 +2548,28 @@
             ${rankingTable(c)}${ledgerTable(r.switching && r.switching.ledger)}${criteriaLine(c)}`;
     }
     const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
+    // the constraints a call enforced, as short chips ("providers openrouter, nous", "max cost $2.50/M"), plus the full text for a tooltip
+    const conVal = (v) => Array.isArray(v) ? v.join(", ") : v === true ? "" : typeof v === "object" && v ? JSON.stringify(v) : String(v);
+    function constraintChips(c) {
+        return Object.entries(c || {}).filter(([, v]) => v != null && v !== false && !(Array.isArray(v) && !v.length)).map(([k, v]) => {
+            const val = conVal(v);
+            return { text: k.replace(/_/g, " ") + (val ? " " + val : ""), full: k + (val ? ": " + val : "") };
+        });
+    }
+    function constraintsCell(x) {
+        const chips = constraintChips(x.constraints);
+        if (!chips.length) return `<td class="cl-con"><span class="muted">none</span></td>`;
+        return `<td class="cl-con" title="${esc(chips.map((c) => c.full).join("\n"))}">${chips.map((c) => `<span class="tag fam">${esc(c.text)}</span>`).join(" ")}</td>`;
+    }
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
         return `<tr class="cl-row${chooserOpen === x.id ? " open" : ""}" data-logid="${x.id}">
             <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
             <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
             ${taskCell(x)}
-            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}${x.switch_net_usd != null ? `<small title="Switching to the best alternative, per call (stay minus switch): the stay-vs-switch math behind this decision">${x.switch_net_usd >= 0 ? "switch saves " : "switch costs "}${usd6(Math.abs(x.switch_net_usd))}</small>` : ""}</td>
+            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${x.switch_net_usd != null ? `<small title="Switching to the best alternative, per call (stay minus switch): the stay-vs-switch math behind this decision">${x.switch_net_usd >= 0 ? "switch saves " : "switch costs "}${usd6(Math.abs(x.switch_net_usd))}</small>` : ""}</td>
+            <td class="cl-mode">${logModeName(x) || x.profile ? `<b>${esc(logModeName(x) || x.profile)}</b>` : '<span class="muted">—</span>'}</td>
+            ${constraintsCell(x)}
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
@@ -2591,7 +2606,7 @@
             <button class="btn btn-sm" data-clrefresh="1">${icon("refresh")}Refresh</button>
             ${admin ? `<button class="btn btn-sm btn-ghost" data-clclear="1">${icon("trash")}Clear log</button>` : ""}</div>`;
         const items = CHOOSER.items;
-        const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
+        const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Mode</th><th>Constraints</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
                 ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
             : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
         box.innerHTML = setup + modesSummary() + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
@@ -2604,15 +2619,15 @@
         if (!row || (chooserOpen === id && !keep)) { chooserOpen = null; return; }
         chooserOpen = id; row.classList.add("open");
         const det = document.createElement("tr"); det.className = "cl-detail";
-        det.innerHTML = `<td colspan="9"><div class="spinner" style="margin:16px auto"></div></td>`;
+        det.innerHTML = `<td colspan="11"><div class="spinner" style="margin:16px auto"></div></td>`;
         row.after(det);
         let e;
-        try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
+        try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="11"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
         const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
         const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
         const errLine = e.status >= 400 && e.error ? `<p class="cl-why">${icon("info")}<span><span class="pill bad">error ${esc(e.status)}</span> ${esc(e.error)}</span></p>` : "";
         const math = calcBlock(r) || `${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}`;
-        det.innerHTML = `<td colspan="9">${errLine}${modeLine}${triageLines(r.triage)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        det.innerHTML = `<td colspan="11">${errLine}${modeLine}${triageLines(r.triage)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {

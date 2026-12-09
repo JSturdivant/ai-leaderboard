@@ -620,12 +620,13 @@ Every `/v1/choose` call made with a workspace key, a signed-in session or on a s
 that workspace's Chooser log. The log stores the request body as received, the full answer, the status (errors
 included), the agent, session id and profile, and summary columns (decision, model, provider, reasoning level, task,
 expected and saved USD, decision time, the triage's task type, confidence, complexity score, context dependence and
-weight, and the switch ledger's transport cost and net). Each expanded row shows the ask that was triaged, its task
+weight, and the switch ledger's transport cost and net), plus the mode the call ran under and the constraints that
+were enforced after the mode merge; the table shows both as their own columns. Each expanded row shows the ask that was triaged, its task
 types and complexity drivers, how much the conversation counted and why, and then the conclusions of the calculation
 for every decision, whatever its type: one sentence on what it came to, the models compared with their scores and
 weighted points, the stay-vs-switch table in dollars (conversation on each side, this call, coming back, quality, the
 weighted gap against the threshold), and the weights, quality bar and filters that applied. The decision column also
-shows what switching would net per call. Rows logged before this existed show the older reason and ledger lines. Open the app's **Chooser** tab to filter it by decision or session and expand
+shows what switching would net per call. Rows logged before this existed show the older reason and ledger lines, and "none" under constraints. Open the app's **Chooser** tab to filter it by decision or session and expand
 any row to see the payload and the recommendation side by side.
 
 * **Retention:** the newest 5,000 entries per workspace, and nothing older than 30 days.
