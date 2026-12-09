@@ -385,7 +385,7 @@ def _in_effect(sess, layer):
 
 def set_prefs(assignments, session_id=None, source="user"):
     sess, label = _prefs_target(session_id)
-    layer, done, switched = _layer(sess), [], ""
+    layer, done, switched, card = _layer(sess), [], "", ""
     planned, removals = [], []
     for group, field, value in assignments:       # validate everything first: a refused setting changes nothing
         if value is rc.REMOVE:
@@ -403,14 +403,14 @@ def set_prefs(assignments, session_id=None, source="user"):
             _pick_mode(layer, value)
             s = layer["session"]
             done.append(f"{'mode' if 'chooser_mode' in s else 'profile'}={s.get('chooser_mode') or s.get('profile')}")
-            switched = _mode_switched(sess, layer)
+            switched, card = _mode_switched(sess, layer), _mode_card(layer)
             continue
         layer[group][field] = value
         done.append(f"{group + '.' if group != 'session' else ''}{field}={_fmt_val(value)}")
     what = ([f"set {', '.join(done)}"] if done else []) + ([f"removed {', '.join(notes)}"] if notes else []) \
         + ([f"nothing to remove for {', '.join(f for _, f in removals)} in this session"] if removals and not notes else [])
     return (f"League of Models Chooser: {'; '.join(what)} for {label} (until it ends)." + switched
-            + _remaining_note(remaining) + _in_effect(sess, layer))
+            + _remaining_note(remaining) + _in_effect(sess, layer) + card)
 
 
 def _pick_mode(layer, name):
@@ -458,6 +458,87 @@ def _mode_switched(sess, layer):
     if how == "advise":
         return f" Advise mode: the Chooser will recommend its default model, {dm}, on the next call, not switch."
     return f" The next call switches to its default model, {dm}, if it passes that request's constraints."
+
+
+def _pct_mix(d):
+    d = {k: float(v) for k, v in (d or {}).items() if isinstance(v, (int, float)) and v > 0}
+    z = sum(d.values())
+    return " · ".join(f"{k} {round(v / z * 100)}%" for k, v in sorted(d.items(), key=lambda kv: -kv[1])) if z else ""
+
+
+def _price_caps(c):
+    bits = []
+    if c.get("max_blended_cost") is not None:
+        bits.append(f"<= ${c['max_blended_cost']}/M tokens (blended)")
+    if c.get("max_cost_per_request") is not None:
+        bits.append(f"<= ${c['max_cost_per_request']}/request")
+    return " · ".join(bits)
+
+
+def _hard_limits(c):
+    bits = []
+    if c.get("min_context"):
+        bits.append(f"context >= {c['min_context'] // 1000}k")
+    if c.get("require_tools"):
+        bits.append("tool calling required")
+    if c.get("reasoning"):
+        bits.append("reasoning models only")
+    if c.get("free"):
+        bits.append("free models only")
+    for key, label in (("models", "only models"), ("exclude_models", "never models"), ("vendors", "only vendors"),
+                       ("exclude_vendors", "never vendors"), ("countries", "only countries"),
+                       ("exclude_countries", "never countries"), ("providers", "only providers")):
+        if c.get(key):
+            bits.append(f"{label} {_fmt_val(c[key])}")
+    return bits
+
+
+def _tradeoff_in(layer):
+    """(tradeoff {performance, cost, speed} summing to 1, or None = automatic; where it comes from) for a prefs layer."""
+    eff = rc.effective(_state["config"], SimpleNamespace(prefs=layer))
+    own = eff["tradeoff"] or {}
+    if own.get("auto"):
+        return None, "this session (automatic)" if (layer or {}).get("tradeoff") else "config.yaml (automatic)"
+    nums = {k: v for k, v in own.items() if k in _TRI}
+    if nums:
+        return _norm_tri(nums), "this session" if (layer or {}).get("tradeoff") else "config.yaml"
+    name = _active_server_mode(eff)
+    hit = _state["modes"].find(name) if _state["modes"] and name else None
+    if hit:
+        return (_norm_tri(hit["tradeoff"]) if hit.get("tradeoff") else None), f"mode {hit['name']}"
+    return None, "automatic"
+
+
+def _mode_card(layer):
+    """What the user just switched to, in three parts: tuning, cost vs. performance vs. latency, constraints.
+    Empty when the pick is not a synced Chooser mode (a local config.yaml profile) or nothing is synced yet."""
+    name = (layer or {}).get("session", {}).get("chooser_mode")
+    sync = _state["modes"]
+    if not name or not sync:
+        return ""
+    hit = sync.find(sync.default_mode if name.lower() == "default" else name)
+    if not hit:
+        return ""
+    c, o = hit.get("constraints") or {}, hit.get("options") or {}
+    tri, src = _tradeoff_in(layer)
+    dm = (hit.get("default_model") or {}).get("model")
+    if rc.effective(_state["config"], SimpleNamespace(prefs=layer))["mode"] == "off":
+        dm = None                                  # the Chooser is off: no model is promised
+    caps, hard = _price_caps(c), _hard_limits(c)
+    opts = [f"reasoning effort {o.get('reasoning_effort') or 'auto'}", f"sufficiency {o.get('sufficiency') if o.get('sufficiency') is not None else 'auto'}"]
+    opts += [f"{k.replace('_', ' ')} {o[k]}" for k in ("max_reasoning_effort", "min_switch_gain") if o.get(k) is not None]
+    out = [f"Mode {hit['name']} ({hit.get('source') or 'n/a'}{', workspace default' if hit.get('is_default') else ''})"
+           + (f": {hit['note']}" if hit.get("note") else ""),
+           "Tuning",
+           f"  benchmark mix: {_pct_mix(hit.get('performance')) or 'automatic (by task)'}",
+           f"  options: {' · '.join(opts)}",
+           "Cost vs. performance vs. latency",
+           f"  priorities: {_fmt_tri(tri)} [from {src}]; soft, they weigh the models that pass the hard limits",
+           f"  price cap: {caps or 'none'}" + ("; never exceeded" if caps else ""),
+           *([f"  default model: {dm}"] if dm else []),
+           "Constraints",
+           f"  {' · '.join(hard) if hard else 'none beyond the price cap'}"]
+    return "\n" + "\n".join(out)
 
 
 def _mode_names():
@@ -545,11 +626,11 @@ def set_mode(name, session_id=None, source="user"):
     layer = _layer(sess)
     _pick_mode(layer, name)
     picked = layer["session"].get("chooser_mode") or layer["session"].get("profile")
-    switched = _mode_switched(sess, layer)
+    switched, card = _mode_switched(sess, layer), _mode_card(layer)
     if picked == "default":
         return (f"League of Models Chooser: {label} uses the workspace's default mode "
-                f"({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})." + switched)
-    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)." + switched
+                f"({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})." + switched + card)
+    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)." + switched + card
 
 
 _TRADEOFF_OF = {"performance": "performance", "quality": "performance", "cost": "cost", "savings": "cost", "price": "cost",
@@ -633,18 +714,7 @@ def _active_server_mode(eff):
 def current_tradeoff(session_id=None):
     """(tradeoff {performance, cost, speed} summing to 1, or None = automatic; where it comes from)."""
     sess, _ = _prefs_target(session_id)
-    eff = rc.effective(_state["config"], SimpleNamespace(prefs=_layer(sess)))
-    own = eff["tradeoff"] or {}
-    if own.get("auto"):
-        return None, "this session (automatic)" if (_layer(sess) or {}).get("tradeoff") else "config.yaml (automatic)"
-    nums = {k: v for k, v in own.items() if k in _TRI}
-    if nums:
-        return _norm_tri(nums), "this session" if (_layer(sess) or {}).get("tradeoff") else "config.yaml"
-    name = _active_server_mode(eff)
-    hit = _state["modes"].find(name) if _state["modes"] and name else None
-    if hit:
-        return (_norm_tri(hit["tradeoff"]) if hit.get("tradeoff") else None), f"mode {hit['name']}"
-    return None, "automatic"
+    return _tradeoff_in(_layer(sess))
 
 
 def _fmt_tri(t):
@@ -817,6 +887,10 @@ def handle_command(raw_args=""):
     args = (raw_args or "").strip()
     verb, _, rest = args.partition(" ")
     verb, rest = verb.lower(), rest.strip()
+    if len(verb) > 2 and verb[0] == "[" and verb[-1] == "]" and not rest:      # "/chooser [coding]"
+        verb, args = verb[1:-1], verb[1:-1]
+    if verb in ("mode", "profile") and len(rest) > 2 and rest[0] == "[" and rest[-1] == "]":
+        rest = rest[1:-1].strip()                                             # "/chooser mode [coding]"
     if _state["modes"] and not _state["modes"].modes and verb not in RESERVED and args:
         _state["modes"].refresh()                         # first use before the background sync finished
     try:
