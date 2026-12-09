@@ -28,7 +28,7 @@ import time
 import urllib.parse
 
 VERSION = "1.6.1"
-CLIENT = f"modelfit-chooser/{VERSION}"
+CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
 TRIAGE_CHARS = 6000
@@ -81,10 +81,10 @@ def _csv(v):
 
 
 def _env(env, name, legacy=True):
-    """MODELFIT_CHOOSER_<name>, falling back to the 1.0 name MODELFIT_ROUTER_<name>."""
-    v = env.get("MODELFIT_CHOOSER_" + name)
+    """LOM_CHOOSER_<name>, falling back to the 1.0 name LOM_ROUTER_<name>."""
+    v = env.get("LOM_CHOOSER_" + name)
     if (v is None or v == "") and legacy:
-        v = env.get("MODELFIT_ROUTER_" + name)
+        v = env.get("LOM_ROUTER_" + name)
     return v if v not in (None, "") else None
 
 
@@ -183,13 +183,13 @@ def layer_from_dict(d, where="profile"):
 
 
 class Config:
-    """Settings, from (lowest to highest precedence) defaults, the host config dict, then MODELFIT_* env vars."""
+    """Settings, from (lowest to highest precedence) defaults, the host config dict, then LOM_* env vars."""
 
     def __init__(self, cfg=None, env=None):
         cfg = dict(cfg or {})
         env = os.environ if env is None else env
-        self.api_key = env.get("MODELFIT_API_KEY") or cfg.get("api_key") or ""
-        self.base_url = (env.get("MODELFIT_BASE_URL") or cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        self.api_key = env.get("LOM_API_KEY") or cfg.get("api_key") or ""
+        self.base_url = (env.get("LOM_BASE_URL") or cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         self.mode = norm_mode(_env(env, "MODE") or cfg.get("mode") or "apply")
         self.timeout = float(_env(env, "TIMEOUT_MS") or cfg.get("timeout_ms") or 1500) / 1000.0
         every = _env(env, "EVERY_CALL")
@@ -998,6 +998,6 @@ def start_background(sync, updater, stop=None):
                 pass
             stop.wait(sync.poll_seconds)
 
-    t = threading.Thread(target=loop, name="modelfit-chooser-sync", daemon=True)
+    t = threading.Thread(target=loop, name="lom-chooser-sync", daemon=True)
     t.start()
     return stop

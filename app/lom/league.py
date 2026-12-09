@@ -9,9 +9,9 @@ Routes (all public, both self-hosted and cloud):
 
 from html import escape as esc
 
-from modelfit.tracking import GOOGLE_TAG
+from lom.tracking import GOOGLE_TAG
 
-SITE = "League of Models"  # UI brand only; the backend stays Modelfit
+SITE = "League of Models"  # UI brand; the backend short name is LOM
 TITLE = SITE
 BASE = "/league"
 BLOG = BASE + "/blog"
@@ -63,7 +63,7 @@ def card(href, pill, title, desc):
 
 
 def index_page(snap):
-    from modelfit import blog, showdown  # imported here: both modules use shell() from this one
+    from lom import blog, showdown  # imported here: both modules use shell() from this one
     prompts = showdown.load()
     n_results = sum(len(p["results"]) for p in prompts)
     html = [f'<section class="blog-head"><span class="eyebrow">Free for everyone</span><h1>Blog &amp; Showdown</h1>'

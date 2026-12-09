@@ -2,7 +2,7 @@
 
 import unittest
 
-from modelfit import chooser, triage
+from lom import chooser, triage
 from tests.test_chooser import market, run
 
 TRACE = ("The async scheduler deadlocks under load. Traceback (most recent call last):\n  File \"sched.py\", line 88, in run\n"

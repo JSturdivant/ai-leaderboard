@@ -5,7 +5,7 @@ description: Explains the League of Models Chooser plugin that picks the model a
 
 # League of Models Chooser
 
-A plugin (`modelfit-chooser`) chooses the model for every LLM call this agent makes. Before each call it sends a
+A plugin (`lom-chooser`) chooses the model for every LLM call this agent makes. Before each call it sends a
 compact summary of the request (trimmed conversation, tool names, token counts, the session's current model) to the
 League of Models Chooser API. The API classifies the task locally (no LLM involved) and scores every model the
 current provider sells against benchmarks, live prices and the user's preferences. It returns one model and, for
@@ -50,13 +50,13 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   can get a chat install message in the League of Models app (Chooser → Connect Hermes).
 - **Updates:** the plugin syncs modes in the background and checks once a day for a newer version; `/chooser status`
   shows "update available" when auto-update is off.
-- **Permanent defaults:** `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml`:
+- **Permanent defaults:** `plugins.entries.lom-chooser` in `~/.hermes/config.yaml`:
 
 ```yaml
 plugins:
-  enabled: [modelfit-chooser]
+  enabled: [lom-chooser]
   entries:
-    modelfit-chooser:
+    lom-chooser:
       mode: apply                 # apply | advise | off
       mode_default: Coding        # optional: a mode to send when the user picked none (else the workspace default)
       auto_update: true           # fetch newer plugin versions (checked daily)
@@ -72,4 +72,4 @@ plugins:
         frugal: {weights: {cost: 0.8, performance: 0.2}, options: {max_reasoning_effort: low}}
 ```
 
-Do not edit the user's config unless they ask. Never print the value of `MODELFIT_API_KEY`.
+Do not edit the user's config unless they ask. Never print the value of `LOM_API_KEY`.

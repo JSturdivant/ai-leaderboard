@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from modelfit import db, picks, plans, recommend, tenants
+from lom import db, picks, plans, recommend, tenants
 from tests import helpers
 
 

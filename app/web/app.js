@@ -1,4 +1,4 @@
-// Modelfit app (UI brand: League of Models).
+// League of Models app (short name: LOM).
 // Market data comes from /api/snapshot (the global build); the workspace (aliases, weights, caps, current models)
 // from /api/workspace. Scores are computed server-side; cost basis, efficiency frontier, alias fits and picks are
 // recomputed here with the same arithmetic so every control feels instant. Saves go to the workspace API.
@@ -26,7 +26,7 @@
         xiaomi: "#06b6d4", tencent: "#0ea5e9", amazon: "#a16207", cohere: "#c084fc", other: "#64748b",
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
-    const PREF_KEY = "modelfit-prefs-v1";
+    const PREF_KEY = "lom-prefs-v1";
     const VIEWS = ["modes", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
@@ -91,7 +91,7 @@
         toast._t = setTimeout(() => (t.hidden = true), 3500);
     }
     async function api(method, url, body) {
-        const r = await fetch(url, { method, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        const r = await fetch(url, { method, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" }, body: body === undefined ? undefined : JSON.stringify(body) });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(out.error || r.statusText), { status: r.status, body: out });
         return out;
@@ -178,7 +178,7 @@
         });
     }
 
-    // ── alias weights and fit (mirrors modelfit/picks.py + scoring.py) ────────────
+    // ── alias weights and fit (mirrors lom/picks.py + scoring.py) ────────────
     // Effective weights for an alias: its definition's defaults, overlaid (unless `useEdits` is false) with
     // this browser's slider edits. cats: {category: weight}; metrics: {category: {benchmark: weight}},
     // limited to benchmarks that have a usable scale. A weight of 0 switches that item off.
@@ -289,7 +289,7 @@
     const fitOf = (m, name) => fitInfo(m, name).fit;
     const fitCovOf = (m, name) => fitInfo(m, name).share;
 
-    // ── alias picks (mirrors modelfit/scoring.py) ─────────────────────────────────
+    // ── alias picks (mirrors lom/scoring.py) ─────────────────────────────────
     function effectiveCap(name) {
         const o = P.capOverride[name];
         if (o === undefined) return DATA.config.aliases[name].max_cost;
@@ -863,7 +863,7 @@
         chTimer = setTimeout(() => chSaveNow(), delay);
     }
     async function chPut(body, keepalive = false) {
-        const r = await fetch("/api/workspace/chooser", { method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: JSON.stringify(body) });
+        const r = await fetch("/api/workspace/chooser", { method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" }, body: JSON.stringify(body) });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(out.error || r.statusText), { status: r.status, body: out });
         return out;
@@ -1224,7 +1224,7 @@
         const sent = { weights: savableWeights(), caps: capsToFile(), floors: floorsToFile() };
         try {
             const r = await fetch("/api/workspace/tuning", {
-                method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" },
+                method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" },
                 body: JSON.stringify(sent),
             });
             const out = await r.json().catch(() => ({}));  // always read the body, or the browser keeps the request open
@@ -1689,7 +1689,7 @@
             ...cats.flatMap((c) => [m.scores[c] ? m.scores[c].s : "", m.scores[c] ? usd100(m._cost, m.scores[c].s).toFixed(4) : ""]), ...aliases.map((a) => (fitOf(m, a) ?? ""))]);
         const csv = [head, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "modelfit_leaderboard.csv"; a.click();
+        a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "lom_leaderboard.csv"; a.click();
         URL.revokeObjectURL(a.href);
     }
 
@@ -2136,7 +2136,7 @@
     async function webhooksPage() {
         const admin = isAdmin(), hook = WS.webhook || {};
         const head = `<div class="card set-card"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick or route changes, and retry twice (after 10 s and 60 s) if your endpoint fails. <a href="/docs#webhooks" target="_blank" rel="noopener">Verify signatures</a></p>
-            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
+            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/lom" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
                 <div class="w-actions" style="margin-top:12px">${hook.has_secret ? `<span class="muted" style="font-size:.8rem">Signing secret ends in <code>${esc(hook.secret_hint)}</code></span>` : ""}<span style="flex:1"></span>
                 ${admin && hook.url ? `<button class="btn btn-sm" id="hookTest">Send test</button><button class="btn btn-sm" id="hookRotate">Rotate secret</button>` : ""}</div>`
             : lockNote("webhooks", "Webhooks are part of Pro.")}</div>`;
@@ -2389,7 +2389,7 @@
         });
     }
     function showSecret(secret) {
-        openDialog(`<div class="dlg"><h2>Webhook signing secret</h2><p>Verify <code>X-Modelfit-Signature</code> with this secret. It is shown once.</p>
+        openDialog(`<div class="dlg"><h2>Webhook signing secret</h2><p>Verify <code>X-LOM-Signature</code> with this secret. It is shown once.</p>
             <div class="key-reveal"><code id="newKey">${esc(secret)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
     }

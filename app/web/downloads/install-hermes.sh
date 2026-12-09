@@ -1,36 +1,36 @@
 #!/bin/sh
 # League of Models Chooser: one-line installer for ONE Hermes Agent profile.
 #
-#   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --key mf_live_...
-#   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --code mfi_...   (from a chat: a one-time code)
-#   curl -fsSL __MODELFIT_BASE_URL__/install/hermes | sh -s -- --key-file FILE  (a key file uploaded to a chat)
+#   curl -fsSL __LOM_BASE_URL__/install/hermes | sh -s -- --key mf_live_...
+#   curl -fsSL __LOM_BASE_URL__/install/hermes | sh -s -- --code mfi_...   (from a chat: a one-time code)
+#   curl -fsSL __LOM_BASE_URL__/install/hermes | sh -s -- --key-file FILE  (a key file uploaded to a chat)
 #
 # Which profile: --profile NAME, else the profile Hermes is running in (HERMES_HOME, e.g. when your agent runs
 # this from a gateway chat), else the sticky one (`hermes profile use`), else the default profile (~/.hermes).
 # Only that profile gets the plugin, its key and the enable; your other profiles are not touched.
 #
 # Options:
-#   --key KEY            League of Models API key (or set MODELFIT_API_KEY; else you are asked)
+#   --key KEY            League of Models API key (or set LOM_API_KEY; else you are asked)
 #   --code CODE          a one-time install code from the app (Connect Hermes -> From a chat); it becomes a new key
 #   --key-file FILE      read the key from a key file downloaded from the app (.txt or .csv), so it never appears
 #                        in a command line or a chat message
 #   --profile NAME       install into this Hermes profile (`default` is ~/.hermes); it must exist, unless --create
 #   --create             with --profile: create the profile directory if missing
 #   --hermes-home DIR    install into DIR exactly (overrides the profile logic)
-#   --mode NAME          default Chooser mode for this profile (MODELFIT_CHOOSER_DEFAULT_MODE)
+#   --mode NAME          default Chooser mode for this profile (LOM_CHOOSER_DEFAULT_MODE)
 #   --base-url URL       League of Models server (default: the server this script came from)
 #   --no-auto-update     do not let the plugin update itself (default: it checks once a day)
 #   --disable            turn the plugin off in this profile; files and key stay (undo with --enable)
 #   --enable             turn an installed plugin back on in this profile
 #   --uninstall          disable it and remove its files from this profile
-#   --purge              with --uninstall: also remove the MODELFIT_* lines (the key) from the profile's .env
+#   --purge              with --uninstall: also remove the LOM_* lines (the key) from the profile's .env
 #
 # Safe to run again: it replaces the plugin atomically and never duplicates .env lines.
 set -eu
 
-BASE_URL="__MODELFIT_BASE_URL__"
-PLUGIN="modelfit-chooser"
-KEY="${MODELFIT_API_KEY:-}"
+BASE_URL="__LOM_BASE_URL__"
+PLUGIN="lom-chooser"
+KEY="${LOM_API_KEY:-}"
 CODE=""
 KEY_FILE=""
 PROFILE=""
@@ -211,13 +211,13 @@ case "$ACTION" in
     do_disable
     if [ -d "$DEST" ]; then rm -rf "$DEST"; say "  removed $DEST"; else say "  $DEST was not installed"; fi
     if [ "$PURGE" = 1 ] && [ -f "$ENV_FILE" ]; then
-      if grep -q '^\(export \)\{0,1\}MODELFIT_' "$ENV_FILE"; then
-        grep -v '^\(export \)\{0,1\}MODELFIT_' "$ENV_FILE" > "$ENV_FILE.tmp.$$" || true
+      if grep -q '^\(export \)\{0,1\}LOM_' "$ENV_FILE"; then
+        grep -v '^\(export \)\{0,1\}LOM_' "$ENV_FILE" > "$ENV_FILE.tmp.$$" || true
         cat "$ENV_FILE.tmp.$$" > "$ENV_FILE"; rm -f "$ENV_FILE.tmp.$$"
-        say "  removed the MODELFIT_* lines from $ENV_FILE (revoke the key in the app too: Settings -> API keys)"
+        say "  removed the LOM_* lines from $ENV_FILE (revoke the key in the app too: Settings -> API keys)"
       fi
     else
-      say "  (MODELFIT_* lines stay in $ENV_FILE; add --purge to remove them)"
+      say "  (LOM_* lines stay in $ENV_FILE; add --purge to remove them)"
     fi
     say "Done. $RESTART"
     exit 0 ;;
@@ -225,22 +225,22 @@ esac
 
 # ── inputs ───────────────────────────────────────────────────────────────────────
 case "$BASE_URL" in
-  *__MODELFIT_BASE*|"") die "no server URL: pass --base-url https://your-server" ;;
+  *__LOM_BASE*|"") die "no server URL: pass --base-url https://your-server" ;;
 esac
 BASE_URL="${BASE_URL%/}"
 
 env_get() { [ -f "$ENV_FILE" ] && sed -n 's/^\(export \)\{0,1\}'"$1"'=//p' "$ENV_FILE" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" || true; }
 
-[ -z "$CODE" ] || [ -z "$KEY" ] || [ -n "${MODELFIT_API_KEY:-}" ] || die "pass --key or --code, not both"
+[ -z "$CODE" ] || [ -z "$KEY" ] || [ -n "${LOM_API_KEY:-}" ] || die "pass --key or --code, not both"
 [ -z "$CODE" ] || KEY=""
-if [ -z "$KEY" ] && [ -z "$CODE" ]; then KEY="$(env_get MODELFIT_API_KEY || true)"; fi
+if [ -z "$KEY" ] && [ -z "$CODE" ]; then KEY="$(env_get LOM_API_KEY || true)"; fi
 if [ -z "$KEY" ] && [ -z "$CODE" ]; then
   if (: </dev/tty) 2>/dev/null; then
     printf 'League of Models API key (mf_live_...): ' >/dev/tty
     read -r KEY </dev/tty || true
   fi
 fi
-[ -n "$KEY" ] || [ -n "$CODE" ] || die "no API key. Pass --key mf_live_... (create one in the League of Models app), --code from the app, or set MODELFIT_API_KEY"
+[ -n "$KEY" ] || [ -n "$CODE" ] || die "no API key. Pass --key mf_live_... (create one in the League of Models app), --code from the app, or set LOM_API_KEY"
 [ -z "$KEY" ] || case "$KEY" in mf_*|local) ;; *) say "warning: the key does not start with mf_; continuing anyway" ;; esac
 
 if command -v curl >/dev/null 2>&1; then
@@ -266,7 +266,7 @@ if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' '
 elif command -v shasum >/dev/null 2>&1; then sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 else die "need sha256sum or shasum to verify the download"; fi
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/modelfit-install.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/lom-install.XXXXXX")"
 STAGE=""
 cleanup() { rm -rf "$TMP"; [ -z "$STAGE" ] || rm -rf "$STAGE"; }
 trap cleanup EXIT INT TERM
@@ -326,7 +326,7 @@ fi
 
 # ── install atomically ───────────────────────────────────────────────────────────
 mkdir -p "$PLUGINS_DIR"
-STAGE="$(mktemp -d "$PLUGINS_DIR/.modelfit-stage.XXXXXX")"
+STAGE="$(mktemp -d "$PLUGINS_DIR/.lom-stage.XXXXXX")"
 tar -xzf "$TMP/plugin.tar.gz" -C "$STAGE" || die "could not unpack the download"
 ROOT="$STAGE/$PLUGIN"
 [ -f "$ROOT/__init__.py" ] && [ -f "$ROOT/plugin.yaml" ] || die "the download does not look like the $PLUGIN plugin"
@@ -345,12 +345,12 @@ upsert_env() {
   cat "$TMP/env.new" > "$ENV_FILE"
 }
 touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
-upsert_env MODELFIT_API_KEY "$KEY"
-upsert_env MODELFIT_BASE_URL "$BASE_URL"
-[ -z "$MODE" ] || upsert_env MODELFIT_CHOOSER_DEFAULT_MODE "$MODE"
-upsert_env MODELFIT_CHOOSER_AUTO_UPDATE "$AUTO"
+upsert_env LOM_API_KEY "$KEY"
+upsert_env LOM_BASE_URL "$BASE_URL"
+[ -z "$MODE" ] || upsert_env LOM_CHOOSER_DEFAULT_MODE "$MODE"
+upsert_env LOM_CHOOSER_AUTO_UPDATE "$AUTO"
 chmod 600 "$ENV_FILE"
-say "  wrote MODELFIT_API_KEY, MODELFIT_BASE_URL, MODELFIT_CHOOSER_AUTO_UPDATE=$AUTO${MODE:+, MODELFIT_CHOOSER_DEFAULT_MODE=$MODE} to $ENV_FILE"
+say "  wrote LOM_API_KEY, LOM_BASE_URL, LOM_CHOOSER_AUTO_UPDATE=$AUTO${MODE:+, LOM_CHOOSER_DEFAULT_MODE=$MODE} to $ENV_FILE"
 
 # ── enable ───────────────────────────────────────────────────────────────────────
 do_enable

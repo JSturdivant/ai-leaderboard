@@ -1,8 +1,8 @@
 # The Chooser algorithm (issue #41)
 
 > How `POST /v1/choose` picks one model + provider (and reasoning level) for one LLM request. Code:
-> `app/modelfit/chooser.py` (parsing, modes, reasoning, the decision), `app/modelfit/ranker.py` (filters, fit,
-> sufficiency, scores, stay/switch), `app/modelfit/convcost.py` (cache-aware cost), `app/modelfit/triage.py` (request
+> `app/lom/chooser.py` (parsing, modes, reasoning, the decision), `app/lom/ranker.py` (filters, fit,
+> sufficiency, scores, stay/switch), `app/lom/convcost.py` (cache-aware cost), `app/lom/triage.py` (request
 > classification). Modes and their storage: [CHOOSER_MODES.md](CHOOSER_MODES.md).
 
 Deterministic, local, no LLM call. Per request: classify (cached by content hash), filter, score every remaining

@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 
 import server
-from modelfit import db, ratelimit
+from lom import db, ratelimit
 from tests import helpers
 
 
@@ -22,7 +22,7 @@ class Client:
     def call(self, method, path, body=None, headers=None, raw=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         data = raw if raw is not None else (json.dumps(body) if body is not None else None)
-        hdrs = {"X-Requested-With": "modelfit", "Content-Type": "application/json", "Host": f"127.0.0.1:{self.port}", **(headers or {})}
+        hdrs = {"X-Requested-With": "lom", "Content-Type": "application/json", "Host": f"127.0.0.1:{self.port}", **(headers or {})}
         if self.cookie:
             hdrs["Cookie"] = self.cookie
         conn.request(method, path, body=data, headers=hdrs)
@@ -194,7 +194,7 @@ class CloudTests(ServerCase):
 
     @helpers.capped_free
     def test_key_scopes_expiry_and_usage(self):
-        from modelfit import mail
+        from lom import mail
         email = self.signup()
         bad = self.c.call("POST", "/api/keys", {"name": "none", "scopes": []})
         self.assertEqual(bad[0], 400)
@@ -247,7 +247,7 @@ class CloudTests(ServerCase):
         self.assertFalse(third.call("GET", "/api/me")[1]["authenticated"])
 
     def test_webhook_delivery_log_and_redeliver(self):
-        from modelfit import tenants
+        from lom import tenants
         self.signup()
         self.c.call("POST", "/api/billing/checkout", {"plan": "pro"})
         guard = mock.patch.object(tenants, "check_webhook_url")  # no DNS in tests
@@ -266,7 +266,7 @@ class CloudTests(ServerCase):
             out = self.c.call("POST", f"/api/workspace/webhook/deliveries/{log[0]['id']}/redeliver")[1]
         self.assertTrue(out["ok"])
         req = op.call_args[0][0]
-        self.assertTrue(req.get_header("X-modelfit-signature").startswith("v1="))
+        self.assertTrue(req.get_header("X-lom-signature").startswith("v1="))
         log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
         self.assertEqual([d["ok"] for d in log], [True, False])
         self.assertEqual(log[0]["status"], 200)
@@ -347,12 +347,12 @@ class CloudTests(ServerCase):
         self.assertEqual(mate.call("GET", "/api/audit/export?format=csv")[0], 200)  # Team plan exports
 
     def invite_token(self, email):
-        from modelfit import mail
+        from lom import mail
         msg = next(m for m in reversed(mail.OUTBOX) if m["to"] == email and "/invite?token=" in m["text"])
         return msg["text"].split("/invite?token=")[1].split()[0]
 
     def test_password_reset_and_email_verification(self):
-        from modelfit import mail
+        from lom import mail
         email = self.signup()
         me = self.c.call("GET", "/api/me")[1]
         self.assertFalse(me["verified"])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh Modelfit's market data from the command line (cron / launchd / Task Scheduler friendly).
+"""Refresh LOM's market data from the command line (cron / launchd / Task Scheduler friendly).
 
   python3 refresh.py                 fetch sources that are past their interval, then rebuild
   python3 refresh.py --force         fetch everything now
@@ -16,11 +16,11 @@ import logging
 import sys
 import time
 
-from modelfit import LATEST, build, settings, tenants
-from modelfit.build import build_and_write
-from modelfit.scheduler import run_cycle
-from modelfit.sources import SOURCES
-from modelfit.store import load_config
+from lom import LATEST, build, settings, tenants
+from lom.build import build_and_write
+from lom.scheduler import run_cycle
+from lom.sources import SOURCES
+from lom.store import load_config
 
 
 def report():

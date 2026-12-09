@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from modelfit import build as B
-from modelfit import deals, picks, recommend, tenants, view
+from lom import build as B
+from lom import deals, picks, recommend, tenants, view
 from tests import helpers
 from tests.test_build import NOW, RAW, cfg
 from tests.test_server import ServerCase

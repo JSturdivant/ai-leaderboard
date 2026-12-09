@@ -746,7 +746,7 @@ DELIVERIES_KEPT = 200    # per workspace
 
 
 def send_webhook(hook, wsid, changed, generated_at, event="picks.changed", notes=None, retries=0):
-    """POST the change, signed: X-Modelfit-Signature = v1=HMAC-SHA256(secret, "<timestamp>.<body>"). `notes`:
+    """POST the change, signed: X-LOM-Signature = v1=HMAC-SHA256(secret, "<timestamp>.<body>"). `notes`:
     {alias: deal} for changes a deal caused (the new model is cheaper than usual and qualifies or ranks higher for it).
     Every attempt is recorded in the delivery log; `retries` more attempts follow a failure (on this thread)."""
     body = json.dumps({"event": event, "workspace": wsid, "generated_at": generated_at,
@@ -771,9 +771,9 @@ def deliver(hook, wsid, event, body, attempt=1):
     try:
         check_webhook_url(hook["url"])
         ts = str(int(time.time()))
-        headers = {"Content-Type": "application/json", "User-Agent": "Modelfit-Webhooks/1.0",
-                   "X-Modelfit-Timestamp": ts, "X-Modelfit-Signature": sign(hook.get("secret") or "", ts, body),
-                   "X-Modelfit-Event": event}
+        headers = {"Content-Type": "application/json", "User-Agent": "LOM-Webhooks/1.0",
+                   "X-LOM-Timestamp": ts, "X-LOM-Signature": sign(hook.get("secret") or "", ts, body),
+                   "X-LOM-Event": event}
         if hook.get("legacy_token") and not settings.get().cloud:  # receivers built for the old local sync hook
             headers["X-Sync-Token"] = hook.get("secret") or ""
         with urllib.request.urlopen(urllib.request.Request(hook["url"], data=body, headers=headers), timeout=HOOK_TIMEOUT) as r:

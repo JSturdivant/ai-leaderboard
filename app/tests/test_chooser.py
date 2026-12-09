@@ -5,7 +5,7 @@ import copy
 import time
 import unittest
 
-from modelfit import chooser, ranker
+from lom import chooser, ranker
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -619,7 +619,7 @@ class ChooseApiTests(ServerCase):
         self.assertEqual(self.c.call("GET", "/api/chooser/log")[1]["items"], [])
 
     def test_large_payloads_are_trimmed_for_storage(self):
-        from modelfit import chooserlog
+        from lom import chooserlog
         msgs = [{"role": "user" if i % 2 else "assistant", "content": "x" * 20_000} for i in range(30)]
         text, size, cut = chooserlog._stored_request({"messages": msgs})
         self.assertTrue(cut)

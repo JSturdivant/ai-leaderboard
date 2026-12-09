@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from modelfit import scheduler
+from lom import scheduler
 
 
 class NeedsRebuildTests(unittest.TestCase):

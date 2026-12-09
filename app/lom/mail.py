@@ -1,6 +1,6 @@
 """Outgoing service email: verification, password resets, invitations and quota notices.
 
-With MODELFIT_SMTP_HOST set, mail goes out over SMTP (STARTTLS on 587, implicit TLS on 465) on a background thread,
+With LOM_SMTP_HOST set, mail goes out over SMTP (STARTTLS on 587, implicit TLS on 465) on a background thread,
 so a slow mail server never holds up a request. Without one, the message is written to the server log, so the links
 can still be followed when developing locally. `OUTBOX` keeps the last messages for tests.
 """

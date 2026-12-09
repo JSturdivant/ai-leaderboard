@@ -4,7 +4,7 @@ move (the session moves) pricing, the per-model cache ledger, the quality gate, 
 import copy
 import unittest
 
-from modelfit import chooser, ranker
+from lom import chooser, ranker
 from tests.test_chooser import MODES, _model, market, run, run_modes
 
 CODE_BLOB = ("```python\ndef handler(evt):\n    for k, v in evt.items():\n        if not v: raise ValueError(k)\n"

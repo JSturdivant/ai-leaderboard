@@ -2,7 +2,7 @@
 
 This folder holds the prompts and model results shown at `/league/showdown` (League of Models → Showdown).
 The site reads it on every request, so new results appear as soon as the files land; no build or restart needed.
-Deployments can point elsewhere with `MODELFIT_SHOWDOWN_DIR`.
+Deployments can point elsewhere with `LOM_SHOWDOWN_DIR`.
 
 ## Layout
 
@@ -36,7 +36,7 @@ showdown/
 |---|---|---|
 | `title` | yes | shown as the prompt's heading |
 | `kind` | yes | `"text"` (writing), `"html"` (a web app) or `"image"` (image generation); what results are expected to be |
-| `models` | no | run this prompt on **only** these models (OpenRouter ids), instead of the standard set. The League of Models logo prompt uses this for image-generation models. `python3 -m modelfit.showdown` flags a result from any other model |
+| `models` | no | run this prompt on **only** these models (OpenRouter ids), instead of the standard set. The League of Models logo prompt uses this for image-generation models. `python3 -m lom.showdown` flags a result from any other model |
 | `order` | no | position on the page (ascending) |
 | `summary` | no | one line under the heading |
 | `max_cost_usd` | no | the most one model may spend on one result for this prompt (the game prompt uses **5**). Shown on the page as "Cost cap"; see **Cost cap** below |
@@ -126,13 +126,13 @@ A prompt with `max_cost_usd` (the game prompt: **$5.00 per model**) must never c
   has a cap.
 * A run that hits the limit and is cut off is still a result: save what was returned, and say so in `notes`. Never raise
   the limit, retry, or add a second paid attempt to get a better answer.
-* `python3 -m modelfit.showdown` fails when a result has no `cost_usd` or is over the cap.
+* `python3 -m lom.showdown` fails when a result has no `cost_usd` or is over the cap.
 
 ## Checking your work
 
 ```bash
 cd app
-python3 -m modelfit.showdown           # lists results per prompt and every problem; exit code 1 if any
+python3 -m lom.showdown           # lists results per prompt and every problem; exit code 1 if any
 ```
 
 ## Adding a prompt

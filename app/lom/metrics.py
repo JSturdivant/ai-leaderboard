@@ -185,7 +185,7 @@ EXPLAIN = {
         "Epoch republishes only some models, and results span several LiveBench versions."),
     "otis_aime": (
         "Mock AIME problems (the OTIS set run by Epoch): short-answer competition maths needing several steps of symbolic reasoning.",
-        "A stand-in for the official AIME 2025/2026 papers, which Modelfit cannot ingest; near saturation for top reasoning models."),
+        "A stand-in for the official AIME 2025/2026 papers, which League of Models cannot ingest; near saturation for top reasoning models."),
     "simpleqa_verified": (
         "Short fact-seeking questions, each with one checked answer. Wrong confident answers count against the model, so it rewards knowing what you know.",
         "Tests recall of obscure facts, a narrow slice of hallucination behaviour."),
