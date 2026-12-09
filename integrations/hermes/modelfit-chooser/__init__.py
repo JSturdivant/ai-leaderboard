@@ -30,7 +30,9 @@ Configuration: ``MODELFIT_API_KEY`` (required) and, optionally, ``plugins.entrie
 
 import json
 import logging
+import sys
 import time
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,8 +40,39 @@ from . import client as rc
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "modelfit-chooser"
-_state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None, "pending_mode_changed": False, "modes": None, "updater": None, "bg": None, "disabled": None, "ctx": None}
+_ANCHOR = "_modelfit_chooser_process_state"
+_OWNER = object()  # this copy of the module; register() makes it the one whose hooks act
+
+
+def _process_state():
+    """The plugin's state, one per process, kept outside this module.
+
+    Hermes can import the plugin again in a running process (a forced plugin re-discovery re-runs the module and
+    register(); a plugin found in two places loads twice). Module globals would then start over, and the session
+    preferences the agent or /chooser had set (e.g. constraints.countries=US) would silently stop reaching the
+    Chooser, while a handler still bound to the old copy kept showing them. Every copy shares this dict instead."""
+    anchor = sys.modules.get(_ANCHOR)
+    if anchor is not None and getattr(anchor, "version", None) == rc.VERSION:
+        return anchor.state
+    if anchor is not None:  # another plugin version ran in this process: stop its background thread, start over
+        bg = (getattr(anchor, "state", None) or {}).get("bg")
+        if bg is not None:
+            bg.set()
+    anchor = types.ModuleType(_ANCHOR)
+    anchor.version = rc.VERSION
+    anchor.state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
+                    "pending": None, "pending_mode_changed": False, "modes": None, "updater": None, "bg": None,
+                    "disabled": None, "ctx": None, "owner": None}
+    sys.modules[_ANCHOR] = anchor
+    return anchor.state
+
+
+_state = _process_state()
+
+
+def _stale():
+    """True in a copy of the module that a later register() superseded: its hooks must not act twice."""
+    return _state["owner"] is not None and _state["owner"] is not _OWNER
 
 
 def _load_config():
@@ -63,12 +96,17 @@ def _hermes_version():
         return None
 
 
-def configure(config=None):
-    """(Re)initialise from a Config (tests) or from env + Hermes config."""
+def configure(config=None, keep_sessions=False):
+    """(Re)initialise from a Config (tests) or from env + Hermes config. keep_sessions (register): keep the sessions,
+    their preferences and ledgers, and preferences held for the next session; only config and clients are rebuilt."""
     c = config or _load_config()
     cl = rc.ChooserClient(c)
-    _state.update(config=c, client=cl, sessions=rc.Sessions(), current=None, pending=None, pending_mode_changed=False,
-                  modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
+    if _state["bg"] is not None:              # its thread holds the old ModesSync/Updater: stop it (register() starts a new one)
+        _state["bg"].set()
+        _state["bg"] = None
+    _state.update(config=c, client=cl, modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
+    if not keep_sessions:
+        _state.update(sessions=rc.Sessions(), current=None, pending=None, pending_mode_changed=False)
     return c
 
 
@@ -92,7 +130,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
                    api_call_count=None, api_request_id=None, **_):
     """Hermes calls this with the provider kwargs it is about to send. Return {"request": ...} to change them."""
     cfg = _state["config"]
-    if not cfg or not cfg.api_key or not isinstance(request, dict) or _state["disabled"]:
+    if not cfg or not cfg.api_key or not isinstance(request, dict) or _state["disabled"] or _stale():
         return None
     sess = _session(session_id)
     eff = rc.effective(cfg, sess)
@@ -167,6 +205,8 @@ def _native_switch(sess, session_id, model, provider):
 
 # ── post_api_request hook ───────────────────────────────────────────────────────────
 def on_post_api_request(session_id=None, api_request_id=None, response=None, response_model=None, **_):
+    if _stale():
+        return None
     sess = _state["sessions"].get(session_id)
     p = sess.pending.pop(api_request_id or "_", None) or {}
     usage = (response or {}).get("usage") if isinstance(response, dict) else None
@@ -210,6 +250,8 @@ def _prices_for(d, model):
 
 
 def on_session_end(session_id=None, **_):
+    if _stale():
+        return
     s = _state["sessions"].get(session_id)
     if s.ledger.calls:
         led = s.ledger.as_dict()
@@ -219,7 +261,8 @@ def on_session_end(session_id=None, **_):
 
 
 def on_session_reset(session_id=None, **_):
-    _drop(session_id)
+    if not _stale():
+        _drop(session_id)
 
 
 def _drop(session_id):
@@ -981,8 +1024,8 @@ def _start_background():
 
 # ── registration ────────────────────────────────────────────────────────────────────
 def register(ctx):
-    configure()
-    _state["ctx"] = ctx
+    configure(keep_sessions=True)             # a re-registration in a running process keeps session preferences
+    _state["ctx"], _state["owner"] = ctx, _OWNER
     _state["hermes_version"] = _hermes_version()
     ctx.register_middleware("llm_request", on_llm_request)
     ctx.register_hook("post_api_request", on_post_api_request)

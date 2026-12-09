@@ -1,5 +1,5 @@
 name: modelfit-chooser
-version: "1.6.0"
+version: "1.6.1"
 description: "League of Models Chooser: recommends the best model, provider and reasoning level before every LLM call (task-, cost-, cache- and constraint-aware), applies it on OpenRouter / Nous Portal, and reports the savings. Never handles provider keys. Fails open."
 author: "League of Models"
 kind: standalone

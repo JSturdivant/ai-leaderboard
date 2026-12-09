@@ -362,6 +362,41 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         plugin.on_session_end(session_id="s9")
         self.assertFalse(plugin._state["sessions"].get("s9").has_prefs())
 
+    def test_session_preferences_survive_hermes_loading_the_plugin_again(self):
+        """Hermes can re-run the plugin module in a running process (forced plugin re-discovery, or a plugin found in
+        two places). A session's countries=US must still reach the Chooser: it once showed in /chooser show while the
+        payloads went out without it, and a CN model was kept."""
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
+        self.call("s1")
+        plugin.on_post_api_request(session_id="s1", api_request_id="s1-1", response={"usage": {"prompt_tokens": 900}})
+        out = json.loads(plugin.chooser_preferences_tool({"action": "set", "settings": {"countries": "US"}}, session_id="s1"))
+        self.assertTrue(out["ok"], out)
+        name = "modelfit_chooser_reloaded"
+        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
+        again = importlib.util.module_from_spec(spec)
+        sys.modules[name] = again
+        try:
+            spec.loader.exec_module(again)
+            ctx = FakeCtx()
+            with mock.patch.dict(os.environ, {"MODELFIT_API_KEY": "mf_test"}):
+                again.register(ctx)                                        # the re-registration Hermes does
+            self.assertIs(again._state, plugin._state)                    # one state per process
+            again._state["client"] = cl
+            ctx.middleware["llm_request"](request=dict(REQ), api_call_count=2, api_request_id="s1-2", **KW)
+            self.assertEqual(cl.payloads[-1]["constraints"]["countries"], ["US"])
+            self.assertEqual(cl.payloads[-1]["incumbent"]["model"], "coder/pro")   # the ledger and incumbent too
+            # a handler still bound to the old copy edits the same session; the old copy's hooks stand down
+            plugin.chooser_preferences_tool({"action": "set", "settings": {"exclude_models": "coder/pro"}}, session_id="s1")
+            self.assertIsNone(plugin.on_llm_request(request=dict(REQ), api_call_count=3, api_request_id="s1-3", **KW))
+            self.assertEqual(len(cl.payloads), 2)                         # no double call to the Chooser
+            ctx.middleware["llm_request"](request=dict(REQ), api_call_count=3, api_request_id="s1-3", **KW)
+            self.assertEqual(cl.payloads[-1]["constraints"]["exclude_models"], ["coder/pro"])
+            self.assertEqual(cl.payloads[-1]["constraints"]["countries"], ["US"])
+        finally:
+            plugin._state["owner"] = None
+            for k in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+                del sys.modules[k]
+
     def test_the_tool_changes_its_own_session_and_cannot_loosen_config(self):
         self.stub(decision("coder/pro"), decision("coder/pro"))
         self.call("x")
@@ -401,7 +436,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.6.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.6.1"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -877,13 +912,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.6.0")
+        srv, up = self.setup_update(version="1.6.1")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
     def test_versions_are_1_5_0(self):
-        self.assertEqual(rc.VERSION, "1.6.0")
-        self.assertIn('version: "1.6.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+        self.assertEqual(rc.VERSION, "1.6.1")
+        self.assertIn('version: "1.6.1"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
