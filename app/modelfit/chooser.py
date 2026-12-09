@@ -705,6 +705,105 @@ def switching_view(sw, decision):
             "cache": sw.get("cache")}
 
 
+def _gap_parts(a, b):
+    """What a's score has over b's, by factor, in weighted points: {quality: -3.2, cost: +6.1, ...}."""
+    ca, cb = a.get("contributions") or {}, b.get("contributions") or {}
+    parts = {ranker.FACTOR_LABELS.get(k, k): round(ca.get(k, 0.0) - cb.get(k, 0.0), 2) for k in {**ca, **cb}}
+    return {k: v for k, v in parts.items() if abs(v) >= 0.05}
+
+
+def _terms(parts):
+    shown = sorted(((k, v) for k, v in parts.items() if abs(v) >= 0.05), key=lambda kv: -abs(kv[1]))
+    return ", ".join(f"{k} {v:+.1f}" for k, v in shown) or "no difference"
+
+
+def _quality_clause(q):
+    """'Quality 72.8 vs the 77.1 this ask needs (floor 57.5).' from the calculation's quality block."""
+    if q.get("chosen") is None:
+        return ""
+    s = f" Quality {q['chosen']:.1f}"
+    if q.get("target") is not None:
+        s += f" vs the {q['target']:.1f} this ask needs" + (" (met)" if q.get("meets_target") else " (below it)")
+    if q.get("floor") is not None:
+        s += f"; floor {q['floor']:.1f}"
+    return s + "."
+
+
+def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason):
+    """The conclusions of the calculation behind a decision, for every decision type: a plain-words conclusion,
+    the models compared (score and its weighted parts), the weights and quality bar that were applied, and what the
+    filters removed. The stay/switch dollars are in `switching.ledger`; this block says what they came to."""
+    weights = {k: v for k, v in (out.get("weights") or {}).items() if v}
+    suff = (fit or {}).get("sufficiency") or {}
+    quality = {"target": suff.get("target"), "required_share": suff.get("required_share"),
+               "floor": out["assumptions"].get("auto_quality_floor"), "chosen": suff.get("chosen_performance"),
+               "meets_target": suff.get("meets_target"), "best": suff.get("best_performance"),
+               "best_model": suff.get("best_performance_model")}
+    filters = {"candidates": out["candidates"], "excluded": out["excluded"]}
+    ranking, seen = [], set()
+
+    def add(r, role):
+        if r is None or r["model"] in seen:
+            return
+        seen.add(r["model"])
+        c = r["cost"]
+        ranking.append({"model": r["model"], "role": role, "rank": r["rank"], "score": r["score"],
+                        "quality": r["performance"]["score"], "meets_target": r["performance"].get("meets_target"),
+                        "call_usd": c["estimated_request_usd"], "horizon_usd": c["horizon_usd"],
+                        "cost_basis": c.get("basis"), "vs_stay": c.get("vs_stay"), "speed": r["factors"].get("latency"),
+                        "parts": {ranker.FACTOR_LABELS.get(k, k): v for k, v in (r.get("contributions") or {}).items()}})
+    add(chosen, "stay" if decision == "stay" else "chosen")
+    add(cur, "incumbent")
+    for r in results:
+        if len(ranking) >= 4:
+            break
+        add(r, "alternative")
+    ledger = (sw or {}).get("ledger")
+    margin = None
+    if chosen is not None and decision in ("choose", "switch") and not (ledger and cur is not None):
+        rival = next((r for r in results if r["model"] != chosen["model"] and (cur is None or r["model"] != cur["model"])), None)
+        if rival is not None:
+            margin = {"over": rival["model"], "points": round(chosen["score"] - rival["score"], 2),
+                      "parts": _gap_parts(chosen, rival)}
+    mid = f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)" if ctx.get("mid_turn") and decision == "switch" and cur is not None else ""
+    if decision == "none":
+        ex = ", ".join(f"{k} {v}" for k, v in list(out["excluded"].items())[:4])
+        conclusion = "No model passes the constraints" + (f" ({ex})" if ex else "") + ". Keep the current model."
+    elif decision in ("stay", "switch") and ledger and cur is not None:
+        L, sc = ledger, ledger["score"]
+        alt, net = L["switch"]["model"], L["net_usd"]
+        how = "one call there and back" if L["basis"] == "hop" else "the session moves"
+        verb = "saves" if net >= 0 else "costs"
+        more = "" if net >= 0 else " more"
+        if decision == "stay":
+            money = f"switching to {alt} would {verb[:-1]} {ranker._usd(abs(net))}{more} per call ({how})"
+            lead = f"Stay on {cur['model']}"
+        else:
+            money = f"it {verb} {ranker._usd(abs(net))}{more} per call ({how})"
+            lead = f"Switch to {alt}"
+        conclusion = (f"{lead}: {money}; weighted by the mode, {_terms({k: v for k, v in sc.items() if k not in ('total', 'threshold')})} "
+                      f"= {sc['total']:+.1f} against the {sc['threshold']:g} a switch needs." + _quality_clause(
+                          {**quality, "chosen": L["quality"]["alternative"] if decision == "switch" else L["quality"]["current"],
+                           "meets_target": L["quality"]["alternative_meets_target"] if decision == "switch" else (
+                               None if quality["target"] is None or L["quality"]["current"] is None
+                               else L["quality"]["current"] >= quality["target"])}) + mid)
+    elif decision == "stay":
+        conclusion = f"Stay on {inc_id}: no other model passes the constraints." + _quality_clause(quality)
+    else:
+        left = ""
+        if decision == "switch" and cur is None:
+            left = (f"Left {inc_id}: it is not in today's market data. " if excluded_reason == "unknown_model"
+                    else f"Left {inc_id}: it fails this request's constraints ({excluded_reason}). ")
+        if margin:
+            conclusion = (f"{left}Chose {chosen['model']}: score {chosen['score']:.1f}, {margin['points']:.1f} ahead of "
+                          f"{margin['over']} ({chosen['score'] - margin['points']:.1f}): {_terms(margin['parts'])}.")
+        else:
+            conclusion = f"{left}Chose {chosen['model']}: score {chosen['score']:.1f}, the only model that passes the constraints."
+        conclusion += _quality_clause(quality) + (f" Expected cost {ranker._usd(chosen['cost']['estimated_request_usd'])} for this call." if chosen else "")
+    return {"decision": decision, "conclusion": conclusion, "ranking": ranking, "margin": margin,
+            "weights": {"basis": (fit or {}).get("weights_basis"), **weights}, "quality": quality, "filters": filters}
+
+
 def triage_view(tri, cached=False):
     """The triage, as the response and the Chooser log show it: what was read (the ask, how much the conversation
     counted and why), what the classifier concluded, and what drove the complexity."""
@@ -843,6 +942,7 @@ def choose(snapshot, req, ctx):
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
     resp["triage"] = triage_view(tri, cached)
     resp["switching"] = switching_view(sw, decision)
+    resp["calculation"] = calculation_view(decision, chosen, cur, results, sw, out, ctx, resp["fit"], inc_id, excluded_reason)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

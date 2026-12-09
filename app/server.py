@@ -1449,7 +1449,7 @@ def v1_choose(h, ctx):
         req, sctx = chooser.parse(body, _choose_profiles(ctx), **kw)
     except chooser.ChooseError as e:
         if wsid:
-            chooserlog.record(wsid, body=body, status=400, error=f"{e.field}: {e}", via=ctx.via)
+            chooserlog.record(wsid, body=body, status=400, error=str(e) if str(e).startswith(str(e.field)) else f"{e.field}: {e}", via=ctx.via)
         raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field=e.field) from None
     snap = tenants.snapshot_for(ctx.ws)  # a workspace key chooses within that workspace's approved providers
     if not snap:

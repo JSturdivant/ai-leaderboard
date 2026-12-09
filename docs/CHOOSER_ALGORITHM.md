@@ -258,6 +258,17 @@ and θ = 0. The same level prices the incumbent and default baselines.
 `hard_task_share`), `signals` (each with its `scope` and `weight`), `needs`, `dimensions`, `language`,
 `suggested_output_tokens`, `cached`.
 
+`calculation` — the conclusions of the calculation, present on every answer (`none` included): `decision`,
+`conclusion` (plain words: "Chose X: score 66.3, 4.2 ahead of Y (62.1): cost +8.8, quality −4.6. Quality 72.8 vs the
+77.1 this ask needs (below it); floor 57.5." / "Stay on X: switching to Y would cost ≈$0.162 more per call; weighted
+by the mode, cost −2.8, quality +1.4 = −1.4 against the 2 a switch needs." / "Left X: it fails this request's
+constraints (…)." / "No model passes the constraints (…)."), `ranking` (up to four models: the chosen or current one, the
+current one, then the next best; each `model`, `role` = `chosen|stay|incumbent|alternative`, `rank`, `score`, `quality`,
+`meets_target`, `call_usd`, `horizon_usd`, `cost_basis`, `vs_stay`, `speed`, `parts` = weighted points by factor),
+`margin` (`over`, `points`, `parts`; only for a choice or a switch without a ledger), `weights` (`basis` and the
+factors), `quality` (`target`, `required_share`, `floor`, `chosen`, `meets_target`, `best`, `best_model`) and
+`filters` (`candidates`, `excluded`). The Chooser log renders it next to the triage.
+
 `switching` — `null` without an incumbent, else `recommendation`, `decision`, `best_alternative`, `score_gain`,
 `threshold`, `breakeven_turn`, `cheaper_equivalent`, `cache`, and `ledger`: `basis` (`hop|move`), `horizon_turns`,
 `context_tokens`, `new_tokens`, `output_tokens`, `stay` {`model`, `cached_tokens`, `cache_read_per_m`, `input_per_m`,
