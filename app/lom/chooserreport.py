@@ -25,7 +25,7 @@ carried a `performance` have it recomputed from today's benchmarks with the logg
 import json
 import time
 
-from . import chooserlog, db, ranker
+from . import chooserlog, context as context_mod, db, ranker
 
 MAX_DAYS = chooserlog.KEEP_DAYS
 OUTCOMES = ("cheaper", "upgraded", "kept", "other")
@@ -88,7 +88,7 @@ def facts(row, resp, snapshot=None):
          "target": _num(suf.get("target")), "meets_target": suf.get("meets_target"),
          "baseline_kind": None, "baseline_model": None, "baseline_usd": None, "baseline_performance": None,
          "performance_source": None, "saved_usd": None, "performance_delta": None, "baseline_meets_target": None,
-         "outcome": None, "traded_down": False, "reason": resp.get("reason")}
+         "outcome": None, "traded_down": False, "reason": resp.get("reason"), "context": _context_facts(resp.get("context"))}
     for kind in ("default", "incumbent"):
         b = resp.get(kind)
         if isinstance(b, dict) and isinstance(b.get("model"), str) and _num(b.get("expected_request_usd")) is not None:
@@ -122,6 +122,43 @@ def facts(row, resp, snapshot=None):
     else:
         f["outcome"] = "upgraded" if dp is None or dp > 0 else "other"
     return f
+
+
+def _context_facts(cx):
+    """What a decision's call was made of (the response's `context` block): tokens, cached tokens and cost per
+    category, and the answer and thinking. None for rows logged before the Chooser reported it."""
+    if not isinstance(cx, dict) or not isinstance(cx.get("composition"), dict):
+        return None
+    parts = {}
+    for k in context_mod.CATEGORIES:
+        v = cx["composition"].get(k) if isinstance(cx["composition"].get(k), dict) else {}
+        parts[k] = (_num(v.get("tokens")) or 0, _num(v.get("cached_tokens")) or 0, _num(v.get("usd")) or 0.0)
+    out = cx.get("output") if isinstance(cx.get("output"), dict) else {}
+    parts["output"] = ((_num(out.get("answer_tokens")) or 0) + (_num(out.get("thinking_tokens")) or 0), 0, _num(out.get("usd")) or 0.0)
+    win = cx.get("window") if isinstance(cx.get("window"), dict) else {}
+    return {"parts": parts, "measured": cx.get("source") == "client", "use_at_horizon": _num(win.get("utilization_at_horizon")),
+            "pressured": bool(_num(win.get("pressure_points")))}
+
+
+def tokens_block(fs):
+    """Where the tokens go: each part of the calls (system prompt, tool schemas, history, ask, tool results, the answer
+    and thinking) as a share of the tokens and of the estimated spend, and how much of it was read from a cache."""
+    xs = [f["context"] for f in fs if f.get("context")]
+    if not xs:
+        return None
+    keys = context_mod.CATEGORIES + ("output",)
+    tok = {k: sum(x["parts"][k][0] for x in xs) for k in keys}
+    hit = {k: sum(x["parts"][k][1] for x in xs) for k in keys}
+    usd = {k: sum(x["parts"][k][2] for x in xs) for k in keys}
+    t_all, u_all = sum(tok.values()), sum(usd.values())
+    labels = {**context_mod.LABELS, "output": "Answer + thinking"}
+    uses = [x["use_at_horizon"] for x in xs if x["use_at_horizon"] is not None]
+    return {"requests": len(xs), "measured": sum(1 for x in xs if x["measured"]), "total_tokens": int(t_all),
+            "total_usd": _r6(u_all), "avg_tokens_per_call": int(t_all / len(xs)),
+            "categories": [{"key": k, "label": labels[k], "tokens": int(tok[k]), "token_share": _share(tok[k], t_all),
+                            "usd": _r6(usd[k]), "usd_share": _share(usd[k], u_all),
+                            "cached_share": _share(hit[k], tok[k]) if k != "output" else None} for k in keys],
+            "avg_window_use_at_horizon": _avg(uses, 3), "window_pressured": sum(1 for x in xs if x["pressured"])}
 
 
 # ── the log, read once per report ───────────────────────────────────────────────────────
@@ -375,6 +412,7 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
         "by_day": days_out,
         "moves": move_rows[:TOP],
         "models": model_rows,
+        "tokens": tokens_block(fs),
         "examples": {
             "biggest_savings": [_example(f) for f in sorted(by_o["cheaper"], key=lambda f: -f["saved_usd"])[:5]],
             "biggest_upgrades": [_example(f) for f in sorted(by_o["upgraded"], key=lambda f: f["saved_usd"])[:5]],
@@ -387,6 +425,8 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
             "Performance: benchmark score (0-100) on each request's blended mix, the number the Chooser ranks by. "
             "It estimates capability; it does not measure the answer.",
             "An agent in advise mode may not have applied every recommendation.",
+            "Where the tokens go: each call's parts as the client measured them (metadata.composition, Hermes plugin "
+            "1.7+) or as the Chooser estimated them from the messages; costs on the chosen model, cache reads included.",
             f"The log keeps {chooserlog.KEEP_DAYS} days (newest {chooserlog.KEEP_ROWS:,} requests per workspace).",
         ],
     }

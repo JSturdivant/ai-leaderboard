@@ -47,6 +47,7 @@ def _trim_model(m):
         "output_modalities": arch.get("output_modalities") or [],
         "tools": "tools" in params,
         "reasoning": "reasoning" in params or "include_reasoning" in params,
+        "structured": "structured_outputs" in params or "response_format" in params,
         "expiration": m.get("expiration_date"),
         "benchmarks": m.get("benchmarks") or None,
         "hf": m.get("hugging_face_id") or None,   # set for open-weight models

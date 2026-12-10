@@ -433,6 +433,26 @@ td.num { font-variant-numeric: tabular-nums; }
 .cl-calc td small { display: block; color: var(--text-muted); font-size: 0.7rem; margin-top: 2px; white-space: normal; }
 .cl-calc th.num, .cl-calc td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .cl-calc .pill { font-size: 0.66rem; padding: 1px 7px; margin-left: 4px; }
+/* context composition bar (Chooser log): categorical slots 1-6 of the validated palette, stacked in prompt order */
+.cx { --cx-1: #257de0; --cx-2: #f47230; --cx-3: #00b894; --cx-4: #f2a600; --cx-5: #ee7fac; --cx-6: #008a17; --cx-free: #e4e6ee; margin: 0 0 14px; font-size: 0.82rem; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .cx { --cx-1: #338ced; --cx-2: #e76624; --cx-3: #00a888; --cx-4: #d28e05; --cx-5: #e24d8b; --cx-6: #0aac23; --cx-free: #2a2f40; } }
+:root[data-theme="dark"] .cx { --cx-1: #338ced; --cx-2: #e76624; --cx-3: #00a888; --cx-4: #d28e05; --cx-5: #e24d8b; --cx-6: #0aac23; --cx-free: #2a2f40; }
+.cx-head { display: flex; gap: 8px; color: var(--text-secondary); margin-bottom: 6px; }
+.cx-head svg.i { flex: none; margin-top: 2px; }
+.cx-bar { display: flex; gap: 2px; height: 12px; max-width: 760px; }
+.cx-bar span { flex-basis: 0; min-width: 3px; }
+.cx-bar span:first-child { border-radius: 4px 0 0 4px; }
+.cx-bar span:last-child { border-radius: 0 4px 4px 0; }
+.cx-s1 { background: var(--cx-1); } .cx-s2 { background: var(--cx-2); } .cx-s3 { background: var(--cx-3); }
+.cx-s4 { background: var(--cx-4); } .cx-s5 { background: var(--cx-5); } .cx-s6 { background: var(--cx-6); }
+.cx-free { background: var(--cx-free); }
+.cx-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 7px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.cx-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.cx-legend b { color: var(--text-primary); font-weight: 600; }
+.cx-ev { margin: 6px 0 0; font-size: 0.78rem; }
+.cx-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
+.rp-tokens { margin: 18px 0 4px; }
+.rp-tk-bars { display: grid; grid-template-columns: max-content minmax(0, 760px); gap: 6px 10px; align-items: center; margin: 10px 0 8px; font-size: 0.76rem; }
 @media (max-width: 960px) { .cl-panes { grid-template-columns: 1fr; } }
 @media (max-width: 680px) { .route-grid { grid-template-columns: 1fr; } }
 

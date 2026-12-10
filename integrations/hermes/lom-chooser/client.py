@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.6.3"
+VERSION = "1.7.0"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -366,9 +366,17 @@ def trim_messages(msgs):
         role = m.get("role") or "user"
         item = {"role": role if role != "developer" else "system", "content": _clip(m.get("content"), TRIAGE_CHARS)}
         if m.get("tool_calls"):
-            item["tool_calls"] = [{"type": "function"} for _ in m["tool_calls"]]
+            # the tool's name says what kind of work the turn is (code, browser, research …); arguments are never sent
+            item["tool_calls"] = [{"type": "function", "function": {"name": n}} if n else {"type": "function"}
+                                  for n in map(_tool_name, m["tool_calls"])]
         out.append(item)
     return out
+
+
+def _tool_name(tc):
+    f = tc.get("function") if isinstance(tc, dict) else None
+    name = f.get("name") if isinstance(f, dict) else None
+    return str(name)[:80] if name else None
 
 
 def tool_digest(tools):
@@ -383,14 +391,83 @@ def tool_digest(tools):
 
 
 def token_counts(msgs, tools):
-    """(prefix_tokens, input_tokens) for the whole request: prefix = everything before the trailing user turn(s)."""
+    """(prefix_tokens, input_tokens) for the whole request: prefix = everything before the trailing user turn(s), or in
+    a tool loop before the tool results (neither was part of the last prompt, so neither can be cached)."""
     msgs = [m for m in (msgs or []) if isinstance(m, dict)]
     k = len(msgs)
-    while k > 0 and msgs[k - 1].get("role") == "user":
+    while k > 0 and msgs[k - 1].get("role") in ("user", "tool"):
         k -= 1
     tool_tok = estimate_tokens(json.dumps(tools, default=str)) if tools else 0
     prefix = sum(_msg_tokens(m) for m in msgs[:k]) + tool_tok
     return prefix, prefix + sum(_msg_tokens(m) for m in msgs[k:])
+
+
+def fixed_prefix_tokens(msgs, tools):
+    """The part of every request that stays the same across a session: the leading system prompt and the tool schemas.
+    After a compaction it is all that can still be read from a prompt cache."""
+    n = 0
+    for m in msgs or []:
+        if not isinstance(m, dict) or m.get("role") not in ("system", "developer"):
+            break
+        n += _msg_tokens(m)
+    return n + (estimate_tokens(json.dumps(tools, default=str)) if tools else 0)
+
+
+SHRINK = 0.95  # a request this much smaller than the last one means the history was compacted
+GROWTH_EMA = 0.3  # weight of the newest call in the running growth-per-call average
+MAX_CALLED = 50
+IMAGE_TYPES = ("image_url", "image", "input_image")
+
+
+def composition(msgs, tools):
+    """What the whole request is made of, by category (the Chooser only sees a trimmed window of it): the system
+    prompt, the tool schemas, the history, the ask (the latest user message) and this turn's tool calls and results;
+    with the number of tools on offer, the names of the tools called this turn and the number of images. Counts and
+    names only: no text, no tool arguments."""
+    msgs = [m for m in (msgs or []) if isinstance(m, dict)]
+    system = [m for m in msgs if m.get("role") in ("system", "developer")]
+    convo = [m for m in msgs if m.get("role") not in ("system", "developer")]
+    u = max((i for i, m in enumerate(convo) if m.get("role") == "user"), default=None)
+    if u is None:
+        before, ask, turn = [], [], convo
+    else:
+        s = u
+        while s > 0 and convo[s - 1].get("role") == "user":
+            s -= 1
+        before, ask, turn = convo[:s], convo[s:u + 1], convo[u + 1:]
+    called = [n for m in turn for n in map(_tool_name, m.get("tool_calls") or []) if n]
+    images = sum(1 for m in msgs if isinstance(m.get("content"), list)
+                 for p in m["content"] if isinstance(p, dict) and p.get("type") in IMAGE_TYPES)
+    return {"system": sum(map(_msg_tokens, system)),
+            "tools": estimate_tokens(json.dumps(tools, default=str)) if tools else 0,
+            "history": sum(map(_msg_tokens, before)), "ask": sum(map(_msg_tokens, ask)),
+            "tool_results": sum(map(_msg_tokens, turn)), "tools_count": len(tools or []),
+            "tools_called": list(dict.fromkeys(called))[:MAX_CALLED], "images": images}
+
+
+def request_estimate(request):
+    """This plugin's own token count of a whole request (about 4 characters a token)."""
+    msgs = request.get("messages") or request.get("input") or []
+    return token_counts(msgs if isinstance(msgs, list) else [], request.get("tools") or None)[1]
+
+
+def last_call(model, usage, estimate=None, decision=None):
+    """`metadata.last_call` for the next request: what the provider billed for a call against this plugin's estimate
+    of it, so the Chooser can calibrate its token counts. Token counts and the model id only. decision: the Chooser's
+    decision when it was applied to the call (its reasoning estimate is then comparable with the thinking used)."""
+    if not model or not isinstance(usage, dict):
+        return None
+    num = lambda x: int(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 else None
+    prompt = num(usage.get("prompt_tokens")) or num(sum(num(usage.get(k)) or 0 for k in
+                                                        ("input_tokens", "cache_read_tokens", "cache_write_tokens"))) or None
+    details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    think = num(usage.get("reasoning_tokens")) if usage.get("reasoning_tokens") is not None else num(details.get("reasoning_tokens"))
+    r = ((decision or {}).get("reasoning") or {}) if (decision or {}).get("model") == model else {}
+    out = {"model": str(model)[:200], "estimated_input_tokens": num(estimate), "prompt_tokens": prompt,
+           "output_tokens": num(usage.get("completion_tokens", usage.get("output_tokens"))), "reasoning_tokens": think,
+           "predicted_reasoning_tokens": num(r.get("expected_tokens_base")),
+           "reasoning_effort": r.get("effort") if r.get("expected_tokens_base") else None}
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
@@ -402,6 +479,20 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         msgs = []
     tools = request.get("tools") or None
     prefix, total = token_counts(msgs, tools)
+    # a context reset: Hermes compacted the history, so this request is smaller than the last one (both measured the
+    # same way here). Only the fixed prefix can still be cached, on any model.
+    reset = bool(session.last_input_estimate) and total < session.last_input_estimate * SHRINK
+    # growth per call: what this request added to the last one (a repeat of the same request adds nothing to learn from)
+    added = total - session.last_input_estimate if session.last_input_estimate and not reset else None
+    if added and added > 0:
+        session.growth_avg = added if session.growth_avg is None else \
+            GROWTH_EMA * added + (1 - GROWTH_EMA) * session.growth_avg
+    session.last_input_estimate = total
+    comp = composition(msgs, tools)
+    comp["added_tokens"] = max(0, added) if added is not None else None
+    comp["added_tokens_avg"] = int(round(session.growth_avg)) if session.growth_avg else None
+    if reset:
+        session.caches.clear()
     max_out = request.get("max_tokens") or request.get("max_completion_tokens") or request.get("max_output_tokens")
     meta = {"input_tokens": total, "prefix_tokens": prefix, "session_id": session.id[:120] if session.id else None,
             "platform": platform or None, "api_call_index": api_call_index or None,
@@ -410,7 +501,9 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["max_output_tokens"] = max_out
     if session.last_model and session.last_at:
         meta["seconds_since_last_request"] = round(max(0.0, time.time() - session.last_at), 1)
-        if session.last_prompt_tokens:
+        if reset:
+            meta["cached_tokens"] = fixed_prefix_tokens(msgs, tools)
+        elif session.last_prompt_tokens:
             meta["cached_tokens"] = session.last_prompt_tokens
         if session.last_upstream:
             meta["cache_provider"] = session.last_upstream
@@ -419,6 +512,11 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["model_caches"] = caches
     if session.mode_changed:
         meta["mode_changed"] = True
+    meta["composition"] = {k: v for k, v in comp.items() if v is not None and v != []}
+    if reset:
+        meta["context_reset"] = True
+    if session.last_call:                     # the previous call's usage, sent once
+        meta["last_call"], session.last_call = session.last_call, None
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -621,6 +719,9 @@ class Session:
         self.last_upstream = None
         self.last_at = None
         self.last_prompt_tokens = None
+        self.last_input_estimate = None  # this plugin's own count of the last request, to notice a compaction
+        self.growth_avg = None           # running average of what each call added to the conversation (tokens)
+        self.last_call = None            # the last call's usage against the estimates, for the next request
         self.last_decision = None
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that

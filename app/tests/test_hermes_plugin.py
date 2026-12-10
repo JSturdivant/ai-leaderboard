@@ -207,6 +207,98 @@ class PluginUnitTests(unittest.TestCase):
         self.assertEqual(caches[0]["provider"], "FastHost")
         self.assertLess(caches[0]["seconds_since_last_request"], 5)
 
+    def test_the_last_calls_usage_is_reported_once_with_the_next_request(self):
+        d = decision("coder/pro", effort="medium")
+        d["reasoning"]["expected_tokens_base"] = 1500
+        cl = self.stub(d, decision("coder/pro"), decision("coder/pro"))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        self.assertNotIn("last_call", cl.payloads[0]["metadata"])
+        est = cl.payloads[0]["metadata"]["input_tokens"]
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response={"usage": {
+            "prompt_tokens": 120, "completion_tokens": 900, "completion_tokens_details": {"reasoning_tokens": 600}}})
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        self.assertEqual(cl.payloads[1]["metadata"]["last_call"], {
+            "model": "coder/pro", "estimated_input_tokens": est, "prompt_tokens": 120, "output_tokens": 900,
+            "reasoning_tokens": 600, "predicted_reasoning_tokens": 1500, "reasoning_effort": "medium"})
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)   # no usage since: none sent
+        self.assertNotIn("last_call", cl.payloads[2]["metadata"])
+
+    def test_last_call_reads_usage_shapes_and_skips_the_prediction_for_another_model(self):
+        u = {"input_tokens": 700, "cache_read_tokens": 300, "cache_write_tokens": 0, "output_tokens": 50, "reasoning_tokens": 10}
+        d = {"model": "coder/pro", "reasoning": {"effort": "low", "expected_tokens_base": 400}}
+        self.assertEqual(rc.last_call("mid/general", u, 950, d),
+                         {"model": "mid/general", "estimated_input_tokens": 950, "prompt_tokens": 1000, "output_tokens": 50,
+                          "reasoning_tokens": 10})
+        self.assertEqual(rc.last_call("coder/pro", u, None, d)["predicted_reasoning_tokens"], 400)
+        self.assertIsNone(rc.last_call(None, u))
+        self.assertIsNone(rc.last_call("coder/pro", None))
+        self.assertEqual(rc.last_call("coder/pro", {"prompt_tokens": True}), {"model": "coder/pro"})   # not a count
+
+    def test_a_compacted_history_is_sent_as_a_context_reset(self):
+        self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
+        long = dict(REQ, messages=REQ["messages"] + [{"role": "assistant", "content": "x " * 40_000},
+                                                     {"role": "user", "content": "go on"}])
+        short = dict(REQ, messages=REQ["messages"] + [{"role": "assistant", "content": "Summary of the work so far."},
+                                                      {"role": "user", "content": "go on"}])
+        usage = lambda n: {"usage": {"prompt_tokens": n, "output_tokens": 50}}
+        plugin.on_llm_request(request=long, api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response=usage(21_000))
+        plugin.on_llm_request(request=long, api_call_count=1, api_request_id="r2", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r2", response=usage(21_100))
+        self.assertNotIn("context_reset", plugin._state["client"].payloads[1]["metadata"])
+        plugin.on_llm_request(request=short, api_call_count=1, api_request_id="r3", **KW)
+        meta = plugin._state["client"].payloads[2]["metadata"]
+        self.assertTrue(meta["context_reset"])
+        self.assertEqual(meta["cached_tokens"], rc.fixed_prefix_tokens(short["messages"], short["tools"]))
+        self.assertLess(meta["cached_tokens"], meta["prefix_tokens"])  # only the system prompt and tools survive
+        self.assertNotIn("model_caches", meta)
+        from lom import chooser
+        req, ctx = chooser.parse(plugin._state["client"].payloads[2])
+        self.assertEqual(ctx["context_reset"], "reported")
+
+    def test_payload_carries_the_composition_and_tool_names_not_arguments(self):
+        msgs = REQ["messages"] + [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                                 "function": {"name": "read_file", "arguments": "{\"path\": \"/home/me/.env\"}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "x " * 4000},
+            {"role": "user", "content": [{"type": "text", "text": "and this?"}, {"type": "image_url", "image_url": {"url": "data:,"}}]},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function",
+                                                                 "function": {"name": "terminal", "arguments": "{\"cmd\": \"cat secret\"}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "y " * 2000}]
+        s = rc.Session("s")
+        p = rc.build_payload(self.cfg, {"messages": msgs, "tools": REQ["tools"]}, default_model="x/y", provider="openrouter",
+                             session=s, api_call_index=3)
+        comp = p["metadata"]["composition"]
+        self.assertEqual(set(comp) - {"added_tokens", "added_tokens_avg"},
+                         {"system", "tools", "history", "ask", "tool_results", "tools_count", "tools_called", "images"})
+        self.assertEqual((comp["tools_called"], comp["images"], comp["tools_count"]), (["terminal"], 1, len(REQ["tools"])))
+        self.assertGreater(comp["history"], comp["ask"])                          # the earlier tool output is history now
+        self.assertEqual(sum(comp[k] for k in ("system", "tools", "history", "ask", "tool_results")), p["metadata"]["input_tokens"])
+        names = [tc.get("function", {}).get("name") for m in p["messages"] for tc in m.get("tool_calls") or []]
+        self.assertEqual(names, ["read_file", "terminal"])
+        self.assertNotIn(".env", str(p))
+        self.assertNotIn("cat secret", str(p))
+        # in a tool loop the tool results are new: they were not part of the last prompt
+        self.assertLess(p["metadata"]["prefix_tokens"], p["metadata"]["input_tokens"] - 900)
+        from lom import chooser
+        req, ctx = chooser.parse(p)
+        self.assertEqual((ctx["composition_source"], ctx["composition"]["tools_called"]), ("client", ["terminal"]))
+
+    def test_growth_per_call_is_a_running_average(self):
+        s, base = rc.Session("s"), list(REQ["messages"])
+        sent = []
+        for n in (1000, 3000, 3000):
+            base = base + [{"role": "assistant", "content": "a " * 10}, {"role": "user", "content": "w " * (n * 4 // 2)}]
+            sent.append(rc.build_payload(self.cfg, {"messages": base}, default_model="x/y", provider="openrouter",
+                                         session=s)["metadata"]["composition"])
+        self.assertNotIn("added_tokens", sent[0])
+        self.assertAlmostEqual(sent[1]["added_tokens"], 3000, delta=60)
+        self.assertEqual(sent[1]["added_tokens_avg"], sent[1]["added_tokens"])
+        self.assertAlmostEqual(sent[2]["added_tokens_avg"], 3000, delta=60)
+        again = rc.build_payload(self.cfg, {"messages": base}, default_model="x/y", provider="openrouter", session=s)
+        self.assertEqual(again["metadata"]["composition"]["added_tokens"], 0)   # a repeat adds nothing to learn from
+        self.assertEqual(again["metadata"]["composition"]["added_tokens_avg"], sent[2]["added_tokens_avg"])
+
     def test_model_caches_are_bounded_and_forgotten(self):
         s, now = rc.Session("x"), 1_000_000.0
         for i in range(rc.MAX_MODEL_CACHES + 4):
@@ -521,7 +613,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.6.3"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.7.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -1018,13 +1110,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.6.3")
+        srv, up = self.setup_update(version="1.7.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_5_0(self):
-        self.assertEqual(rc.VERSION, "1.6.3")
-        self.assertIn('version: "1.6.3"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_7_0(self):
+        self.assertEqual(rc.VERSION, "1.7.0")
+        self.assertIn('version: "1.7.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"

@@ -12,6 +12,8 @@ from tests.test_server import Client, ServerCase
 HARD = [{"role": "system", "content": "You are Hermes, an autonomous coding agent with tools."},
         {"role": "user", "content": "Debug this failing distributed lock implementation: the race condition only appears "
                                     "under load. Prove the invariant, then refactor the retry logic and write property-based tests."}]
+# a fixed bar, so the upgrade's outcome does not hinge on a tenth of a point of the request's mix
+HARD_OPTIONS = {"sufficiency": 0.6}
 
 
 def _row(i, at=None, status=200):
@@ -40,7 +42,7 @@ class FactsTests(unittest.TestCase):
         self.assertTrue(f["baseline_meets_target"])
 
     def test_hard_request_off_a_cheap_default_is_an_upgrade(self):
-        r, f = self.facts({"messages": HARD, "default_model": "chatty/lite"})
+        r, f = self.facts({"messages": HARD, "default_model": "chatty/lite", "options": HARD_OPTIONS})
         self.assertEqual(r["task"]["complexity"], "high")
         self.assertEqual(f["outcome"], "upgraded")
         self.assertLess(f["saved_usd"], 0)                    # it cost more...
@@ -105,8 +107,10 @@ class ChooserBaselineTests(unittest.TestCase):
                 "metadata": {"seconds_since_last_request": 20, "cached_tokens": 8000}}
         r = run(self.snap, body)
         from lom import chooser
-        req, _ = chooser.parse(body)
+        req, ctx = chooser.parse(body)
         tri, _ = chooser.classify(req)
+        # priced like the baseline: the same reasoning level, so the cache is the only difference
+        req = {**req, "_think": chooser.thinking_estimator(tri, ctx, req["expected_output_tokens"] or tri["suggested_output_tokens"])}
         cold = ranker.quote(self.snap, req, tri, "frontier/max")
         warm = ranker.quote(self.snap, req, tri, "frontier/max", warm=True)
         self.assertLess(warm["estimated_request_usd"], cold["estimated_request_usd"])
@@ -121,7 +125,7 @@ class AggregateTests(unittest.TestCase):
         now = time.time()
         bodies = [{"messages": CHAT, "default_model": "frontier/max"}] * 4 + \
                  [{"messages": CODE, "default_model": "frontier/max"}] * 2 + \
-                 [{"messages": HARD, "default_model": "chatty/lite"}] + \
+                 [{"messages": HARD, "default_model": "chatty/lite", "options": HARD_OPTIONS}] + \
                  [{"messages": CHAT, "default_model": "chatty/lite"}] + [{"messages": CODE}]
         self.fs = []
         for i, b in enumerate(bodies):
@@ -144,6 +148,20 @@ class AggregateTests(unittest.TestCase):
         self.assertAlmostEqual(c["net_saved_pct"], round(100 * c["net_saved_usd"] / c["baseline_usd"], 1), places=1)
         self.assertGreater(c["projected_30d_usd"], 0)
 
+    def test_where_the_tokens_go(self):
+        t = self.rep["tokens"]
+        self.assertEqual((t["requests"], t["measured"]), (9, 0))
+        keys = [c["key"] for c in t["categories"]]
+        self.assertEqual(keys, ["system", "tools", "history", "ask", "tool_results", "output"])
+        self.assertAlmostEqual(sum(c["token_share"] for c in t["categories"]), 1.0, delta=0.01)
+        self.assertAlmostEqual(sum(c["usd_share"] for c in t["categories"]), 1.0, delta=0.01)
+        self.assertAlmostEqual(t["total_usd"], self.rep["cost"]["expected_spend_usd"], delta=0.02 * t["total_usd"])
+        out = t["categories"][-1]
+        self.assertIsNone(out["cached_share"])
+        self.assertGreater(out["usd_share"], out["token_share"])   # answers and thinking are priced at the output rate
+        old = [{**f, "context": None} for f in self.fs]             # rows logged before the context block
+        self.assertIsNone(R.aggregate(old, {"total": 9, "errors": 0, "none": 0}, days=7, since=0, until=time.time())["tokens"])
+
     def test_upgrades_go_to_hard_tasks_and_buy_performance(self):
         up = self.rep["outcomes"]["upgraded"]
         self.assertEqual(up["by_complexity"]["high"], 1)
@@ -153,7 +171,8 @@ class AggregateTests(unittest.TestCase):
         low = next(b for b in self.rep["by_complexity"] if b["key"] == "low")
         self.assertEqual(high["upgraded"], 1)
         self.assertGreater(low["net_saved_usd"], 0)
-        self.assertEqual([b["key"] for b in self.rep["by_complexity"]][:2], ["low", "high"])  # in difficulty order
+        keys = [b["key"] for b in self.rep["by_complexity"]]
+        self.assertEqual(keys, [k for k in ("low", "medium", "high") if k in keys])  # in difficulty order
         p = self.rep["performance"]
         self.assertEqual(p["rescued"], 1)                     # the cheap default fell short; the upgrade cleared the bar
         self.assertEqual(p["missed"], sum(1 for f in self.fs if f["outcome"] and f["meets_target"] is False))

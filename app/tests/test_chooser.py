@@ -153,13 +153,13 @@ class ChooseTests(unittest.TestCase):
         self.assertNotIn("countries", r["constraints"]["applied"])
 
     def test_session_budget_caps_the_request(self):
-        big = [{"role": "user", "content": "Refactor this module: " + "x = 1\n" * 20000}]
+        big = [{"role": "user", "content": "Format this module: " + "x = 1\n" * 20000}]
         free_run = run(self.snap, {"messages": big, "weights": {"performance": 1}})
         capped = run(self.snap, {"messages": big, "weights": {"performance": 1},
-                                 "constraints": {"session_budget_usd": 1.0}, "metadata": {"session_spend_usd": 0.995}})
+                                 "constraints": {"session_budget_usd": 1.0}, "metadata": {"session_spend_usd": 0.99}})
         self.assertLess(capped["cost"]["expected_request_usd"], free_run["cost"]["expected_request_usd"])
-        self.assertLessEqual(capped["cost"]["expected_request_usd"], 0.005 + 1e-9)
-        self.assertAlmostEqual(capped["constraints"]["budget_remaining_usd"], 0.005, places=6)
+        self.assertLessEqual(capped["cost"]["expected_request_usd"], 0.01 + 1e-9)
+        self.assertAlmostEqual(capped["constraints"]["budget_remaining_usd"], 0.01, places=6)
 
     def test_tools_require_tool_capable_models_and_nothing_fits(self):
         tools = [{"type": "function", "function": {"name": "terminal", "description": "run a shell command"}}]
@@ -437,6 +437,17 @@ class ModeTests(unittest.TestCase):
         empty = run_modes(self.snap, {"mode": "Coding"})["fit"]                # nothing to classify: the mode alone
         self.assertEqual((empty["request_weight"], empty["blended_mix"]), (0.0, {"coding": 0.75, "agentic": 0.25}))
 
+    def test_the_workspace_default_mode_is_an_implicit_prior(self):
+        """A mode the request names is the caller's statement of the task (alpha <= 0.25); the workspace default is a
+        prior nobody picked for this ask, so a clearly different ask leads (docs/CHOOSER_REVIEW.md #13)."""
+        chat = [{"role": "user", "content": "write a short poem about the sea at night, in the style of a lullaby"}]
+        by_default = run_modes(self.snap, {"messages": chat}, default_mode="Coding")
+        named = run_modes(self.snap, {"messages": chat, "mode": "Coding"}, default_mode="Coding")
+        self.assertEqual((by_default["mode"]["selected_by"], named["mode"]["selected_by"]), ("default", "request"))
+        self.assertLessEqual(named["fit"]["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertGreater(by_default["fit"]["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertGreater(by_default["fit"]["blended_mix"]["chat"], named["fit"]["blended_mix"]["chat"])
+
     def test_blend_mix_explicit_vs_implicit(self):
         prior, req = {"coding": 1.0}, {"chat": 1.0}
         _, implicit, _ = ranker.blend_mix(prior, req, 1.0)
@@ -673,3 +684,54 @@ class ChooseSelfhostTests(ServerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextResetTests(unittest.TestCase):
+    """A compacted history (docs/CHOOSER_REVIEW.md, #2): only the fixed prefix can still be cached."""
+
+    def setUp(self):
+        self.snap = market()
+
+    def body(self, **meta):
+        return {"messages": [{"role": "user", "content": "Summarize where we are and propose the next step."}],
+                "incumbent": "coder/pro", "weights": {"performance": 0.5, "cost": 0.5},
+                "metadata": {"prefix_tokens": 20_000, "input_tokens": 20_100, "seconds_since_last_request": 20, **meta}}
+
+    def test_a_stale_cache_size_is_not_priced_as_the_conversation(self):
+        r = run(self.snap, self.body(cached_tokens=150_000))        # the size before the compaction
+        conv = r["assumptions"]["conversation"]
+        self.assertEqual(conv["prefix_tokens"], 20_000)
+        self.assertTrue(conv["context_reset"])
+        self.assertEqual(r["incumbent"]["cache"]["cached_tokens"], 0)
+        self.assertIn("Context was compacted", r["reason"])
+
+    def test_a_reported_reset_keeps_the_fixed_prefix_warm(self):
+        r = run(self.snap, self.body(cached_tokens=3_000, context_reset=True))
+        self.assertEqual(r["assumptions"]["conversation"]["prefix_tokens"], 20_000)
+        self.assertEqual(r["incumbent"]["cache"]["cached_tokens"], 3_000)
+        self.assertTrue(r["assumptions"]["conversation"]["context_reset"])
+
+    def test_a_reset_lowers_the_mid_loop_switch_bar(self):
+        req, ctx = chooser.parse({**self.body(cached_tokens=150_000), "metadata": {
+            **self.body(cached_tokens=150_000)["metadata"], "api_call_index": 3}})
+        self.assertEqual((ctx["context_reset"], ctx["switch_gain"]), ("inferred", 2.0))
+        _, ctx = chooser.parse({**self.body(), "metadata": {**self.body()["metadata"], "api_call_index": 3}})
+        self.assertEqual((ctx["context_reset"], ctx["switch_gain"]), (None, 8.0))
+
+    def test_without_a_measured_prefix_a_larger_cache_still_means_a_trimmed_conversation(self):
+        body = self.body()
+        body["metadata"] = {"cached_tokens": 150_000, "seconds_since_last_request": 20}
+        r = run(self.snap, body)
+        self.assertGreaterEqual(r["assumptions"]["conversation"]["prefix_tokens"], 150_000)
+        self.assertFalse(r["assumptions"]["conversation"]["context_reset"])
+
+    def test_stale_caches_on_other_models_are_ignored(self):
+        caches = [{"model": "mid/general", "cached_tokens": 120_000, "seconds_since_last_request": 30}]
+        req, _ = chooser.parse(self.body(cached_tokens=3_000, context_reset=True, model_caches=caches))
+        plan = ranker.conversation_plan(req, chooser.classify(req)[0], self.snap["config"].get("cache") or {}, self.snap)
+        self.assertEqual(plan["other_caches"], {})          # the conversation it cached is gone
+
+    def test_a_tokenizer_gap_is_not_a_reset(self):
+        r = run(self.snap, self.body(cached_tokens=24_000))      # the provider counts 20 % more than the estimate
+        self.assertFalse(r["assumptions"]["conversation"]["context_reset"])
+        self.assertGreater(r["incumbent"]["cache"]["cached_tokens"], 0)
