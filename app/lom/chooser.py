@@ -37,6 +37,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from . import context as context_mod
 from . import ranker
 from . import triage as triage_mod
 
@@ -52,6 +53,7 @@ TRIAGE_CHARS = 6000
 SYSTEM_CHARS = 2000
 TOOL_CHARS = 300
 TRIAGE_CACHE = 4096
+RESET_RATIO = 1.5  # cached_tokens above this multiple of the measured prefix: the history was compacted
 VIEW_CACHE = 32
 
 _lock = threading.Lock()
@@ -63,7 +65,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed",
-               "context_reset"}
+               "context_reset", "composition"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -373,14 +375,16 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         raise ChooseError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
     mid_turn = bool(call_idx and call_idx > 1)
     # a context reset: the agent compacted its history, so every cache but the fixed prefix is cold. Reported by the
-    # client, or inferred when it measured the conversation (prefix_tokens) smaller than the cache it says it holds.
+    # client, or inferred when it measured the conversation (prefix_tokens) well below the cache it says it holds. The
+    # margin is wide because cached_tokens is the provider's count and prefix_tokens the client's estimate: tokenizers
+    # differ by up to a third, while a compaction shrinks the prompt by far more.
     reset = meta.get("context_reset")
     if reset is not None and not isinstance(reset, bool):
         raise ChooseError("metadata.context_reset", "must be true or false")
     for k in ("cached_tokens", "prefix_tokens", "input_tokens"):
         ranker._num(meta.get(k), f"metadata.{k}", 0, 100_000_000)
     reset_inferred = not reset and meta.get("prefix_tokens") is not None and meta.get("cached_tokens") is not None \
-        and float(meta["cached_tokens"]) > float(meta["prefix_tokens"]) * 1.05
+        and float(meta["cached_tokens"]) > float(meta["prefix_tokens"]) * RESET_RATIO
     reset = bool(reset) or reset_inferred
     base_gain = ranker._num(opt.get("min_switch_gain"), "options.min_switch_gain", 0, 100)
     mid_gain = ranker._num(opt.get("mid_turn_switch_gain"), "options.mid_turn_switch_gain", 0, 100)
@@ -400,6 +404,16 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     sufficiency = ranker.parse_sufficiency(opt.get("sufficiency"), "options.sufficiency")
     sufficiency = "auto" if sufficiency is None else sufficiency
 
+    # what the call is made of (metadata.composition, measured by the client), else estimated from the messages
+    try:
+        comp = context_mod.parse(meta.get("composition"))
+    except context_mod.CompositionError as e:
+        raise ChooseError(e.field, str(e).split(": ", 1)[-1]) from None
+    tools_on_offer = body.get("tools") if isinstance(body.get("tools"), list) else None
+    derived = context_mod.derive(body.get("messages") if isinstance(body.get("messages"), list) else None, tools_on_offer,
+                                 body.get("prompt") if isinstance(body.get("prompt"), str) else None, meta.get("input_tokens"))
+    composition = context_mod.fill(comp, derived, meta.get("input_tokens")) if comp else derived
+    growth = (comp or {}).get("added_tokens_avg")
     max_out = meta.get("max_output_tokens")
     exp_out = meta.get("expected_output_tokens")
     filters = {
@@ -426,7 +440,8 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         "cache": {k: v for k, v in {"cached_tokens": meta.get("cached_tokens"),
                                     "seconds_since_last_request": meta.get("seconds_since_last_request"),
                                     "expected_turns": opt.get("horizon_turns") or meta.get("expected_turns"),
-                                    "tokens_per_turn": meta.get("tokens_per_turn"),
+                                    # growth per call: what the client measured, else estimated (ranker.conversation_plan)
+                                    "tokens_per_turn": meta.get("tokens_per_turn") or (growth if growth else None),
                                     "provider": meta.get("cache_provider"),
                                     "model_caches": meta.get("model_caches"),
                                     "context_reset": True if reset else None}.items() if v is not None},
@@ -456,12 +471,14 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         raise
     if max_out is not None and req["expected_output_tokens"] is None:
         req["_max_output_tokens"] = float(max_out)
+    req["_context_pressure"] = True
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
            "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
            "weights_basis": weights_basis, "mode_changed": bool(mode_changed),
            "context_reset": "inferred" if reset_inferred else ("reported" if reset else None),
            "reasoning_effort": effort, "max_reasoning_effort": max_effort,
+           "composition": composition, "composition_source": "client" if comp else "estimated",
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
 
@@ -502,8 +519,12 @@ def _window(msgs):
     for m in tail:
         if isinstance(m, dict):
             keep = {k: m[k] for k in ("role", "tool_calls", "function_call", "name") if k in m}
-            if "tool_calls" in keep:
-                keep["tool_calls"] = [{"type": "function"}] * len(m["tool_calls"] or [])
+            if "tool_calls" in keep:   # names only: which tools were called says what the work is; arguments never
+                keep["tool_calls"] = [{"type": "function", "function": {"name": str(n)[:80]}} if n else {"type": "function"}
+                                      for n in (((tc or {}).get("function") or {}).get("name") if isinstance(tc, dict) else None
+                                                for tc in (m["tool_calls"] or []))]
+            if isinstance(keep.get("function_call"), dict):
+                keep["function_call"] = {"name": str(keep["function_call"].get("name") or "")[:80]}
             out.append({**keep, "content": _clip_content(m.get("content"), TRIAGE_CHARS)})
         else:
             out.append(m)
@@ -511,17 +532,13 @@ def _window(msgs):
 
 
 def _prefix_tokens(msgs, tools):
-    k = len(msgs)
-    while k > 0 and isinstance(msgs[k - 1], dict) and msgs[k - 1].get("role") == "user":
-        k -= 1
+    k = ranker.new_from(msgs)
     n = sum(ranker._msg_tokens(m) for m in msgs[:k] if isinstance(m, dict))
     return n + (triage_mod.estimate_tokens(json.dumps(tools)) if tools else 0)
 
 
 def _new_tokens(msgs, prompt):
-    k = len(msgs)
-    while k > 0 and isinstance(msgs[k - 1], dict) and msgs[k - 1].get("role") == "user":
-        k -= 1
+    k = ranker.new_from(msgs)
     return sum(ranker._msg_tokens(m) for m in msgs[k:] if isinstance(m, dict)) + triage_mod.estimate_tokens(prompt or "")
 
 
@@ -894,6 +911,9 @@ def choose(snapshot, req, ctx):
     answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
     req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens)}
     out = ranker.rank(view, req, tri)
+    # long context from the measured prompt, not from the clipped window the triage read
+    in_tok = out["assumptions"]["input_tokens"]
+    tri = {**tri, "needs": {**tri["needs"], "long_context": in_tok > 32_000}}
     results, sw, cur = out["results"], out["switching"], out["current"]
     inc_id = req["current_model"]
     top_task = tri["task_types"][0] if tri["task_types"] else {}
@@ -948,6 +968,8 @@ def choose(snapshot, req, ctx):
         reason = (sw or {}).get("reason") or "The current model is the best fit."
     if ctx["mid_turn"] and not ctx.get("context_reset") and decision == "switch" and cur is not None and forced is None:
         reason += f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)"
+    if (sw or {}).get("escalated") and decision == "switch" and forced is None and cur is not None:
+        reason += f" (The last answer did not work: moving up to a better model needs only {sw['min_switch_gain']:g} points.)"
     if ctx.get("context_reset") and inc_id and decision in ("stay", "switch"):
         how = "the cached size exceeds the conversation" if ctx["context_reset"] == "inferred" else "reported by the agent"
         reason += f" (Context was compacted, {how}: earlier caches are cold, so moving costs little.)"
@@ -1035,6 +1057,8 @@ def choose(snapshot, req, ctx):
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
     resp["triage"] = triage_view(tri, cached)
+    resp["context"] = context_mod.block(ctx["composition"], ctx["composition_source"], chosen,
+                                        (tri.get("scope") or {}).get("evidence_share"), out["assumptions"]["conversation"])
     resp["switching"] = switching_view(sw, decision) if forced is None or (decision == "switch" and about_chosen) else None
     resp["mode_switch"] = {"requested": True, "mode": (ctx.get("mode") or {}).get("name"),
                            "default_model": ((ctx.get("mode") or {}).get("default_model") or {}).get("model"),

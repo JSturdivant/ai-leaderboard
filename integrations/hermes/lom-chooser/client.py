@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.6.3"
+VERSION = "1.7.0"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -366,9 +366,17 @@ def trim_messages(msgs):
         role = m.get("role") or "user"
         item = {"role": role if role != "developer" else "system", "content": _clip(m.get("content"), TRIAGE_CHARS)}
         if m.get("tool_calls"):
-            item["tool_calls"] = [{"type": "function"} for _ in m["tool_calls"]]
+            # the tool's name says what kind of work the turn is (code, browser, research …); arguments are never sent
+            item["tool_calls"] = [{"type": "function", "function": {"name": n}} if n else {"type": "function"}
+                                  for n in map(_tool_name, m["tool_calls"])]
         out.append(item)
     return out
+
+
+def _tool_name(tc):
+    f = tc.get("function") if isinstance(tc, dict) else None
+    name = f.get("name") if isinstance(f, dict) else None
+    return str(name)[:80] if name else None
 
 
 def tool_digest(tools):
@@ -383,10 +391,11 @@ def tool_digest(tools):
 
 
 def token_counts(msgs, tools):
-    """(prefix_tokens, input_tokens) for the whole request: prefix = everything before the trailing user turn(s)."""
+    """(prefix_tokens, input_tokens) for the whole request: prefix = everything before the trailing user turn(s), or in
+    a tool loop before the tool results (neither was part of the last prompt, so neither can be cached)."""
     msgs = [m for m in (msgs or []) if isinstance(m, dict)]
     k = len(msgs)
-    while k > 0 and msgs[k - 1].get("role") == "user":
+    while k > 0 and msgs[k - 1].get("role") in ("user", "tool"):
         k -= 1
     tool_tok = estimate_tokens(json.dumps(tools, default=str)) if tools else 0
     prefix = sum(_msg_tokens(m) for m in msgs[:k]) + tool_tok
@@ -405,6 +414,35 @@ def fixed_prefix_tokens(msgs, tools):
 
 
 SHRINK = 0.95  # a request this much smaller than the last one means the history was compacted
+GROWTH_EMA = 0.3  # weight of the newest call in the running growth-per-call average
+MAX_CALLED = 50
+IMAGE_TYPES = ("image_url", "image", "input_image")
+
+
+def composition(msgs, tools):
+    """What the whole request is made of, by category (the Chooser only sees a trimmed window of it): the system
+    prompt, the tool schemas, the history, the ask (the latest user message) and this turn's tool calls and results;
+    with the number of tools on offer, the names of the tools called this turn and the number of images. Counts and
+    names only: no text, no tool arguments."""
+    msgs = [m for m in (msgs or []) if isinstance(m, dict)]
+    system = [m for m in msgs if m.get("role") in ("system", "developer")]
+    convo = [m for m in msgs if m.get("role") not in ("system", "developer")]
+    u = max((i for i, m in enumerate(convo) if m.get("role") == "user"), default=None)
+    if u is None:
+        before, ask, turn = [], [], convo
+    else:
+        s = u
+        while s > 0 and convo[s - 1].get("role") == "user":
+            s -= 1
+        before, ask, turn = convo[:s], convo[s:u + 1], convo[u + 1:]
+    called = [n for m in turn for n in map(_tool_name, m.get("tool_calls") or []) if n]
+    images = sum(1 for m in msgs if isinstance(m.get("content"), list)
+                 for p in m["content"] if isinstance(p, dict) and p.get("type") in IMAGE_TYPES)
+    return {"system": sum(map(_msg_tokens, system)),
+            "tools": estimate_tokens(json.dumps(tools, default=str)) if tools else 0,
+            "history": sum(map(_msg_tokens, before)), "ask": sum(map(_msg_tokens, ask)),
+            "tool_results": sum(map(_msg_tokens, turn)), "tools_count": len(tools or []),
+            "tools_called": list(dict.fromkeys(called))[:MAX_CALLED], "images": images}
 
 
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
@@ -419,7 +457,15 @@ def build_payload(config, request, *, default_model, provider, session, api_call
     # a context reset: Hermes compacted the history, so this request is smaller than the last one (both measured the
     # same way here). Only the fixed prefix can still be cached, on any model.
     reset = bool(session.last_input_estimate) and total < session.last_input_estimate * SHRINK
+    # growth per call: what this request added to the last one (a repeat of the same request adds nothing to learn from)
+    added = total - session.last_input_estimate if session.last_input_estimate and not reset else None
+    if added and added > 0:
+        session.growth_avg = added if session.growth_avg is None else \
+            GROWTH_EMA * added + (1 - GROWTH_EMA) * session.growth_avg
     session.last_input_estimate = total
+    comp = composition(msgs, tools)
+    comp["added_tokens"] = max(0, added) if added is not None else None
+    comp["added_tokens_avg"] = int(round(session.growth_avg)) if session.growth_avg else None
     if reset:
         session.caches.clear()
     max_out = request.get("max_tokens") or request.get("max_completion_tokens") or request.get("max_output_tokens")
@@ -441,6 +487,7 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["model_caches"] = caches
     if session.mode_changed:
         meta["mode_changed"] = True
+    meta["composition"] = {k: v for k, v in comp.items() if v is not None and v != []}
     if reset:
         meta["context_reset"] = True
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
@@ -646,6 +693,7 @@ class Session:
         self.last_at = None
         self.last_prompt_tokens = None
         self.last_input_estimate = None  # this plugin's own count of the last request, to notice a compaction
+        self.growth_avg = None           # running average of what each call added to the conversation (tokens)
         self.last_decision = None
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that

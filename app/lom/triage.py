@@ -85,6 +85,74 @@ COMPLEXITY_CUES = re.compile(r"\b(prove|derive|optimi[sz]e|architecture|design a
 CONSTRAINTS = re.compile(r"^\s*([-*•]|\d+[.)])\s+|\b(must|should|ensure|make sure|do not|don't|never|always|at least|at most|exactly)\b", re.I | re.M)
 
 
+# what a tool's name says about the work (docs/CHOOSER_REVIEW.md, #6): (kind, name pattern, {task: log-odds boost})
+TOOL_KINDS = [
+    ("code", re.compile(r"terminal|shell|bash|exec|run_?(?:command|code|cmd)|patch|apply_?diff|(?:write|edit|create|read)_?file|"
+                        r"str_replace|git|python|repl|notebook|lint|pytest|compile|build|search_?files|grep"),
+     {"code_generation": 1.0, "debugging": 0.6, "agentic": 0.6}),
+    ("browser", re.compile(r"browser|click|navigate|screenshot|computer|mouse|keyboard|type_?text|scroll"),
+     {"agentic": 1.2, "image_understanding": 0.5}),
+    ("research", re.compile(r"web_?search|search_?web|fetch|crawl|scrape|extract_?url|web_?extract|wiki|arxiv|lookup|retriev"),
+     {"research": 1.2}),
+    ("data", re.compile(r"sql|query|database|\bdb|table|sheet|csv|bigquery|snowflake|dataframe|pandas"), {"data_analysis": 1.2}),
+    ("workplace", re.compile(r"e?mail|calendar|slack|crm|salesforce|hubspot|jira|ticket|drive|notion|confluence|message"),
+     {"writing": 0.6, "agentic": 0.4, "compliance": 0.3}),
+    ("delegate", re.compile(r"delegate|spawn|sub_?agent|todo|planner"), {"agentic": 0.8, "logic": 0.4}),
+    ("vision", re.compile(r"image|vision|ocr|pdf|photo"), {"image_understanding": 1.0}),
+    ("math", re.compile(r"calculat|wolfram|sympy|\bmath"), {"math": 1.0}),
+]
+TOOL_BOOST_CAP = 2.5   # per task type, however many tools of one kind were called
+MANY_TOOLS = (20, 50)  # tools on offer: above these, picking the right one gets harder
+
+# a retry: the last answer did not work (docs/CHOOSER_REVIEW.md, #7)
+RETRY = re.compile(
+    r"\b(?:that'?s (?:wrong|incorrect|not (?:right|it|correct|what i (?:asked|wanted|meant)))|wrong answer|incorrect|"
+    r"(?:still|again) (?:fails?|failing|broken|wrong|errors?|crash\w*|(?:does ?n[o']?t|did ?n[o']?t) work)|"
+    r"(?:does ?n[o']?t|did ?n[o']?t|is ?n[o']?t|not) work(?:ing)?|same (?:error|problem|issue|bug|result)|try again|"
+    r"you (?:broke|missed|forgot|ignored)|(?:that|this|it) broke|no,? (?:that|it)(?:'s| is)? (?:not|wrong)|not what i (?:asked|wanted))\b",
+    re.I)
+TOOL_FAILURE = re.compile(r"exit (?:code|status) [1-9]|exited with (?:code|status) [1-9]|returned non-?zero|\bFAILED\b|"
+                          r"\b[1-9]\d* (?:failed|errors?)\b|Traceback \(most recent call last\)|command not found|"
+                          r"^\s*(?:[\w.]+\.)?\w*(?:Error|Exception):\s", re.M)
+
+
+def tool_kinds(names):
+    """{kind: count} for tool names, by TOOL_KINDS (a name can be of several kinds)."""
+    out = {}
+    for n in names or ():
+        low = str(n).lower()
+        for kind, rx, _ in TOOL_KINDS:
+            if rx.search(low):
+                out[kind] = out.get(kind, 0) + 1
+    return out
+
+
+def tool_boosts(names, scale=1.0):
+    """Task-type log-odds boosts for tools called (or on offer), capped per task type."""
+    boosts = {}
+    for n in names or ():
+        low = str(n).lower()
+        for _, rx, b in TOOL_KINDS:
+            if rx.search(low):
+                for t, v in b.items():
+                    boosts[t] = boosts.get(t, 0.0) + v
+    return {t: min(TOOL_BOOST_CAP, v) * scale for t, v in boosts.items()}
+
+
+def called_tools(msgs):
+    """Names of the tools the assistant called in `msgs` (OpenAI tool_calls / function_call), in order."""
+    out = []
+    for m in msgs or []:
+        for tc in (m.get("tool_calls") or []) if isinstance(m, dict) else []:
+            f = tc.get("function") if isinstance(tc, dict) else None
+            if isinstance(f, dict) and f.get("name"):
+                out.append(str(f["name"])[:80])
+        fc = m.get("function_call") if isinstance(m, dict) else None
+        if isinstance(fc, dict) and fc.get("name"):
+            out.append(str(fc["name"])[:80])
+    return out
+
+
 def stem(w):
     for suf in ("ing", "edly", "ed", "ies", "es", "s", "ly"):
         if len(w) > len(suf) + 3 and w.endswith(suf):
@@ -225,7 +293,7 @@ def _features(text):
 
 
 def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_boost=1.0, lang_text=None, prior=None,
-            prior_weight=0.0):
+            prior_weight=0.0, bump=0.0):
     """Shared tail of classify() and classify_call(): probabilities, the dimension mix, complexity, needs, tokens.
     `prior` (task type -> p) is mixed into the posterior at `prior_weight`: the standing instructions' share."""
     if conv["images"] and image_boost > 0:
@@ -252,7 +320,7 @@ def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_b
     n_tok = estimate_tokens(full)
     hard = sum(probs.get(t, 0) for t in ("math", "logic", "debugging", "agentic", "research"))
     cscore = min(1.0, 0.15 * min(feats["cues"], 4) + 0.04 * min(feats["constraints"], 8) + 0.25 * min(feats["words"] / 600, 1)
-                 + 0.35 * hard + 0.1 * feats["code"])
+                 + 0.35 * hard + 0.1 * feats["code"] + bump)
     complexity = "low" if cscore < 0.3 else "high" if cscore >= 0.6 else "medium"
     lt = lang_text if lang_text and len(re.findall(r"\w+", lang_text)) >= 3 else full
     lang = detect_language(lt) if lt.strip() else "en"
@@ -484,6 +552,8 @@ def standing_prior(system_text, tool_names=()):
                 logits[task_type] += b
     if tool_names:
         logits["agentic"] += 1.0
+        for t, b in tool_boosts(tool_names, 0.5).items():   # what kind of agent: coding tools, a browser, workplace apps
+            logits[t] += b
     probs = _softmax(logits)
     if len(_standing_cache) > 512:
         _standing_cache.clear()
@@ -555,14 +625,48 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
         for task_type, b in boosts.items():
             logits[task_type] += b * f
         fired.append({"signal": name, "reason": why, "scope": scope, "weight": round(f, 3)})
+    # a tool loop is agentic work; when the tools' kinds are known they say more, so the generic boost halves
+    turn_known = bool(tool_kinds(called_tools(parts["turn"])))
+    ctx_known = bool(tool_kinds(called_tools(parts["before"])))
     if turn_tools:
-        logits["agentic"] += 3.0
+        logits["agentic"] += 1.5 if turn_known else 3.0
         fired.append({"signal": "tool_loop", "reason": "the current turn is a tool loop", "scope": "turn", "weight": 1.0})
     elif ctx_tools and d > 0:
-        logits["agentic"] += 3.0 * d
+        logits["agentic"] += (1.5 if ctx_known else 3.0) * d
         fired.append({"signal": "tools", "reason": "tool calls earlier in the conversation", "scope": "context", "weight": d})
+    # which tools were called says what the work is: terminal and patch are coding, a browser is computer use...
+    for scope, msgs_, f in (("turn", parts["turn"], 1.0), ("context", parts["before"], d)):
+        called = called_tools(msgs_)
+        if not called or f <= 0:
+            continue
+        for task_type, b in tool_boosts(called, f).items():
+            logits[task_type] += b
+        kinds = tool_kinds(called)
+        fired.append({"signal": "tools_called", "scope": scope, "weight": round(f, 3),
+                      "reason": "called " + ", ".join(list(dict.fromkeys(called))[:5])
+                      + (f" ({', '.join(sorted(kinds))})" if kinds else "")})
+
+    # escalation: the user says the last answer failed, or the tool loop keeps failing (docs/CHOOSER_REVIEW.md, #7)
+    retries = 0
+    if ask and RETRY.search(ask):
+        retries = 1
+        for m in reversed([m for m in parts["before"] if m.get("role") == "user"]):
+            if not RETRY.search(_content_text(m.get("content"))[0]):
+                break
+            retries += 1
+    failures = sum(1 for m in parts["turn"] if m.get("role") == "tool" and TOOL_FAILURE.search(_content_text(m.get("content"))[0]))
+    level = min(2, retries + (1 if failures >= 2 else 0))
+    if retries:
+        fired.append({"signal": "retry", "scope": "ask", "weight": 1.0,
+                      "reason": f"the last answer did not work (\"{RETRY.search(ask).group(0)}\")"
+                                + (f", {retries} times in a row" if retries > 1 else "")})
+    if failures >= 2:
+        fired.append({"signal": "tool_failures", "scope": "turn", "weight": 1.0,
+                      "reason": f"{failures} failing tool results in this turn"})
 
     names = _tool_names(tools)
+    n_tools = len(names)
+    bump = 0.15 * level + (0.1 if n_tools > MANY_TOOLS[1] else 0.05 if n_tools > MANY_TOOLS[0] else 0.0)
     prior = standing_prior(sys_text, names)
     w_std = STANDING_WEIGHT if prior else 0.0
     if prior:
@@ -578,7 +682,10 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
     ask_images = sum(_content_text(m.get("content"))[1] for m in parts["ask_messages"])
     out = _finish(logits, fired, feats, full, tools=tools, conv=conv, response_format=response_format,
                   image_boost=1.0 if ask_images or not conv["images"] else d, lang_text=ask_text, prior=prior,
-                  prior_weight=w_std)
+                  prior_weight=w_std, bump=bump)
+    out["needs"]["tool_count"] = n_tools
+    out["complexity_drivers"].update(escalation=level, tools_on_offer=n_tools)
+    out["escalation"] = {"level": level, "retries": retries, "tool_failures": failures}
     ev_total = sum(units.values())
     # how much each part counted: the standing share is fixed; the rest is split by evidence (all to the ask when
     # it has no words the classifier knows, e.g. "thanks!": its signals and the class priors decide)

@@ -195,7 +195,7 @@ cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 ```
-League of Models Chooser v1.6.3  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.7.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -469,12 +469,13 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `cache_provider` | The upstream that served the last call. Its cache does not transfer to other hosts. |
 | `model_caches` | Caches the session built on *other* models earlier: up to 16 `{"model", "cached_tokens", "seconds_since_last_request", "provider"}`. Each is priced warm while its age is under the vendor's TTL, so returning to a model re-sends only what was added since. The plugin fills it in. |
 | `mode_changed` | `true` on the one call after the user switched modes: the mode's default model is chosen outright if it passes the constraints (no switch bar). The plugin sets it; see [Switching modes](#switching-modes-moves-the-model). |
-| `context_reset` | `true` on the call after the agent compacted its history (the prompt shrank). Send `cached_tokens` = the fixed prefix (system prompt + tool schemas), the only part any cache can still serve. The prefix is then not raised to an older cache size, other models' caches of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop. Inferred when `cached_tokens` exceeds `prefix_tokens` by more than 5 %. The plugin sets it. |
+| `context_reset` | `true` on the call after the agent compacted its history (the prompt shrank). Send `cached_tokens` = the fixed prefix (system prompt + tool schemas), the only part any cache can still serve. The prefix is then not raised to an older cache size, other models' caches of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop. Inferred when `cached_tokens` exceeds 1.5 × `prefix_tokens` (the provider's count against the client's estimate, so the margin is wide). The plugin sets it. |
+| `composition` | What the whole request is made of, measured by the client (the server only sees a trimmed window): `system`, `tools`, `history`, `ask`, `tool_results` (tokens), `tools_count`, `tools_called` (names of the tools called this turn, at most 50; never arguments), `images`, `added_tokens` (what this call added to the last one), `added_tokens_avg` (running average: the growth per call over the horizon). Missing categories are estimated; a total more than 5 % off `input_tokens` is scaled to it. The response's `context` block prices each part. The plugin sends it from 1.7. |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
 | `session_spend_usd` | Spent so far this session. Used with `constraints.session_budget_usd`. |
-| `expected_turns`, `tokens_per_turn` | Horizon for the stay-or-switch comparison. |
+| `expected_turns`, `tokens_per_turn` | Horizon for the stay-or-switch comparison. `tokens_per_turn` defaults to `composition.added_tokens_avg`, else an estimate; inside a tool loop it is at least the new tool results. |
 | `session_id`, `platform` | Informational. |
 
 `constraints`:
@@ -569,7 +570,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `alternatives` | The next best models. |
 | `mode_switch` | `null`, or for a call with `metadata.mode_changed`: `{requested, mode, default_model, applied, note}`. `applied` is false (and `note` says why) when the mode has no default model or it fails this request's constraints; the usual rules then decided. |
 | `mode` | The mode that applied, or `null`: `name`, `source` (`workspace`, `preset` or `picks`), `is_default`, `selected_by` (`request` when named, `default` when the default mode applied), `applied` (what the mode set) and `default_model`. |
-| `triage` | The classification behind the decision: `scope` (the ask that was read, `context_weight`, `dependence`, `reasons`, tool-loop state), `task_types`, `complexity` with `complexity_drivers`, `signals` (each with the scope it came from), `needs`, `dimensions`. |
+| `triage` | The classification behind the decision: `scope` (the ask that was read, `context_weight`, `dependence`, `reasons`, tool-loop state, `standing` instructions, `evidence_share`), `task_types`, `complexity` with `complexity_drivers` (including `escalation` and `tools_on_offer`), `escalation` (`level`, `retries`, `tool_failures`: the last answer did not work), `signals` (each with the scope it came from), `needs` (`tool_count`, measured `long_context`), `dimensions`. |
+| `context` | What the call is made of, priced on the chosen model: per part (system prompt, tool schemas, history, ask, tool results) its tokens, share, cached tokens and cost; the answer and thinking; the chosen model's window (`utilization` now and at the horizon, `free`, `pressure_points` lost for a window that fills up); `growth_per_call`; and `evidence_share`, how much the ask, the conversation, the tool loop and the standing instructions counted in the triage. `source` says whether the client measured it (`metadata.composition`) or the Chooser estimated it. |
 | `calculation` | What the math came to, for every decision (also `none`): `conclusion` in plain words (why this model won and by how much, or why staying beats switching, or why nothing passed), `ranking` (the models compared: chosen, current, next best, each with its score, quality, cost of this call, cost relative to staying and its weighted points by factor), `margin` (over the runner-up, with the points by factor; for choices), `weights` (and their basis), `quality` (the bar for this ask, the floor, what was chosen) and `filters` (candidates scored, what was excluded and why). |
 | `switching` | `null` without an incumbent. Otherwise the stay-vs-switch decision with its `ledger` in dollars: context cost staying (cache reads) vs porting (`transport_usd`), each call's cost, `return_usd`, `net_usd`, quality vs target and floor, and the weighted score parts against the threshold; `ledger.summary` is the same in words (also in `reason`). |
 | `fit` | How the performance mix and the sufficiency bar were set: `mix_basis` (`blend`, `triage` or `request`), `weights_basis` (`tradeoff`, `weights`, `mode` or `auto`), and `sufficiency` (`required_share`, `target`, `chosen_performance`, `meets_target`, `best_performance`, `savings_vs_best_usd`). The formulas are in [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
@@ -739,7 +741,9 @@ For each call, the plugin sends:
   6,000 characters (head and tail);
 * images as placeholders only (`{"type": "image_url"}`, no data);
 * tool names and the first 300 characters of their descriptions, never parameters or schemas;
-* token counts, the session id, the incumbent and default model ids, the cache age, the session spend, and your
+* for the assistant's tool calls in that window, the tool's name only (1.7+), never its arguments;
+* token counts, including the composition (tokens per part of the request, the number of tools, the names of the
+  tools called this turn, the image count; 1.7+), the session id, the incumbent and default model ids, the cache age, the session spend, and your
   preferences (constraints, weights, profile name, options).
 
 It never sends provider API keys or credentials, model responses, or tool results beyond the clipped message window.

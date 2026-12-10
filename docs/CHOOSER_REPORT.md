@@ -55,6 +55,15 @@ Breakdowns: `by_complexity` (low / medium / high, from the triage), `by_category
 day of the window), `moves` (the most frequent baseline → pick pairs), `models` (the picks), and `examples` (the five
 largest savings and upgrades, with log ids).
 
+**Where the tokens go** (`tokens`, `null` for a period logged before decisions carried a `context` block): every
+decided call's parts (system prompt, tool schemas, history, ask, tool results, answer + thinking) summed over the
+period, each with `tokens`, `token_share`, `usd`, `usd_share` (on the chosen model) and `cached_share` (read from a
+prompt cache); plus `requests`, `measured` (calls whose client measured the composition, e.g. the Hermes plugin
+1.7+; the rest are estimated), `avg_tokens_per_call`, `avg_window_use_at_horizon` and `window_pressured` (calls
+whose chosen model's window was more than half full at the horizon). A history that dominates the spend while
+mostly uncached points at compaction or cache settings; tool schemas that are a large share of every call point at
+tools the agent could drop.
+
 ### Performance is benchmark capability, not answer quality
 
 The score is the one the Chooser ranks by: the model's benchmark scores weighted by the request's blended mix

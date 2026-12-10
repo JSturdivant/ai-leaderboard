@@ -146,6 +146,20 @@ class AggregateTests(unittest.TestCase):
         self.assertAlmostEqual(c["net_saved_pct"], round(100 * c["net_saved_usd"] / c["baseline_usd"], 1), places=1)
         self.assertGreater(c["projected_30d_usd"], 0)
 
+    def test_where_the_tokens_go(self):
+        t = self.rep["tokens"]
+        self.assertEqual((t["requests"], t["measured"]), (9, 0))
+        keys = [c["key"] for c in t["categories"]]
+        self.assertEqual(keys, ["system", "tools", "history", "ask", "tool_results", "output"])
+        self.assertAlmostEqual(sum(c["token_share"] for c in t["categories"]), 1.0, delta=0.01)
+        self.assertAlmostEqual(sum(c["usd_share"] for c in t["categories"]), 1.0, delta=0.01)
+        self.assertAlmostEqual(t["total_usd"], self.rep["cost"]["expected_spend_usd"], delta=0.02 * t["total_usd"])
+        out = t["categories"][-1]
+        self.assertIsNone(out["cached_share"])
+        self.assertGreater(out["usd_share"], out["token_share"])   # answers and thinking are priced at the output rate
+        old = [{**f, "context": None} for f in self.fs]             # rows logged before the context block
+        self.assertIsNone(R.aggregate(old, {"total": 9, "errors": 0, "none": 0}, days=7, since=0, until=time.time())["tokens"])
+
     def test_upgrades_go_to_hard_tasks_and_buy_performance(self):
         up = self.rep["outcomes"]["upgraded"]
         self.assertEqual(up["by_complexity"]["high"], 1)

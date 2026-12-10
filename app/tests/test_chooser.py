@@ -719,3 +719,8 @@ class ContextResetTests(unittest.TestCase):
         req, _ = chooser.parse(self.body(cached_tokens=3_000, context_reset=True, model_caches=caches))
         plan = ranker.conversation_plan(req, chooser.classify(req)[0], self.snap["config"].get("cache") or {}, self.snap)
         self.assertEqual(plan["other_caches"], {})          # the conversation it cached is gone
+
+    def test_a_tokenizer_gap_is_not_a_reset(self):
+        r = run(self.snap, self.body(cached_tokens=24_000))      # the provider counts 20 % more than the estimate
+        self.assertFalse(r["assumptions"]["conversation"]["context_reset"])
+        self.assertGreater(r["incumbent"]["cache"]["cached_tokens"], 0)

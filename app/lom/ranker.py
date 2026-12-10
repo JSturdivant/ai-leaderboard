@@ -30,6 +30,7 @@ import math
 import secrets
 import time
 
+from . import context as context_mod
 from . import convcost
 from . import scoring as sc
 from . import triage as triage_mod
@@ -61,6 +62,9 @@ BLEND_EXPLICIT_MAX = 0.25  # an explicitly selected mode keeps at least 75% of t
 # sufficiency: required share of the best eligible performance
 SUFF_AUTO_BASE, SUFF_AUTO_COMPLEXITY, SUFF_AUTO_TASK, SUFF_AUTO_TOOLS, SUFF_AUTO_UNCERTAIN = 0.80, 0.15, 0.03, 0.02, 0.05
 SUFF_MIN, SUFF_MAX_AUTO = 0.70, 0.98
+SUFF_AUTO_ESCALATION = 0.03   # per escalation level (a retry, a failing tool loop)
+MANY_TOOLS = triage_mod.MANY_TOOLS
+ESCALATION_UPGRADE_BAR = 0.5  # after a failure, a better model needs this share of the usual switch bar
 HEADROOM_CREDIT = 0.25
 SHORTFALL_PENALTY = 1.0  # extra cost per point below a lenient target; fades to 0 as the target reaches the best
 HARD_TASKS = ("math", "logic", "debugging", "agentic", "research")
@@ -323,6 +327,8 @@ def resolve_weights(req, tri):
             w.update(performance=0.45, savings=0.35, latency=0.15, reliability=0.05)
         if tri["needs"]["tools"] or tri["category"] == "agentic":
             w["reliability"] += 0.05
+        if int(tri["needs"].get("tool_count") or 0) > MANY_TOOLS[0]:
+            w["reliability"] += 0.03       # many tools on offer: tool-call accuracy matters more
     if dims_in_weights:  # {"coding": 0.4, "reasoning": 0.2, ...} at the top level = performance with that mix
         w["performance"] = w.get("performance", 0) + sum(dims_in_weights.values())
     w = {k: float(v) for k, v in w.items() if v and v > 0}
@@ -383,6 +389,9 @@ def sufficiency_share(setting, tri):
         q += SUFF_AUTO_TASK if top in HARD_TASKS else -SUFF_AUTO_TASK if top in EASY_TASKS else 0.0
         q += SUFF_AUTO_TOOLS if (tri.get("needs") or {}).get("tools") else 0.0
         q += SUFF_AUTO_UNCERTAIN * (1 - float(tri.get("confidence") or 0.0))
+        q += SUFF_AUTO_ESCALATION * int((tri.get("escalation") or {}).get("level") or 0)   # the last answer failed
+        n_tools = int((tri.get("needs") or {}).get("tool_count") or 0)
+        q += 0.02 if n_tools > MANY_TOOLS[1] else 0.01 if n_tools > MANY_TOOLS[0] else 0.0  # harder to pick the right tool
         return "auto", None, round(max(SUFF_MIN, min(SUFF_MAX_AUTO, q)), 3)
     return "fixed", float(setting), round(SUFF_MIN + (1 - SUFF_MIN) * float(setting), 3)
 
@@ -443,14 +452,22 @@ def _msg_tokens(m):
     return triage_mod.estimate_tokens(text) + 4  # per-message framing
 
 
+def new_from(msgs):
+    """Index of the first message that is new this call: the trailing user message(s), or in a tool loop the tool
+    results after the assistant's last call (neither was part of the previous prompt, so neither is cached)."""
+    k = len(msgs)
+    while k > 0 and isinstance(msgs[k - 1], dict) and msgs[k - 1].get("role") in ("user", "tool"):
+        k -= 1
+    return k
+
+
 def conversation_plan(req, tri, cache_cfg, snapshot):
     """Token and cache assumptions: prefix already in the conversation, new tokens this turn, horizon, warm cache."""
     msgs = req["messages"] or []
-    k = len(msgs)
-    while k > 0 and isinstance(msgs[k - 1], dict) and msgs[k - 1].get("role") == "user":
-        k -= 1                                           # trailing user turn(s) are this request's new tokens
+    k = new_from(msgs)                                   # the trailing user turn(s) or tool results are new this call
     prefix = sum(_msg_tokens(m) for m in msgs[:k] if isinstance(m, dict))
     new = sum(_msg_tokens(m) for m in msgs[k:] if isinstance(m, dict))
+    in_loop = k < len(msgs) and isinstance(msgs[-1], dict) and msgs[-1].get("role") == "tool"
     if req["prompt"]:
         new += triage_mod.estimate_tokens(req["prompt"])
     if req["tools"]:
@@ -469,6 +486,8 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
         prefix = max(prefix, int(c["cached_tokens"]))
     users = [_msg_tokens(m) for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
     per_turn = int(c["tokens_per_turn"]) if c["tokens_per_turn"] is not None else max(100, int(sum(users) / len(users)) if users else new)
+    if c["tokens_per_turn"] is None and in_loop:
+        per_turn = max(per_turn, new)                    # in a tool loop each call adds tool output, not a user message
     conversational = bool(req["current_model"]) or prefix > 0
     turns = c["expected_turns"] or (int(cache_cfg.get("default_turns", 5)) if conversational else 1)
     cur = _find_model(snapshot, req["current_model"]) if req["current_model"] else None
@@ -571,6 +590,10 @@ def rank(snapshot, req, tri=None):
                                     plan["tokens_per_turn"], plan["min_cacheable"], _thinker(think, m))
         if est is None:
             drop("no_price"); continue
+        # the window has to hold the prompt, the answer and the thinking, with a margin for the estimate's error
+        win = context_mod.window(m.get("ctx"), in_tok, out_tok, est["think"], plan["turns"], plan["tokens_per_turn"])
+        if m.get("ctx") and win["needed_now"] + win["reserve"] > m["ctx"]:
+            drop("context_too_small"); continue
         usd, p_in, p_out, ch, prov = est["first"], est["cand"]["in"], est["cand"]["out"], est["channel"], est["provider"]
         if f["free"] is True and usd > 0:
             drop("not_free"); continue
@@ -599,7 +622,8 @@ def rank(snapshot, req, tri=None):
         if f["min_performance"] is not None and (perf is None or perf < f["min_performance"]):
             drop("below_min_performance"); continue
         cands.append({"m": m, "vendor": vendor, "usd": usd, "est": est, "is_cur": is_cur, "in": p_in, "out": p_out, "channel": ch, "provider": prov,
-                      "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel})
+                      "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
+                      "warm_tokens": (warm or {}).get("tokens") or 0})
 
     # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
     best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
@@ -647,6 +671,12 @@ def rank(snapshot, req, tri=None):
         c["factors"] = {k: round(v, 1) if v is not None else None for k, v in f_scores.items()}
         c["scored"] = {**c["factors"], "performance": round(c["utility"], 1) if c["utility"] is not None else None}
         c["score"] = round(math.fsum(w * (c["scored"][k] if c["scored"][k] is not None else NEUTRAL) for k, w in weights.items()), 2)
+        # context pressure (the Chooser): a window that fills up within the horizon means a lossy compaction or
+        # long-context decay, so it costs points (context.PRESSURE_POINTS at a full window)
+        c["adjust"] = {}
+        if req.get("_context_pressure") and c["window"]["pressure_points"] > 0:
+            c["adjust"]["headroom"] = -c["window"]["pressure_points"]
+            c["score"] = round(c["score"] - c["window"]["pressure_points"], 2)
         c["missing"] = missing
 
     cands.sort(key=lambda c: (-c["score"], c["horizon"], c["m"]["id"]))
@@ -663,14 +693,16 @@ def rank(snapshot, req, tri=None):
 
     def render(i, c):
         m, lat = c["m"], c["m"].get("latency") or {}
-        bd = convcost.breakdown(c["est"]["cand"], plan["prefix"], plan["new"], out_tok,
-                                plan["warm_tokens"] if c["is_cur"] and plan["warm"] else 0, plan["min_cacheable"], c["est"]["think"])
+        bd = convcost.breakdown(c["est"]["cand"], plan["prefix"], plan["new"], out_tok, c["warm_tokens"], plan["min_cacheable"],
+                                c["est"]["think"])
         item = {
             "rank": i, "model": m["id"], "name": m["name"], "vendor": c["vendor"],
             "vendor_name": (vendors_cfg.get(c["vendor"]) or {}).get("label"),
             "country": m.get("country"), "open_weights": bool(m.get("open_weights")),
             "score": c["score"], "factors": c["factors"],
-            "contributions": {k: round(w * (c["scored"][k] if c["scored"][k] is not None else NEUTRAL), 2) for k, w in weights.items()},
+            "contributions": {**{k: round(w * (c["scored"][k] if c["scored"][k] is not None else NEUTRAL), 2) for k, w in weights.items()},
+                              **c["adjust"]},
+            "context_window": c["window"],
             "performance": {"score": c["perf"], "utility": c["scored"]["performance"], "coverage": c["share"],
                             "meets_target": None if target is None or c["perf"] is None else c["perf"] >= target,
                             "dimensions": c["cat"]},
@@ -694,7 +726,7 @@ def rank(snapshot, req, tri=None):
     results = [render(i, c) for i, c in enumerate(cands[: req["limit"]], 1)]
     cur_i = next((i for i, c in enumerate(cands) if c["is_cur"]), None)
     current = (results[cur_i] if cur_i < len(results) else render(cur_i + 1, cands[cur_i])) if cur_i is not None else None
-    switching = _switching(cands, plan, req, out_tok, weights, target, floor) if req["current_model"] else None
+    switching = _switching(cands, plan, {**req, "_triage": tri}, out_tok, weights, target, floor) if req["current_model"] else None
     if switching and switching.get("excluded_reason") is None and plan["current"] and not any(c["is_cur"] for c in cands):
         switching["excluded_reason"] = next(iter(cur_drop.values()), "not_ranked")
     return {
@@ -799,6 +831,12 @@ def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None,
                 "reason": "Your current model does not pass this request's filters, limits or requirements; switch to the top result."}
     stay_per = sim(cur, plan["warm"])
     h = plan["turns"]
+    # after a retry or a failing tool loop, moving up to a better model clears a lower bar (moving down does not)
+    esc = int(((req.get("_triage") or {}).get("escalation") or {}).get("level") or 0)
+    if esc and alt["perf"] is not None and cur["perf"] is not None and alt["perf"] > cur["perf"]:
+        min_gain = round(min_gain * ESCALATION_UPGRADE_BAR, 2)
+        out["min_switch_gain"] = min_gain
+        out["escalated"] = True
     stay_h, alt_h = sum(stay_per[:h]), sum(alt_per[:h])
     gain = round(alt["score"] - cur["score"], 2)
     be = convcost.breakeven(stay_per, alt_per)
@@ -860,7 +898,7 @@ def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None,
 
 
 FACTOR_LABELS = {"performance": "quality", "savings": "cost", "latency": "speed", "reliability": "reliability",
-                 "context": "context", "recency": "recency"}
+                 "context": "context", "recency": "recency", "headroom": "headroom"}
 
 
 def _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor):
@@ -881,6 +919,8 @@ def _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor):
         v = c["scored"].get(k)
         return NEUTRAL if v is None else v
     parts = {FACTOR_LABELS.get(k, k): round(w * (val(alt, k) - val(cur, k)), 2) for k, w in weights.items()}
+    for k in set(alt.get("adjust") or {}) | set(cur.get("adjust") or {}):   # score adjustments (context headroom)
+        parts[FACTOR_LABELS.get(k, k)] = round((alt.get("adjust") or {}).get(k, 0.0) - (cur.get("adjust") or {}).get(k, 0.0), 2)
     return {
         "basis": basis, "horizon_turns": h,
         "context_tokens": plan["prefix"], "new_tokens": plan["new"], "output_tokens": out_tok,

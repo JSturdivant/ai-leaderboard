@@ -2506,7 +2506,19 @@
             <div class="rp-grid"><div><div class="lbl">Saved and spent per day</div>${rpLegend(["cheaper", "upgraded"])}<div class="rp-chart"><canvas id="rpChart" role="img" aria-label="${esc(`Per day: money saved by cheaper models (up) and spent on upgrades (down). Total ${usdR(c.gross_saved_usd)} saved, ${usdR(c.upgrade_cost_usd)} on upgrades.`)}"></canvas></div></div>
             <div><div class="lbl">By task difficulty</div>${rpLegend(["cheaper", "kept", "upgraded", "other"])}${diffTable}</div></div>
             <div class="rp-grid"><div><div class="lbl">Top model moves</div>${movesTable}</div><div><div class="lbl">Biggest upgrades</div>${upList}</div></div>
-            ${notes}${foot}</div>`;
+            ${tokensSection(rep.tokens)}${notes}${foot}</div>`;
+    }
+    // where the tokens go across the period's calls: the parts of a call as a share of tokens and of spend
+    function tokensSection(t) {
+        if (!t || !t.total_tokens) return "";
+        const cls = (k) => (k === "output" ? "cx-s6" : `cx-s${CTX_KEYS.indexOf(k) + 1}`);
+        const cats = t.categories.filter((x) => x.tokens);
+        const bar = (key) => `<div class="cx-bar" role="img" aria-label="${esc(cats.map((x) => `${x.label} ${pctR(x[key])}`).join(", "))}">${cats.map((x) => `<span class="${cls(x.key)}" style="flex-grow:${x[key] || 0}" title="${esc(`${x.label}: ${pctR(x[key])}`)}"></span>`).join("")}</div>`;
+        const rows = t.categories.map((x) => `<tr><td><span class="cx-dot ${cls(x.key)}"></span>${esc(x.label)}</td><td class="num">${kTok(x.tokens)}</td><td class="num">${pctR(x.token_share)}</td><td class="num">${x.cached_share == null ? "—" : pctR(x.cached_share)}</td><td class="num">${usdR(x.usd)}</td><td class="num">${pctR(x.usd_share)}</td></tr>`).join("");
+        const sub = `${t.requests.toLocaleString()} call${t.requests === 1 ? "" : "s"}, ${kTok(t.avg_tokens_per_call)} tokens each on average${t.measured < t.requests ? ` (${t.measured.toLocaleString()} measured by the client, the rest estimated)` : " (measured by the client)"}${t.avg_window_use_at_horizon != null ? ` · windows ${pctR(t.avg_window_use_at_horizon)} full at the horizon on average` : ""}${t.window_pressured ? `, ${t.window_pressured.toLocaleString()} close to full` : ""}.`;
+        return `<div class="cx rp-tokens"><div class="lbl">Where the tokens go</div><p class="muted cx-ev">${sub}</p>
+            <div class="rp-tk-bars"><span class="muted">Tokens</span>${bar("token_share")}<span class="muted">Spend</span>${bar("usd_share")}</div>
+            <div class="rp-scroll"><table class="plain rp-table"><tr><th>Part of the call</th><th class="num">Tokens</th><th class="num">Share</th><th class="num">From cache</th><th class="num">Spend</th><th class="num">Share</th></tr>${rows}</table></div></div>`;
     }
     function drawReportChart(rep) {
         if (reportChart) { reportChart.destroy(); reportChart = null; }
@@ -2557,6 +2569,32 @@
         const ask = s.ask_preview ? `“${esc(s.ask_preview)}${(s.ask_chars || 0) > (s.ask_preview || "").length ? "…" : ""}”` : "(no user message in view)";
         return `<p class="cl-why">${icon("layers")}<span>Triage of the ask ${ask}${s.in_tool_loop ? " (inside a tool loop)" : ""}: ${types} · complexity <b>${esc(t.complexity)}</b> (${esc(t.complexity_score)}; ${drivers}).</span></p>
             <p class="cl-why">${icon("info")}<span>${ctx}${sig ? ` Signals: ${sig}.` : ""}${t.cached ? ' <span class="muted">(triage cached)</span>' : ""}</span></p>`;
+    }
+    // what the call is made of, the way an agent's context view shows it: one bar across the chosen model's window,
+    // a segment per category (system prompt, tool schemas, history, ask, tool results), the answer and thinking, then
+    // what stays free; the legend gives each part's tokens, cache state and cost, and how much it counted in the triage
+    const CTX_KEYS = ["system", "tools", "history", "ask", "tool_results"];
+    const kTok = (n) => (n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n));
+    function contextLines(c) {
+        if (!c || !c.composition) return "";
+        const w = c.window || {}, out = c.output || {}, comp = c.composition;
+        const outTok = (out.answer_tokens || 0) + (out.thinking_tokens || 0);
+        const span = w.context_window || (c.total_tokens + outTok) || 1;
+        const segs = CTX_KEYS.map((k, i) => ({ k, label: comp[k].label, tok: comp[k].tokens, cls: `cx-s${i + 1}`,
+            note: `${comp[k].cached ? "cached" : comp[k].cached_tokens ? kTok(comp[k].cached_tokens) + " cached" : "new"} · ${usd6(comp[k].usd)}` }))
+            .concat([{ k: "output", label: "Answer + thinking", tok: outTok, cls: "cx-s6", note: `${kTok(out.answer_tokens)} answer, ${kTok(out.thinking_tokens)} thinking · ${usd6(out.usd)}` }]);
+        const free = w.context_window ? Math.max(0, w.context_window - c.total_tokens - outTok) : 0;
+        const bar = segs.filter((g) => g.tok > 0).map((g) => `<span class="${g.cls}" style="flex-grow:${g.tok / span}" title="${esc(`${g.label}: ${g.tok.toLocaleString()} tok (${pct(g.tok / span)} of the window) · ${g.note}`)}"></span>`).join("")
+            + (free ? `<span class="cx-free" style="flex-grow:${free / span}" title="Free: ${free.toLocaleString()} tok"></span>` : "");
+        const legend = segs.map((g) => `<span><i class="${g.cls}"></i>${esc(g.label)} <b>${kTok(g.tok)}</b> <span class="muted">${esc(g.note)}</span></span>`).join("")
+            + (free ? `<span><i class="cx-free"></i>Free <b>${kTok(free)}</b></span>` : "");
+        const ev = c.evidence_share || {};
+        const evTxt = ["ask", "context", "tool_loop", "standing"].filter((k) => ev[k]).map((k) => `${({ ask: "ask", context: "conversation", tool_loop: "tool loop", standing: "standing instructions" })[k]} ${pct(ev[k])}`).join(", ");
+        const win = w.context_window ? `${kTok(w.context_window)} window: ${pct(w.utilization)} used now, ${pct(w.utilization_at_horizon)} at the horizon${c.growth_per_call ? ` (+${kTok(c.growth_per_call)} per call)` : ""}${w.pressure_points ? ` · −${w.pressure_points} points for a filling window` : ""}` : "window size unknown";
+        const tools = c.tools_count ? ` · ${c.tools_count} tools on offer${(c.tools_called || []).length ? `, called ${esc(c.tools_called.join(", "))}` : ""}` : "";
+        return `<div class="cx"><div class="cx-head">${icon("layers")}<span>Context <b>${kTok(c.total_tokens)}</b> tok (${c.source === "client" ? "measured by the client" : "estimated"}) · ${win}${tools}</span></div>
+            <div class="cx-bar" role="img" aria-label="${esc(segs.map((g) => `${g.label} ${g.tok} tokens`).join(", "))}">${bar}</div>
+            <div class="cx-legend">${legend}</div>${evTxt ? `<p class="cx-ev muted">Counted in the triage: ${evTxt}.</p>` : ""}</div>`;
     }
     function switchLines(sw) {
         const L = sw && sw.ledger;
@@ -2703,7 +2741,7 @@
         const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
         const errLine = e.status >= 400 && e.error ? `<p class="cl-why">${icon("info")}<span><span class="pill bad">error ${esc(e.status)}</span> ${esc(e.error)}</span></p>` : "";
         const math = calcBlock(r) || `${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}`;
-        det.innerHTML = `<td colspan="11">${errLine}${modeLine}${triageLines(r.triage)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        det.innerHTML = `<td colspan="11">${errLine}${modeLine}${triageLines(r.triage)}${contextLines(r.context)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {
