@@ -27,7 +27,11 @@
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
     const PREF_KEY = "lom-prefs-v1";
-    const VIEWS = ["modes", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
+    const VIEWS = ["modes", "chooser", "chooser-report", "auto-alias", "deals", "matrix", "leaderboard", "methodology", "settings"];
+    // The top nav has one entry per group: Modes, the two products (Auto-Chooser: controls + reporting; Auto-Alias),
+    // The League (deals, matrix, leaderboard) and Methodology. Each grouped view keeps its own hash and a sub-nav.
+    const NAV_GROUP = { modes: "modes", chooser: "chooser", "chooser-report": "chooser", "auto-alias": "alias", deals: "league", matrix: "league", leaderboard: "league", methodology: "methodology" };
+    const LEAGUE = ["deals", "matrix", "leaderboard"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
     const $ = (id) => document.getElementById(id);
@@ -681,7 +685,7 @@
     }
     // A stacked bar for a tradeoff (null = automatic).
     function tradeoffBar(t) {
-        if (!t) return `<div class="tbar-auto" title="The Chooser weighs performance, cost and speed by how hard each request looks">Automatic · by task complexity</div>`;
+        if (!t) return `<div class="tbar-auto" title="The Auto-Chooser weighs performance, cost and speed by how hard each request looks">Automatic · by task complexity</div>`;
         const p = pctTriple(t);
         return `<div class="tbar" role="img" aria-label="Performance ${p.performance}%, cost ${p.cost}%, latency ${p.speed}%" title="Performance ${p.performance}% · Cost ${p.cost}% · Latency ${p.speed}%">
             <i class="tb-p" style="width:${p.performance}%"></i><i class="tb-c" style="width:${p.cost}%"></i><i class="tb-s" style="width:${p.speed}%"></i></div>
@@ -697,18 +701,22 @@
         if (!m) return "";
         const def = m.is_default || (MODES && MODES.default_mode === name);
         return `${m.source === "preset" ? `<span class="badge lock" title="Built-in preset, not saved to your workspace yet. Changing any setting saves it.">Preset</span>` : ""}`
-            + (def ? `<span class="pill good" title="Used when a request names no mode">Default mode</span>` : "");
+            + (def ? `<span class="pill good" title="The Auto-Chooser uses it when an agent names no mode">Default mode</span>` : "");
     }
     function modeStar(name) {
         const m = modeOf(name);
         if (!m) return "";
         const def = m.is_default || (MODES && MODES.default_mode === name);
-        return `<button type="button" class="btn btn-ghost btn-icon defmode" data-defmode="${esc(name)}" aria-pressed="${def}" ${chRO() ? "disabled" : ""} title="${def ? "This is the default mode" : "Make " + esc(name) + " the default mode"}" aria-label="Default mode: ${esc(name)}${def ? " (selected)" : ""}">${icon("star")}</button>`;
+        return `<button type="button" class="btn btn-ghost btn-icon defmode" data-defmode="${esc(name)}" aria-pressed="${def}" ${chRO() ? "disabled" : ""} title="${def ? "The default mode: the Auto-Chooser uses it when an agent names none" : "Make " + esc(name) + " the default mode (the Auto-Chooser uses it when an agent names none)"}" aria-label="Default mode: ${esc(name)}${def ? " (selected)" : ""}">${icon("star")}</button>`;
     }
+    // which product a setting on a mode card feeds: both, the Auto-Chooser (per call) or Auto-Alias (the default model)
+    const PTAG = { both: ["both", "Both", "Used by the Auto-Chooser and Auto-Alias"], ch: ["ch", "Auto-Chooser", "Used by the Auto-Chooser, per call"], al: ["al", "Auto-Alias", "Kept current by Auto-Alias"] };
+    const ptag = (k) => `<span class="ptag ${PTAG[k][0]}" title="${PTAG[k][2]}">${PTAG[k][1]}</span>`;
     function modeDefaultLine(name) {
         const m = modeOf(name);
         if (!m) return "";
-        return `<div class="ac-default"><span class="lbl">Default model · Hermes alias <code>${esc(name)}</code></span><div class="ad-row">${defaultModelText(m.default_model)}</div></div>`;
+        const live = !!(m.default_model && m.source !== "preset");
+        return `<div class="ac-default"><span class="lbl">Default model ${ptag("al")}</span><div class="ad-row">${defaultModelText(m.default_model)}${live ? `<a class="ad-link" href="#auto-alias" title="How ${esc(name)}'s default model moves, its fallbacks and history">${icon("route")}<code>${esc(envName(name))}</code></a>` : ""}</div></div>`;
     }
     // — priorities: the soft 3-way tradeoff, edited on the card (the hard price limit is the cap below it) —
     function triParts(t) { return [["performance", t.performance], ["cost", t.cost], ["speed", t.speed]]; }
@@ -722,12 +730,12 @@
             aria-label="${label}" aria-valuemin="${lo}" aria-valuemax="${hi}" aria-valuenow="${pos}" aria-valuetext="${triText(t)}" ${auto || ro ? 'aria-disabled="true"' : ""}></span>`;
         const presets = TR_PRESETS.map(([l, p, c, sp]) => `<button type="button" class="chip ${!auto && p === t.performance && c === t.cost ? "on" : ""}" data-chpreset="${esc(name)}|${p}|${c}|${sp}" title="Performance ${p}%, cost ${c}%, latency ${sp}%" ${ro ? "disabled" : ""}>${l}</button>`).join("");
         return `<div class="pri" data-pri="${esc(name)}">
-            <div class="pri-head"><span class="lbl">Priorities</span><span class="pri-hint" title="A soft preference: among the models that pass the limits, how much the Chooser weighs quality, price and response time. It never lets a model past the price limit.">soft · how models within the limits are weighed</span></div>
+            <div class="pri-head"><span class="lbl">Priorities ${ptag("ch")}</span><span class="pri-hint" title="A soft preference: among the models that pass the limits, how much the Auto-Chooser weighs quality, price and response time for each call. It never lets a model past the price limit.">soft · how each call weighs the models within the limits</span></div>
             <div class="tri ${auto ? "is-auto" : ""} ${ro ? "is-ro" : ""}" data-tri="${esc(name)}">
                 <div class="tri-track">${auto ? `<span class="tri-auto">Automatic: leans to performance on hard requests, to cost and latency on easy ones</span>` : segs}</div>
                 ${auto ? "" : handle(0, a, "Performance versus cost", 0, b) + handle(1, b, "Cost versus latency", a, 100)}</div>
             ${auto ? "" : `<div class="tbar-legend" data-trileg>${triParts(t).map(([k, v], i) => `<span><i class="tb-${k[0]}"></i>${TR_KEYS[i][1]} <b data-trilegv="${k}">${v}%</b></span>`).join("")}</div>`}
-            <div class="chip-row tri-presets" aria-label="Priority presets">${presets}<button type="button" class="chip ${auto ? "on" : ""}" data-chautobtn="${esc(name)}" title="Let the Chooser decide per request, by how hard it looks" ${ro ? "disabled" : ""}>Auto</button></div>
+            <div class="chip-row tri-presets" aria-label="Priority presets">${presets}<button type="button" class="chip ${auto ? "on" : ""}" data-chautobtn="${esc(name)}" title="Let the Auto-Chooser decide per request, by how hard it looks" ${ro ? "disabled" : ""}>Auto</button></div>
         </div>`;
     }
     // Update the control in place (no re-render), so a drag in progress is not interrupted.
@@ -833,9 +841,9 @@
         const eff = (cur, withAuto, none) => `${none ? `<option value="" ${cur == null ? "selected" : ""}>${none}</option>` : ""}${withAuto ? `<option value="auto" ${cur === "auto" ? "selected" : ""}>Auto</option><option value="off" ${cur === "off" ? "selected" : ""}>Off</option>` : ""}${EFFORTS.map((e) => `<option value="${e}" ${cur === e ? "selected" : ""}>${e}</option>`).join("")}`;
         const suff = o.sufficiency, mode = typeof suff === "number" ? "custom" : suff === "off" ? "off" : "auto", sv = typeof suff === "number" ? suff : 0.5;
         return `<div class="ch-panel" data-chpanel="${esc(name)}">
-            <div class="tune-head"><b>${icon("route")} Chooser</b><span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
-            ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
-            <p class="w-hint">Priorities (performance / cost / latency) are set on the card above; the price limit is the cap under them.</p>
+            <div class="tune-head"><b>${icon("sparkle")} Per-call limits</b>${ptag("ch")}<span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
+            ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit Auto-Chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
+            <p class="w-hint">Applied by the Auto-Chooser on every call in this mode, on top of the shared criteria. They don't change the default model.</p>
             <fieldset class="ch-set"><legend>Constraints</legend>
                 <div class="ch-grid">${chipsField(name, "models", "Only these models", "model", "model id…")}${chipsField(name, "exclude_models", "Never these models", "model", "model id…")}
                 ${chipsField(name, "vendors", "Only these vendors", "vendor", "e.g. anthropic")}${chipsField(name, "exclude_vendors", "Never these vendors", "vendor", "e.g. x-ai")}
@@ -1046,7 +1054,7 @@
         if (!picks.length) return `<div class="pick-empty">No eligible model has enough benchmark data. Try ${effectiveFloor(name) ? "lowering the floor or " : ""}raising the cap.</div>`;
         const [first, ...rest] = picks, m = byId[first.id];
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
-        const hero = `<div class="hero-pick"><div class="hp-label"><span>Top pick</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
+        const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit today</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
             <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
             <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
         const rows = rest.map((c, i) => {
@@ -1119,7 +1127,7 @@
         const lockNote = isGuest() ? `<div class="preview-note">${icon("info")}<span>Preview only.</span><a href="/signup">Sign up to save</a></div>`
             : !can("custom_weights") ? `<div class="preview-note">${icon("lock")}<span>Preview: saving custom weights is a Pro feature.</span><a data-upgrade="custom_weights">Upgrade</a></div>` : "";
         const cur = (DATA.config.current_models || {})[name] || "";
-        return `${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0: it counts at the market median for that dimension.</p>
+        return `<div class="tune-head"><b>${icon("chart")} What matters</b>${ptag("both")}</div>${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0: it counts at the market median for that dimension.</p>
             ${groups}
             <div class="w-actions"><button class="btn btn-sm" data-wreset="${esc(name)}" title="Back to this alias's default weights">Reset weights</button></div>
             <div class="cur-field"><span class="lbl">Model you use today</span><input type="text" list="modelList" data-current="${esc(name)}" value="${esc(cur)}" placeholder="e.g. openai/gpt-5.6-sol" ${isGuest() ? "disabled" : ""}></div>`;
@@ -1282,7 +1290,7 @@
             adoptWorkspace(ws);
             await loadModes(); for (const k of Object.keys(CH)) delete CH[k];
             if (provChanged) await loadData();  // the workspace's slice of the market is different now
-            invalidateFit(); rerenderViews(); renderSettings(); renderDeals();
+            invalidateFit(); rerenderViews(); renderSettings(); renderDeals(); renderChooser(); renderAutoAlias();
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
         } catch (e) { /* the next tick tries again */ } finally { checkingWs = false; }
     }
@@ -1322,7 +1330,7 @@
             <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}<span class="mode-badges" data-modehead>${modeHead(name)}</span></div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div><span data-modestar>${modeStar(name)}</span></div>
             <div data-modedm>${modeDefaultLine(name)}</div>
             <div data-modepri>${triControl(name)}</div>
-            <div class="ac-cost"><div class="pri-head"><span class="lbl">Price limit</span><span class="pri-hint" title="A hard limit on the blended price per million tokens. Models outside it are never chosen, whatever the priorities say.">hard · never exceeded · blended $/M</span></div>${capUI}${slider}</div>
+            <div class="ac-cost"><div class="pri-head"><span class="lbl">Price limit ${ptag("both")}</span><span class="pri-hint" title="A hard limit on the blended price per million tokens. Models outside it are never chosen, whatever the priorities say.">hard · never exceeded · blended $/M</span></div>${capUI}${slider}</div>
             <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             ${weightsDetails(name)}
             <div class="ac-foot"><button class="btn btn-ghost" data-tune="${esc(name)}" aria-expanded="${!!P.wOpen[name]}">${icon("sliders")}Tune</button>
@@ -1334,7 +1342,7 @@
     function addCard() {
         const lim = ent().limits.aliases, n = Object.keys(DATA.config.aliases).length;
         const note = isGuest() ? "Sign up to build your own" : lim == null ? "From a preset or from scratch" : `${n} of ${lim} on your plan`;
-        return `<button class="add-card" data-addalias><div><div class="plus">${icon("plus")}</div><b>Add a mode</b><small>${esc(note)}</small></div></button>`;
+        return `<button class="add-card" data-addalias><div><div class="plus">${icon("plus")}</div><b>Add a mode</b><small>${esc(note)}</small><small>Each mode is also an alias</small></div></button>`;
     }
     function renderAliases() {
         $("aliasGrid").innerHTML = Object.keys(DATA.config.aliases).map(aliasCard).join("") + addCard();
@@ -1701,7 +1709,7 @@
         invalidateFit();
         renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); renderMethod(); renderSources(null); renderGlossary();
         if (!$("fitModal").hidden) renderFit();
-        renderSettings(); renderChooser(); updateFooter();
+        renderSettings(); renderChooser(); renderChooserReport(); renderAutoAlias(); updateFooter();
     }
     function rerenderViews() { renderControls(); renderAliases(); renderChartsIfVisible(); renderTable(); renderDetail(); }
     const ATTRIBUTION = "Artificial Analysis, Epoch AI (CC-BY 4.0), LMArena (CC-BY 4.0), LiveBench, Hugging Face Open LLM Leaderboard, data from BenchLM.ai (CC BY-NC 4.0), Vellum and Stanford HELM";
@@ -1716,15 +1724,21 @@
     // ── views (hash routing) ─────────────────────────────────────────────────────────
     function showView(v, sub) {
         if (v === "picks") v = "modes";  // the tab was called Picks; old links and saved prefs still work
-        P.view = VIEWS.includes(v) ? v : "modes"; savePrefs();
+        P.view = VIEWS.includes(v) ? v : "modes";
+        if (LEAGUE.includes(P.view)) P.league = P.view;  // #league opens the League page last visited
+        savePrefs();
+        const group = NAV_GROUP[P.view];
         document.querySelectorAll(".view").forEach((el) => el.classList.toggle("on", el.dataset.section === P.view));
-        document.querySelectorAll("#viewNav [data-nav]").forEach((a) => { const on = a.dataset.nav === P.view; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+        document.querySelectorAll("#viewNav [data-nav]").forEach((a) => { const on = a.dataset.nav === group; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+        document.querySelectorAll(".subnav [data-sub]").forEach((a) => { const on = a.dataset.sub === P.view; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
         if (P.view === "matrix" && DATA && chartsStale) requestAnimationFrame(drawCharts);
         if (P.view === "chooser") renderChooser();
+        if (P.view === "chooser-report") renderChooserReport();
+        if (P.view === "auto-alias") renderAutoAlias(sub);
         if (P.view === "deals") renderDeals();
         if (P.view === "settings") { settingsPage = SETTINGS_ALIAS[sub] || (SETTINGS_PAGES.some(([k]) => k === sub) ? sub : "general"); renderSettings(); }
         const anchor = sub && P.view === "methodology" && document.getElementById(sub);
-        if (anchor) requestAnimationFrame(() => anchor.scrollIntoView({ block: "start" })); else window.scrollTo({ top: 0 });
+        if (anchor) requestAnimationFrame(() => anchor.scrollIntoView({ block: "start" })); else if (!(P.view === "auto-alias" && sub)) window.scrollTo({ top: 0 });
     }
     // shareable views: the leaderboard and matrix filters travel in the hash, e.g. #leaderboard?dim=cat:math&min=60&f=free,tools
     const VIEW_FILTERS = [["fEfficient", "efficient"], ["fFree", "free"], ["fTools", "tools"], ["fConfident", "covered"]];
@@ -1768,8 +1782,11 @@
             applyViewState(qs);
             prepare(); rerenderViews();
         }
-        if (v === "glossary") { showView("methodology"); return; }
-        if (v === "routing") { location.replace("#chooser"); return; }  // the retired gateway's tab
+        if (v === "glossary") { showView("methodology", "glossary"); return; }
+        if (v === "routing" || v === "routes" || v === "alias" || v === "aliases") { location.replace("#auto-alias"); return; }  // the retired gateway's tab, and short forms
+        if (v === "league") { location.replace("#" + (LEAGUE.includes(P.league) ? P.league : LEAGUE[0])); return; }
+        if (v === "chooser" && ["report", "reporting", "log"].includes(sub)) { location.replace("#chooser-report"); return; }
+        if (v === "settings" && sub === "history") { location.replace("#auto-alias/history"); return; }  // pick history moved to Auto-Alias
         showView(v || P.view || "modes", sub);
     }
 
@@ -1783,10 +1800,10 @@
         if (!o || isGuest() || !isAdmin() || dismissed) { box.hidden = true; return; }
         const steps = [
             ME.verification_required && ["verified", "Confirm your email", "Needed before you create keys or invite people.", `<button class="btn btn-sm" data-resend-verify-top>Resend link</button>`],
-            ["tuned", "Tune a mode", "Set the tradeoff, weights or constraints on a card below, or add your own mode.", ""],
+            ["tuned", "Tune a mode", "Set the price limit, priorities or weights on a card below, or add your own mode.", ""],
             ["key", "Create an API key", "Each agent or service gets its own key, scoped to what it needs.", `<a class="btn btn-sm" href="#settings/api">Create key</a>`],
-            ["call", "Make your first API call", "Read a route, or ask the Chooser before an LLM call.", `<a class="btn btn-sm" href="/docs#auth" target="_blank" rel="noopener">API docs</a>`],
-            ["webhook", "Get notified when a pick changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
+            ["call", "Connect a product", "Install the Auto-Chooser plugin, or subscribe an app to an Auto-Alias.", `<a class="btn btn-sm" href="#chooser">Auto-Chooser</a> <a class="btn btn-sm" href="#auto-alias">Auto-Alias</a>`],
+            ["webhook", "Get notified when a default model changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
             ["invite", "Invite your team", can("team") ? "Share aliases, weights and keys with teammates." : "Shared workspaces come with Team.", `<a class="btn btn-sm" href="#settings/members">${can("team") ? "Invite" : "See Team"}</a>`],
         ].filter(Boolean);
         const done = steps.filter(([k]) => o[k]).length;
@@ -1989,7 +2006,7 @@
     const SETTINGS_PAGES = [
         ["general", "General", "settings"], ["members", "Members", "users"], ["providers", "Approved providers", "shield"],
         ["security", "Security", "lock"], ["api", "API keys", "key"], ["webhooks", "Webhooks", "zap"],
-        ["usage", "Usage", "chart"], ["billing", "Plan & billing", "credit"], ["audit", "Audit log", "book"], ["history", "Pick history", "history"],
+        ["usage", "Usage", "chart"], ["billing", "Plan & billing", "credit"], ["audit", "Audit log", "book"],
     ];
     const SETTINGS_ALIAS = { plan: "billing", team: "members", webhook: "webhooks", keys: "api" };
     let settingsPage = "general";
@@ -2000,7 +2017,7 @@
         "member.joined": "Joined the workspace", "member.removed": "Removed a member", "member.left": "Left the workspace", "member.role_changed": "Changed a member's role",
         "member.added": "Added a member", "workspace.ownership_transferred": "Transferred ownership", "workspace.created": "Created the workspace", "workspace.renamed": "Renamed the workspace",
         "providers.updated": "Changed approved providers", "webhook.updated": "Changed the webhook", "webhook.tested": "Sent a test webhook", "alias.added": "Added an alias", "alias.removed": "Removed an alias",
-        "tuning.saved": "Changed weights or caps", "route.configured": "Changed a route", "chooser_log.clear": "Cleared the Chooser log", "password.changed": "Changed their password",
+        "tuning.saved": "Changed weights or caps", "route.configured": "Changed how an Auto-Alias moves", "chooser_log.clear": "Cleared the Auto-Chooser log", "password.changed": "Changed their password",
         "password.reset": "Reset their password", "password.reset_requested": "Asked for a password reset", "email.verified": "Confirmed their email", "profile.updated": "Updated their profile",
         "audit.exported": "Exported the audit log", "session.revoked": "Signed out other sessions", "webhook.redelivered": "Redelivered a webhook",
         "quota.warning": "API quota 80% used", "quota.reached": "API quota reached",
@@ -2087,11 +2104,6 @@
         async webhooks() { return webhooksPage(); },
         async billing() { return billingPage(); },
         async audit() { return auditPage(); },
-        async history() {
-            const hist = await getJSON("/api/workspace/history");
-            const rows = hist.history.slice(0, 200).map((h) => `<div class="list-row">${icon("history")}<div class="grow"><b>${esc(h.alias)}</b>: ${esc(h.from_model ? bareName((byId[h.from_model] || {}).name || h.from_model) : "—")} → <b>${esc(h.to_model ? bareName((byId[h.to_model] || {}).name || h.to_model) : "—")}</b>${h.kind === "route" ? ' <span class="pill muted">route</span>' : ""}</div><span class="meta">${new Date(h.at * 1000).toLocaleString()}</span></div>`).join("");
-            return `<div class="card set-card"><h2>${icon("history")}Pick history</h2><p>Every change to an alias's #1 pick and route${hist.days ? `, last ${hist.days} days` : ""}.</p><div class="list">${rows || '<div class="list-empty">No changes yet. They appear here when new data or your tuning moves a top pick.</div>'}</div></div>`;
-        },
     };
 
     async function securityPage() {
@@ -2112,7 +2124,7 @@
             <div style="margin-top:12px"><a class="btn" href="mailto:${esc(contact)}?subject=Enterprise%20SSO">Talk to us about Enterprise</a> <a class="btn btn-ghost" href="/security" target="_blank" rel="noopener">Security overview</a></div></div>`;
         return `<div class="set-cols">${pw}${sessions}${sso}</div>`;
     }
-    const SCOPE_INFO = { read: "Routes, picks, market data and MCP (GET /v1/…)", choose: "The Chooser: /v1/choose, /v1/rank, /v1/triage" };
+    const SCOPE_INFO = { read: "Auto-Alias routes, picks, market data and MCP (GET /v1/…)", choose: "The Auto-Chooser: /v1/choose, /v1/rank, /v1/triage" };
     async function apiKeysPage() {
         const admin = isAdmin(), base = location.origin;
         if (!cloud()) return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Self-hosted: requests from this machine need no key.</p><div class="code-snip">curl ${esc(base)}/v1/recommendations</div></div>`;
@@ -2128,7 +2140,7 @@
             <fieldset class="field"><legend class="lbl">Scopes</legend>${Object.entries(SCOPE_INFO).map(([x, d]) => `<label class="check"><input type="checkbox" name="keyScope" value="${x}" checked> <b>${x}</b> <span class="muted small">${esc(d)}</span></label>`).join("")}</fieldset>
             <label class="field"><span class="lbl">Expires</span><select id="keyExpiry"><option value="">Never</option><option value="30">In 30 days</option><option value="90" selected>In 90 days</option><option value="365">In 1 year</option></select></label>
             <div>${full ? `<button class="btn btn-primary" type="button" data-upgrade="">${icon("lock")}Key limit reached · upgrade</button>` : `<button class="btn btn-primary" type="submit">${icon("plus")}Create key</button>`} <span class="muted small">${keys.keys.length} of ${keys.limit == null ? "unlimited" : keys.limit} keys</span></div></form>` : "";
-        return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Agents and services read routes from <code>/v1/routes</code> and ask the Chooser at <code>/v1/choose</code>. Give each service its own key with only the scopes it needs. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
+        return `<div class="card set-card"><h2>${icon("key")}API keys</h2><p>Apps subscribe to Auto-Alias at <code>/v1/routes</code> and agents ask the Auto-Chooser at <code>/v1/choose</code>. Give each service its own key with only the scopes it needs. <a href="/docs" target="_blank" rel="noopener">API docs</a></p>
             <div class="list">${keyRows || '<div class="list-empty">No keys yet.</div>'}</div>
             <div class="code-snip" style="margin-top:14px">curl ${esc(base)}/v1/routes \\\n  -H "Authorization: Bearer mf_live_…"</div></div>
             ${admin ? `<div class="card set-card"><h2>${icon("plus")}Create a key</h2>${form}</div>` : ""}`;
@@ -2211,7 +2223,7 @@
         auditRows = append ? auditRows.concat(r.events) : r.events; auditNext = r.next;
         const types = [["", "All activity"], ["member", "Members"], ["key", "API keys"], ["providers", "Providers"], ["webhook", "Webhooks"], ["alias", "Aliases"], ["route", "Routes"], ["plan", "Billing"], ["password", "Security"], ["login", "Sign-ins"]];
         const exportQs = new URLSearchParams(); if (auditFilter.type) exportQs.set("type", auditFilter.type); if (auditFilter.actor) exportQs.set("actor", auditFilter.actor);
-        return `<div class="card set-card"><h2>${icon("book")}Audit log</h2><p>Who changed what in this workspace${r.retention_days ? `, last ${r.retention_days} days` : ""}. Chooser requests have their own log under Chooser.</p>
+        return `<div class="card set-card"><h2>${icon("book")}Audit log</h2><p>Who changed what in this workspace${r.retention_days ? `, last ${r.retention_days} days` : ""}. Auto-Chooser requests have their own log under <a href="#chooser-report">Auto-Chooser → Reporting</a>; default-model switches are under <a href="#auto-alias/history">Auto-Alias</a>.</p>
             <div class="audit-tools"><select id="auditType" aria-label="Filter by activity">${types.map(([v, l]) => `<option value="${v}" ${auditFilter.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>
                 <input type="search" id="auditActor" placeholder="Filter by email" value="${esc(auditFilter.actor)}" aria-label="Filter by email"><span style="flex:1"></span>
                 ${r.can_export ? `<a class="btn btn-sm" href="/api/audit/export?format=csv&${exportQs}" download>${icon("download")}CSV</a><a class="btn btn-sm" href="/api/audit/export?format=json&${exportQs}" download>${icon("download")}JSON</a>` : `<button class="btn btn-sm" data-upgrade="audit_export">${icon("lock")}Export</button>`}</div>
@@ -2335,7 +2347,7 @@
     }
     // ── a new key, shown once: copy it, or download it as a key file to upload to a Hermes gateway chat ──
     const keyFileCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of the uploaded file>"`;
-    const keyFileChatMessage = () => `I've attached a League of Models API key file. Please install the League of Models Chooser plugin into this Hermes profile only, reading the key from that file. Don't print the key or paste it anywhere. Run this in your terminal:\n\n${keyFileCmd()}\n\nThen delete the file and tell me which profile it installed into.`;
+    const keyFileChatMessage = () => `I've attached a League of Models API key file. Please install the League of Models Auto-Chooser plugin into this Hermes profile only, reading the key from that file. Don't print the key or paste it anywhere. Run this in your terminal:\n\n${keyFileCmd()}\n\nThen delete the file and tell me which profile it installed into.`;
     function keyFile(k, fmt) {
         const exp = k.expires_at ? new Date(k.expires_at * 1000).toISOString().slice(0, 10) : "never";
         const scopes = (k.scopes || []).join(" ");
@@ -2344,7 +2356,7 @@
             return ["name,key,scopes,expires,server", [k.name || "", k.key, scopes, exp, location.origin].map(q).join(",")].join("\r\n") + "\r\n";
         }
         return [`League of Models API key`, ``, `Name:    ${k.name || ""}`, `Key:     ${k.key}`, `Scopes:  ${scopes}`, `Expires: ${exp}`, `Server:  ${location.origin}`, ``,
-            `To install the Chooser plugin into one Hermes profile, run this in that profile's terminal, then delete this file:`, ``,
+            `To install the Auto-Chooser plugin into one Hermes profile, run this in that profile's terminal, then delete this file:`, ``,
             `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of this file>"`, ``,
             `Keep this file secret. If it leaks, revoke the key in Settings > API keys.`, ``].join("\n");
     }
@@ -2404,7 +2416,7 @@
         ["/chooser tradeoff 50/30/20", "performance / cost / latency priorities (--save keeps them in the mode)"],
         ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"],
         ["/chooser disable", "turn it off in this profile"], ["/chooser uninstall", "remove it from this profile"]];
-    const chatMessage = (cmd, once) => `Please install the League of Models Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
+    const chatMessage = (cmd, once) => `Please install the League of Models Auto-Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
     // numbered steps for installing from a Hermes gateway chat (Connect Hermes card and the chat-install dialog)
     function chatSteps(inDialog) {
         const steps = [
@@ -2429,8 +2441,8 @@
     }
     function connectCard() {
         return `<div class="card set-card full gw" id="connectHermes"><div class="gw-grid"><div>
-            <h2>${icon("terminal")}Connect Hermes</h2>
-            <p>One command installs the Chooser plugin and enables it. Before every model call it asks which model, provider and reasoning level to use, following your <a href="#modes">default mode</a>. Your agent keeps its own provider keys: League of Models stores none.</p>
+            <h2>${icon("terminal")}Install the plugin</h2>${chooserStatus()}
+            <p>One command installs the Auto-Chooser plugin for Hermes Agent and enables it. Before every model call it asks which model, provider and reasoning level to use, following your default mode. Your agent keeps its own provider keys: League of Models stores none.</p>
             <div class="code-wrap"><div class="code-snip" id="installCmd" tabindex="0" aria-label="Install command">${esc(installCmd())}</div>
                 <button class="btn btn-sm" data-copyinstall="1" aria-label="Copy the install command">${icon("copy")}Copy</button></div>
             <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}It installs into one Hermes profile: the active one, or the one you name with <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>. Turn it off later with <code>--disable</code>, or remove it with <code>--uninstall</code>.</p>
@@ -2441,17 +2453,52 @@
             ${cloud() && !isAdmin() ? `<p class="muted" style="font-size:.8rem">Ask a workspace admin: install codes create an API key.</p>` : `<button class="btn btn-sm" data-chatinstall="1">${icon("copy")}Get a chat install message</button>`}
             </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
             <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>
+            <div class="lbl" style="margin:16px 0 6px">Other agents</div>
+            <p style="font-size:.84rem">Any agent can ask before a call: <code>POST /v1/choose</code> with the messages and a mode returns the model, provider and reasoning level.</p>
             <p style="margin-top:10px;font-size:.84rem"><a href="/developers#chooser" target="_blank" rel="noopener">API reference</a> · <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/HERMES.md" target="_blank" rel="noopener">Plugin guide</a></p></div></div></div>`;
     }
-    function modesSummary() {
+    // Is the plugin talking to us? From the newest log entry (the Controls page reads one).
+    function chooserStatus() {
+        const st = CH_STATUS;
+        if (!st) return "";
+        if (!st.last) return `<div class="ch-status off">${icon("info")}<span>Not connected yet: no Auto-Chooser requests in the last 30 days.</span></div>`;
+        const n = st.sessions;
+        return `<div class="ch-status on"><span class="dot"></span><span>Active · last request ${esc(relTime(st.last.at))}${st.last.agent ? ` from ${esc(st.last.agent)}` : ""}${n ? ` · ${n} agent session${n === 1 ? "" : "s"} in 30 days` : ""}</span><a href="#chooser-report">Reporting</a></div>`;
+    }
+    // What each mode asks of the Auto-Chooser on top of the shared criteria, as short tags.
+    function chooserCriteria(m) {
+        const c = m.constraints || {}, o = m.options || {}, out = [], n = (x) => (Array.isArray(x) ? x.length : 0);
+        if (c.free) out.push("Free only"); else if (c.max_blended_cost != null) out.push(`≤ ${usd(c.max_blended_cost)}/M`);
+        if (c.max_cost_per_request != null) out.push(`≤ ${usd(c.max_cost_per_request)} a call`);
+        if (c.require_tools) out.push("Tool use");
+        if (c.reasoning) out.push("Reasoning");
+        if (c.min_context) out.push(`≥${Math.round(c.min_context / 1000)}k context`);
+        if (n(c.models)) out.push(`only ${n(c.models)} model${n(c.models) === 1 ? "" : "s"}`);
+        if (n(c.exclude_models)) out.push(`never ${n(c.exclude_models)} model${n(c.exclude_models) === 1 ? "" : "s"}`);
+        if (n(c.vendors)) out.push(`only ${c.vendors.join(", ")}`);
+        if (n(c.exclude_vendors)) out.push(`never ${c.exclude_vendors.join(", ")}`);
+        if (n(c.countries)) out.push(`only ${c.countries.join(", ")}`);
+        if (n(c.exclude_countries)) out.push(`never ${c.exclude_countries.join(", ")}`);
+        if (Array.isArray(c.providers)) out.push(`${c.providers.length} provider${c.providers.length === 1 ? "" : "s"}`);
+        if (o.reasoning_effort && o.reasoning_effort !== "auto") out.push(`reasoning ${o.reasoning_effort}`);
+        if (o.max_reasoning_effort) out.push(`reasoning ≤ ${o.max_reasoning_effort}`);
+        if (o.sufficiency === "off") out.push("no sufficiency bar");
+        else if (typeof o.sufficiency === "number") out.push(`sufficiency ${o.sufficiency}`);
+        return out.length ? out.map((t) => `<span class="tag fam">${esc(t)}</span>`).join(" ") : `<span class="muted">No extra limits</span>`;
+    }
+    function defaultModeCard() {
         if (!MODES || !MODES.data || !MODES.data.length) return "";
+        const ro = isGuest() || ME.role === "viewer";
+        const cur = MODES.default_mode || (MODES.data.find((m) => m.is_default) || {}).name || "";
+        const sel = `<label class="inline-field"><span>Default mode</span><select id="chDefaultMode" ${ro ? "disabled" : ""}>${MODES.data.map((m) => `<option value="${esc(m.name)}" ${m.name === cur ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`;
         const rows = MODES.data.map((m) => {
-            const def = m.is_default || MODES.default_mode === m.name;
-            return `<div class="list-row ms-row"><div class="ms-name"><b>${esc(m.name)}</b>${def ? ` <span class="pill good">${icon("star")}Default</span>` : ""}${m.source === "preset" ? ` <span class="badge lock">Preset</span>` : ""}</div>
-                <div class="ms-model">${defaultModelText(m.default_model)}</div><div class="ms-bar">${m.tradeoff ? tradeoffBar(m.tradeoff) : tradeoffBar(null)}</div></div>`;
+            const def = m.name === cur;
+            return `<div class="list-row ms-row"><div class="ms-name"><b>${esc(m.name)}</b>${def ? ` <span class="pill good">${icon("star")}Default</span>` : ""}${m.source === "preset" ? ` <span class="badge lock">Preset</span>` : ""}<code class="ms-cmd">/chooser ${esc(m.name.toLowerCase())}</code></div>
+                <div class="ms-bar">${tradeoffBar(m.tradeoff)}</div><div class="ms-cons">${chooserCriteria(m)}</div></div>`;
         }).join("");
-        return `<div class="card set-card full" id="modesSummary"><div class="ms-head"><h2>${icon("target")}Modes</h2><a class="btn btn-sm" href="#modes">${icon("sliders")}Edit modes</a></div>
-            <p>The default mode applies when an agent names none. In Hermes, <code>/chooser &lt;mode&gt;</code> switches for a session.</p><div class="list">${rows}</div></div>`;
+        return `<div class="card set-card full" id="modesSummary"><div class="ms-head"><h2>${icon("target")}Default mode</h2><div class="view-actions">${sel}<a class="btn btn-sm" href="#modes">${icon("sliders")}Edit modes</a></div></div>
+            <p>The Auto-Chooser follows the default mode when an agent names none. In Hermes, <code>/chooser &lt;mode&gt;</code> switches for a session. Each mode's priorities and limits are set on <a href="#modes">Modes</a>.</p>
+            <div class="list"><div class="list-row ms-row ms-th"><span>Mode</span><span>Priorities</span><span>Limits</span></div>${rows}</div></div>`;
     }
     // ── chooser performance report: savings against the agents' default models, upgrades, performance ─────
     let REPORT = null, reportDays = 30, reportChart = null;
@@ -2484,15 +2531,15 @@
         const meter = (label, val, sub, tip) => `<div class="meter"${tip ? ` title="${esc(tip)}"` : ""}><span class="lbl">${label}</span><b>${val}</b><span class="rp-sub">${sub}</span></div>`;
         const net = c.net_saved_usd;
         const meters = `<div class="meters rp-meters">
-            ${meter(net >= 0 ? "Net saved" : "Net extra spend", `${usdR(Math.abs(net))} <small>${c.net_saved_pct != null ? Math.abs(c.net_saved_pct) + "%" : ""}</small>`, c.projected_30d_usd != null && rep.window.days > 1 ? `≈ ${usdR(Math.abs(c.projected_30d_usd))} per 30 days at this rate` : `vs ${usdR(c.baseline_usd)} on the default models`, "Estimated cost of the models your agents would have called, minus the Chooser's picks, across every compared request")}
+            ${meter(net >= 0 ? "Net saved" : "Net extra spend", `${usdR(Math.abs(net))} <small>${c.net_saved_pct != null ? Math.abs(c.net_saved_pct) + "%" : ""}</small>`, c.projected_30d_usd != null && rep.window.days > 1 ? `≈ ${usdR(Math.abs(c.projected_30d_usd))} per 30 days at this rate` : `vs ${usdR(c.baseline_usd)} on the default models`, "Estimated cost of the models your agents would have called, minus the Auto-Chooser's picks, across every compared request")}
             ${meter("Cheaper models", `${o.cheaper.count.toLocaleString()} <small>${pctR(o.cheaper.share)} of calls</small>`, `${usdR(o.cheaper.saved_usd)} saved${o.cheaper.avg_performance_delta != null ? ` · ${ptsR(o.cheaper.avg_performance_delta)}` : ""}`, "Requests sent to a cheaper model than the default; the points are the benchmark performance given up on that request's mix")}
             ${meter("Upgrades for harder tasks", `${o.upgraded.count.toLocaleString()} <small>${pctR(o.upgraded.share)} of calls</small>`, o.upgraded.count ? `${usdR(o.upgraded.cost_usd)} extra · ${ptsR(o.upgraded.avg_performance_gain)}` : "none needed", "Requests sent to a more capable, pricier model than the default; the points are the benchmark performance gained")}
-            ${meter("Performance vs default", ptsR(p.avg_delta), p.compared ? `as good or better on ${pctR(p.as_good_or_better_share)} of calls` : "no benchmark data to compare", `Average benchmark performance of the Chooser's pick minus the default's, on each request's mix (${p.compared.toLocaleString()} requests with scores for both). Met the request's sufficiency bar: Chooser ${pctR(p.chooser_met_target_share)}, default ${pctR(p.baseline_met_target_share)}.`)}</div>`;
+            ${meter("Performance vs default", ptsR(p.avg_delta), p.compared ? `as good or better on ${pctR(p.as_good_or_better_share)} of calls` : "no benchmark data to compare", `Average benchmark performance of the Auto-Chooser's pick minus the default's, on each request's mix (${p.compared.toLocaleString()} requests with scores for both). Met the request's sufficiency bar: Auto-Chooser ${pctR(p.chooser_met_target_share)}, default ${pctR(p.baseline_met_target_share)}.`)}</div>`;
         const diff = rep.by_complexity.filter((b) => b.requests);
         const diffTable = `<div class="rp-scroll"><table class="plain rp-table"><tr><th>Difficulty</th><th class="num">Calls</th><th>Outcome</th><th class="num">Net saved</th><th class="num">Perf</th></tr>
             ${diff.map((b) => `<tr><td>${esc(b.key)}</td><td class="num">${b.requests.toLocaleString()}</td><td>${outcomeBar(b)}</td><td class="num">${usdR(b.net_saved_usd)}</td><td class="num">${ptsR(b.avg_performance_delta)}</td></tr>`).join("")}</table></div>`;
         const moves = rep.moves.slice(0, 6);
-        const movesTable = moves.length ? `<div class="rp-scroll"><table class="plain rp-table"><tr><th>Default → Chooser</th><th class="num">Calls</th><th class="num">Net saved</th><th class="num">Perf</th></tr>
+        const movesTable = moves.length ? `<div class="rp-scroll"><table class="plain rp-table"><tr><th>Default → Auto-Chooser</th><th class="num">Calls</th><th class="num">Net saved</th><th class="num">Perf</th></tr>
             ${moves.map((m) => `<tr><td><span class="rp-dot rp-${m.outcome}" title="${OUTCOME_LABEL[m.outcome]}"></span><span title="${esc(m.from)}">${esc(mName(m.from))}</span> → <b title="${esc(m.to)}">${esc(mName(m.to))}</b></td><td class="num">${m.count.toLocaleString()}</td><td class="num">${usdR(m.net_saved_usd)}</td><td class="num">${ptsR(m.avg_performance_delta)}</td></tr>`).join("")}</table></div>`
             : `<div class="list-empty">Every request stayed on the default model.</div>`;
         const ups = rep.examples.biggest_upgrades;
@@ -2501,7 +2548,7 @@
             : `<div class="list-empty">No upgrades in this period: the default models were up to every task.</div>`;
         const kinds = req.baseline_kinds, srcs = p.sources || {};
         const notes = `<details class="rp-notes"><summary>${icon("info")}How this is measured</summary><ul>${rep.notes.map((n) => `<li>${esc(n)}</li>`).join("")}
-            <li>This period: ${kinds.default.toLocaleString()} compared with the request's default model, ${kinds.incumbent.toLocaleString()} with the session's current model${req.unbaselined ? `, ${req.unbaselined.toLocaleString()} with no baseline (not compared)` : ""}.${srcs.recomputed ? ` ${srcs.recomputed.toLocaleString()} baseline score${srcs.recomputed === 1 ? " was" : "s were"} recomputed from today's benchmarks (logged before the Chooser recorded them).` : ""}</li></ul></details>`;
+            <li>This period: ${kinds.default.toLocaleString()} compared with the request's default model, ${kinds.incumbent.toLocaleString()} with the session's current model${req.unbaselined ? `, ${req.unbaselined.toLocaleString()} with no baseline (not compared)` : ""}.${srcs.recomputed ? ` ${srcs.recomputed.toLocaleString()} baseline score${srcs.recomputed === 1 ? " was" : "s were"} recomputed from today's benchmarks (logged before the Auto-Chooser recorded them).` : ""}</li></ul></details>`;
         return `<div class="card set-card full" id="chooserReport">${head}<p class="rp-headline">${esc(rep.headline)}</p>${meters}
             <div class="rp-grid"><div><div class="lbl">Saved and spent per day</div>${rpLegend(["cheaper", "upgraded"])}<div class="rp-chart"><canvas id="rpChart" role="img" aria-label="${esc(`Per day: money saved by cheaper models (up) and spent on upgrades (down). Total ${usdR(c.gross_saved_usd)} saved, ${usdR(c.upgrade_cost_usd)} on upgrades.`)}"></canvas></div></div>
             <div><div class="lbl">By task difficulty</div>${rpLegend(["cheaper", "kept", "upgraded", "other"])}${diffTable}</div></div>
@@ -2650,47 +2697,39 @@
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
             <td class="num">${x.took_ms != null ? x.took_ms.toFixed(1) + " ms" : "—"}</td></tr>`;
     }
-    // "How the Chooser works": open for guests and new workspaces (no log yet) until the user opens or closes it
-    const HOW_KEY = "lom.chooserHow";
-    function syncChooserHow(fresh) {
-        const d = $("chooserHow");
-        if (!d) return;
-        let pref = null;
-        try { pref = localStorage.getItem(HOW_KEY); } catch (e) { /* storage off */ }
-        const want = pref ? pref === "open" : !!fresh;
-        if (d.open !== want) { d.dataset.auto = "1"; d.open = want; }     // a programmatic change also fires "toggle"
-        if (!d.dataset.bound) {
-            d.dataset.bound = "1";
-            d.addEventListener("toggle", () => {
-                if (d.dataset.auto) { delete d.dataset.auto; return; }
-                try { localStorage.setItem(HOW_KEY, d.open ? "open" : "closed"); } catch (e) { /* storage off */ }
-            });
-        }
+    function chooserPitch() {
+        return `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>
+            <p>The Auto-Chooser runs before each LLM call your agent makes and recommends the model, provider and reasoning level for that call, using your modes. It recommends only: your agent calls the provider itself, and League of Models never holds your provider keys.</p>
+            <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent, or one API call from any agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Modes you tune once, shared with Auto-Alias</li><li>${icon("check")}A savings report and a full audit log of every request and answer</li></ul>
+            <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="#methodology/how-chooser">How it works</a><a class="btn" href="/developers#chooser" target="_blank" rel="noopener">Read the docs</a></div></div>`;
     }
-    async function renderChooser(append) {
+    // Auto-Chooser → Controls: install the plugin, and the default mode with each mode's per-call criteria
+    let CH_STATUS = null;
+    async function renderChooser() {
         const box = $("chooserBody");
         if (!box || P.view !== "chooser") return;
-        if (isGuest()) {
-            syncChooserHow(true);
-            box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>
-                <p>The Chooser runs before each LLM call your agent makes and recommends the model, provider and reasoning level for that call, within your constraints and budget. It recommends only: your agent calls the provider itself, and League of Models never holds your provider keys.</p>
-                <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Chooser modes you tune here, or session-only preferences</li><li>${icon("check")}A full audit log of every request and answer</li></ul>
-                <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="/developers#chooser" target="_blank" rel="noopener">Read the docs</a></div></div>`;
-            return;
-        }
+        if (isGuest()) { box.innerHTML = chooserPitch(); return; }
+        const [, last] = await Promise.all([loadModes(), getJSON("/api/chooser/log?limit=1").catch(() => null)]);
+        if (P.view !== "chooser") return;
+        CH_STATUS = last ? { last: (last.items || [])[0] || null, sessions: ((last.stats || {}).sessions || []).length } : null;
+        box.innerHTML = connectCard() + defaultModeCard();
+    }
+    // Auto-Chooser → Reporting: the performance report and the log
+    async function renderChooserReport(append) {
+        const box = $("reportBody");
+        if (!box || P.view !== "chooser-report") return;
+        if (isGuest()) { box.innerHTML = chooserPitch(); return; }
         const q = new URLSearchParams({ limit: "50" });
         if (chooserFilter.decision) q.set("decision", chooserFilter.decision);
         if (chooserFilter.session) q.set("session", chooserFilter.session);
         if (append && CHOOSER && CHOOSER.next_before) q.set("before", CHOOSER.next_before);
         let page;
         const repP = append && REPORT ? Promise.resolve(REPORT) : getJSON("/api/chooser/report?days=" + reportDays).catch(() => null);
-        await loadModes();
-        try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Chooser log (${esc(e.message)}).</div>`; return; }
+        try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Auto-Chooser log (${esc(e.message)}).</div>`; return; }
         REPORT = await repP;
+        if (P.view !== "chooser-report") return;
         CHOOSER = append && CHOOSER ? { ...page, items: CHOOSER.items.concat(page.items) } : page;
-        if (!append) syncChooserHow(!page.items.length && !chooserFilter.decision && !chooserFilter.session);
         const admin = ["owner", "admin"].includes(ME.role);
-        const setup = reportCard(REPORT) + connectCard();
         const sessions = CHOOSER.stats.sessions || [];
         const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
         const filters = `<div class="cl-filters">
@@ -2702,15 +2741,15 @@
         const items = CHOOSER.items;
         const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Mode</th><th>Constraints</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
                 ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
-            : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
-        box.innerHTML = setup + modesSummary() + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
+            : `<div class="list-empty">No Auto-Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : ` yet. <a href="#chooser">Install the plugin</a>, or POST to /v1/choose with a workspace key`}.</div>`;
+        box.innerHTML = reportCard(REPORT) + `<div class="card set-card full"><h2>${icon("history")}Request log</h2><p>Every request your agents sent to the Auto-Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
         drawReportChart(REPORT);
         if (chooserOpen) openChooserEntry(chooserOpen, true);
     }
     async function openChooserEntry(id, keep) {
-        const row = document.querySelector(`#chooserBody tr[data-logid="${id}"]`);
-        document.querySelectorAll("#chooserBody tr.cl-detail").forEach((r) => r.remove());
-        document.querySelectorAll("#chooserBody tr.cl-row.open").forEach((r) => r.classList.remove("open"));
+        const row = document.querySelector(`#reportBody tr[data-logid="${id}"]`);
+        document.querySelectorAll("#reportBody tr.cl-detail").forEach((r) => r.remove());
+        document.querySelectorAll("#reportBody tr.cl-row.open").forEach((r) => r.classList.remove("open"));
         if (!row || (chooserOpen === id && !keep)) { chooserOpen = null; return; }
         chooserOpen = id; row.classList.add("open");
         const det = document.createElement("tr"); det.className = "cl-detail";
@@ -2726,29 +2765,189 @@
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {
-        const box = $("chooserBody");
-        box.addEventListener("click", async (e) => {
+        const box = $("chooserBody"), rep_ = $("reportBody");
+        box.addEventListener("click", (e) => {
+            const b = e.target.closest("button");
+            if (!b) return;
+            if (b.dataset.copyinstall) navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it"));
+            else if (b.dataset.chatinstall) openChatInstall();
+        });
+        box.addEventListener("change", async (e) => {
+            if (e.target.id !== "chDefaultMode") return;
+            await setDefaultMode(e.target.value);
+            renderChooser();
+        });
+        rep_.addEventListener("click", async (e) => {
             const b = e.target.closest("button");
             if (b) {
-                if (b.dataset.copyinstall) { navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it")); }
-                else if (b.dataset.chatinstall) openChatInstall();
-                else if (b.dataset.rpdays) { reportDays = Number(b.dataset.rpdays); renderChooser(); }
-                else if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
-                else if (b.dataset.clmore) renderChooser(true);
-                else if (b.dataset.clclear && await confirmDialog("Clear the Chooser log?", "Every Chooser log entry in this workspace is deleted. This can't be undone.", "Clear log", true)) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
+                if (b.dataset.rpdays) { reportDays = Number(b.dataset.rpdays); renderChooserReport(); }
+                else if (b.dataset.clrefresh) { chooserOpen = null; renderChooserReport(); }
+                else if (b.dataset.clmore) renderChooserReport(true);
+                else if (b.dataset.clclear && await confirmDialog("Clear the Auto-Chooser log?", "Every Auto-Chooser log entry in this workspace is deleted. This can't be undone.", "Clear log", true)) { try { await api("DELETE", "/api/chooser/log"); toast("Auto-Chooser log cleared"); chooserOpen = null; renderChooserReport(); } catch (err) { apiFail(err); } }
                 return;
             }
             const row = e.target.closest("tr.cl-row");
             if (row) openChooserEntry(Number(row.dataset.logid));
         });
-        box.addEventListener("change", (e) => {
+        rep_.addEventListener("change", (e) => {
             if (e.target.id === "clDecision") chooserFilter.decision = e.target.value;
             else if (e.target.id === "clSession") chooserFilter.session = e.target.value;
             else return;
-            chooserOpen = null; renderChooser();
+            chooserOpen = null; renderChooserReport();
         });
     }
 
+
+    // ── Auto-Alias: each mode's default model behind a stable alias (a route), how it moves, how to subscribe, history ──
+    // Routes come from GET /api/routing (router.py: sticky, with fallbacks); a mode's controls are saved with
+    // PUT /api/routing/routes/<alias>. History is pick_history: kind 'route' is a default-model switch, the rest are
+    // changes of the mode's #1 fit (which the switch threshold may have held back).
+    let ROUTING = null, ALIAS_HIST = null, aliasHistMode = "", aliasHistAll = false;
+    const envName = (a) => "LOM_ALIAS_" + (String(a).replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase() || "X");
+    const aaRO = () => isGuest() || ME.role === "viewer";
+    const modelLabel = (id) => (id ? (byId[id] ? shortName(byId[id]) : bareName(id)) : "—");
+    function aliasPitch() {
+        return `<div class="card set-card full route-pitch"><h2>${icon("route")}One alias per mode, always on the best model</h2>
+            <p>Point your apps at a mode's alias instead of a model ID. Auto-Alias keeps every alias on the best fit for its mode as prices and benchmarks move, switches only when a model is clearly better, and tells your apps when it does.</p>
+            <ul class="ticks-sm"><li>${icon("check")}Sticky routes with a switch threshold, or pin a model</li><li>${icon("check")}Ordered fallbacks for requests the main model can't serve</li><li>${icon("check")}Subscribe by webhook, config file, REST or MCP</li><li>${icon("check")}A history of every switch</li></ul>
+            <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="#methodology/how-alias">How it works</a><a class="btn" href="/docs#routes" target="_blank" rel="noopener">Read the docs</a></div></div>`;
+    }
+    function aliasNames() {
+        const routes = (ROUTING && ROUTING.routes) || {}, order = Object.keys((DATA && DATA.config.aliases) || {});
+        return [...order.filter((a) => routes[a]), ...Object.keys(routes).filter((a) => !order.includes(a))];
+    }
+    function aliasCfg(name) {
+        const r = ROUTING.routes[name] || {}, stored = (ROUTING.config || {})[name] || {}, d = ROUTING.defaults || {}, lim = (ROUTING.limits || {}).fallbacks;
+        const fb = stored.fallbacks ?? d.fallbacks ?? 2;
+        return { mode: r.mode || "auto", pinned: r.pinned || null, min_gain: r.min_gain ?? d.min_gain ?? 1, fallbacks: lim == null ? fb : Math.min(fb, lim) };
+    }
+    function aliasRow(name) {
+        const r = ROUTING.routes[name], cfg = aliasCfg(name), ro = aaRO(), gated = !can("routing_controls");
+        const m = r.model && byId[r.model], low = m && m._cand;
+        const fitOf = r.fit_of || {}, top = r.top_pick, held = cfg.mode === "auto" && top && r.model && top !== r.model;
+        const gain = held && fitOf[top] != null && fitOf[r.model] != null ? fitOf[top] - fitOf[r.model] : null;
+        const model = r.model ? `<div class="aa-model"><b data-model="${esc(r.model)}" tabindex="0" role="button" title="${esc(r.model)} (click for details)">${esc(modelLabel(r.model))}</b>${cfg.mode === "pinned" ? ` <span class="badge lock">Pinned</span>` : ""}${m ? dealTag(m) : ""}</div>
+                <div class="aa-meta">${low ? `${usdM(m._cost)} · via ${esc(low.provider.replace(/ \(.*\)$/, ""))}` : ""}${r.fit != null ? ` · fit ${num1(r.fit)}` : ""} · since ${esc(relTime(r.since))}</div>
+                <div class="aa-why">${esc(r.reason || "")}</div>${held ? `<div class="aa-held">${icon("info")}<span>Top fit now: <b data-model="${esc(top)}" role="button" tabindex="0">${esc(modelLabel(top))}</b>${gain != null ? ` (+${num1(gain)})` : ""}, below the switch threshold</span></div>` : ""}`
+            : `<div class="aa-why">${esc(r.reason || "No eligible model")}</div>`;
+        const fbs = (r.fallbacks || []).length ? `<ol class="aa-fb">${r.fallbacks.map((f) => `<li><span data-model="${esc(f)}" role="button" tabindex="0" title="${esc(f)}">${esc(modelLabel(f))}</span></li>`).join("")}</ol>` : `<span class="muted">None</span>`;
+        const lim = (ROUTING.limits || {}).fallbacks, maxFb = lim == null ? 5 : Math.min(5, lim);
+        const lock = gated ? ` title="Pinning and switch thresholds are a Pro feature" data-upgrade="routing_controls"` : "";
+        const dis = (x) => (ro || x ? "disabled" : "");
+        const ctl = `<div class="aa-ctl">
+            <div class="seg" role="radiogroup" aria-label="${esc(name)}: how the default model moves">${[["auto", "Follow best fit"], ["pinned", "Pin"]].map(([v, l]) => `<label class="tab ${cfg.mode === v ? "active" : ""}"${v === "pinned" ? lock : ""}><input type="radio" class="sr-only" name="aa-${esc(envName(name))}" value="${v}" data-aamode="${esc(name)}" ${cfg.mode === v ? "checked" : ""} ${dis(v === "pinned" && gated)}>${l}${v === "pinned" && gated ? icon("lock") : ""}</label>`).join("")}</div>
+            <div class="aa-ctl-row">${cfg.mode === "pinned" ? `<label class="aa-f"><span>Model</span><input type="text" list="modelList" data-aapin="${esc(name)}" value="${esc(cfg.pinned || "")}" placeholder="vendor/model" ${dis(gated)}></label>`
+                : `<label class="aa-f"${gated ? lock : ` title="Switch only when another model's fit beats the current default by this many points"`}><span>Switch at +</span><input type="number" min="0" max="20" step="0.5" data-aagain="${esc(name)}" value="${cfg.min_gain}" ${dis(gated)} aria-label="${esc(name)}: switch threshold in fit points"><em>fit</em></label>`}
+            <label class="aa-f"><span>Fallbacks</span><select data-aafb="${esc(name)}" ${dis(false)} aria-label="${esc(name)}: number of fallbacks">${Array.from({ length: maxFb + 1 }, (_, i) => `<option value="${i}" ${cfg.fallbacks === i ? "selected" : ""}>${i}</option>`).join("")}</select></label></div></div>`;
+        return `<div class="aa-row" data-aarow="${esc(name)}">
+            <div class="aa-name"><b>${esc(name)}</b><code title="The alias in the config file">${esc(envName(name))}</code><a class="aa-edit" href="#modes" title="Edit ${esc(name)}'s criteria on Modes">${icon("sliders")}Criteria</a></div>
+            <div>${model}</div><div>${fbs}</div>${ctl}</div>`;
+    }
+    function aliasesCard() {
+        const names = aliasNames(), ro = aaRO();
+        const note = isGuest() ? "" : ME.role === "viewer" ? `<div class="preview-note">${icon("lock")}<span>View only: ask an admin to change how aliases move.</span></div>`
+            : !can("routing_controls") ? `<div class="preview-note">${icon("lock")}<span>Pinning and switch thresholds are a Pro feature. Fallbacks are on every plan.</span><a data-upgrade="routing_controls">Upgrade</a></div>` : "";
+        return `<div class="card set-card full" id="aliasRoutes"><div class="ms-head"><h2>${icon("route")}Your aliases</h2><span class="save-state" id="aaSave" aria-live="polite"></span></div>
+            <p>One alias per <a href="#modes">mode</a>. Apps ask for the alias and get its default model, plus fallbacks for requests it can't serve. A mode's criteria live on Modes; how its default model moves is set here.</p>${note}
+            <div class="aa-list${ro ? " is-ro" : ""}"><div class="aa-row aa-th"><span>Alias</span><span>Default model</span><span>Fallbacks, in order</span><span>How it moves</span></div>
+            ${names.map(aliasRow).join("") || `<div class="list-empty">No aliases yet: <a href="#modes">add a mode</a>.</div>`}</div></div>`;
+    }
+    function subscribeCard() {
+        const base = location.origin, first = aliasNames()[0] || "Default", key = cloud() ? "mf_live_…" : null;
+        const auth = key ? ` \\\n  -H "Authorization: Bearer ${key}"` : "";
+        const hook = (WS && WS.webhook) || {}, hookOn = !!hook.url;
+        let host = ""; try { host = hookOn ? new URL(hook.url).host : ""; } catch (e) { host = hook.url; }
+        const tile = (ic, title, how, body, foot) => `<div class="sub-tile"><div class="sub-h">${icon(ic)}<b>${title}</b><span class="pill muted">${how}</span></div>${body}${foot ? `<div class="sub-foot">${foot}</div>` : ""}</div>`;
+        const snip = (id, text) => `<div class="code-wrap"><div class="code-snip" id="${id}" tabindex="0">${esc(text)}</div><button class="btn btn-sm" data-aacopy="${id}" aria-label="Copy">${icon("copy")}Copy</button></div>`;
+        const hookFoot = !can("webhooks") ? `<a class="btn btn-sm" data-upgrade="webhooks">${icon("lock")}Webhooks come with Pro</a>`
+            : hookOn ? `<span class="pill good">${icon("check")}Sending to ${esc(host)}</span> <a href="#settings/webhooks">Manage</a>` : `<a class="btn btn-sm" href="#settings/webhooks">${icon("plus")}Set up a webhook</a>`;
+        return `<div class="card set-card full" id="aliasSubscribe"><h2>${icon("zap")}Subscribe</h2>
+            <p>Use an alias where you would put a model ID, then choose how your apps hear about a change. ${key ? `Requests need an API key with the <code>read</code> scope: <a href="#settings/api">create one in Settings → API keys</a>.` : "This instance needs no key."}</p>
+            <div class="sub-grid">
+            ${tile("zap", "Webhook", "push", `<p>We POST a signed <code>route.changed</code> event the moment a default model moves, with the old and new model.</p>`, hookFoot)}
+            ${tile("download", "Config file", "poll", `<p>Every alias and its fallbacks in one file, as dotenv or JSON. The ETag makes polling cheap.</p>${snip("aaEnv", `curl -s "${base}/v1/aliases/config?format=env"${auth}`)}`,
+                `<a class="btn btn-sm" href="/v1/aliases/config?format=env" download="lom-aliases.env">${icon("download")}.env</a> <a class="btn btn-sm" href="/v1/aliases/config" download="lom-aliases.json">${icon("download")}JSON</a>`)}
+            ${tile("route", "REST", "pull", `<p>One alias: its model, fallbacks and why. Add <code>?tools=1</code> or <code>?context=N</code> to skip models that can't serve the request.</p>${snip("aaRest", `curl -s "${base}/v1/routes/${encodeURIComponent(first)}"${auth}`)}`)}
+            ${tile("layers", "MCP", "agents", `<p>Agents read aliases as tools: <code>list_aliases</code>, <code>get_alias_model</code> and <code>get_alias_config</code>, on the hosted endpoint <code>${esc(base)}/mcp</code> or the stdio bridge.</p>`,
+                `<a class="btn btn-sm" href="/downloads/lom_mcp.py" download>${icon("download")}lom_mcp.py</a> <a href="/docs#mcp" target="_blank" rel="noopener">MCP docs</a>`)}
+            </div></div>`;
+    }
+    function historyCard() {
+        const H = ALIAS_HIST || { history: [], days: null }, names = aliasNames();
+        const rows = H.history.filter((h) => (aliasHistAll || h.kind === "route") && (!aliasHistMode || h.alias === aliasHistMode)).slice(0, 200);
+        const opt = (v, l) => `<option value="${esc(v)}" ${aliasHistMode === v ? "selected" : ""}>${esc(l)}</option>`;
+        const ctl = `<div class="view-actions"><select id="aaHistMode" aria-label="Alias">${opt("", "All aliases")}${names.map((n) => opt(n, n)).join("")}</select>
+            <label class="check"><input type="checkbox" id="aaHistAll" ${aliasHistAll ? "checked" : ""}> Include #1 fit changes</label></div>`;
+        const list = rows.map((h) => `<div class="list-row aa-hrow"><span class="meta" title="${esc(new Date(h.at * 1000).toLocaleString())}">${esc(relTime(h.at))}</span><b>${esc(h.alias)}</b>
+            <span class="aa-move"><span data-model="${esc(h.from_model || "")}" role="button" tabindex="0">${esc(modelLabel(h.from_model))}</span> → <b data-model="${esc(h.to_model || "")}" role="button" tabindex="0">${esc(modelLabel(h.to_model))}</b></span>
+            ${h.kind === "route" ? `<span class="pill good" title="The alias's default model changed: subscribers were told">Switched</span>` : `<span class="pill muted" title="The mode's #1 fit changed; the default model follows only past the switch threshold">#1 fit</span>`}</div>`).join("");
+        const empty = H.history.length ? "No changes match these filters." : "No switches yet. They appear here when new market data or your criteria move an alias's default model.";
+        return `<div class="card set-card full" id="aliasHistory"><div class="ms-head"><h2>${icon("history")}History</h2>${ctl}</div>
+            <p>Every time an alias's default model changed${H.days ? `, over the last ${H.days} days` : ""}. With <b>#1 fit changes</b>, also every time a mode's best fit changed, whether or not the alias followed.</p>
+            <div class="list">${list || `<div class="list-empty">${empty}</div>`}</div></div>`;
+    }
+    async function renderAutoAlias(sub) {
+        const box = $("autoAliasBody");
+        if (!box || P.view !== "auto-alias") return;
+        if (isGuest()) { box.innerHTML = aliasPitch(); return; }
+        if (!DATA) return;  // names and prices come from the market data; loadData renders this again once it is in
+        let r, h;
+        try { [r, h] = await Promise.all([getJSON("/api/routing"), getJSON("/api/workspace/history").catch(() => null)]); }
+        catch (e) { box.innerHTML = `<div class="pick-empty">Could not load your aliases (${esc(e.message)}).</div>`; return; }
+        if (P.view !== "auto-alias") return;
+        ROUTING = r; ALIAS_HIST = h;
+        box.innerHTML = aliasesCard() + subscribeCard() + historyCard();
+        if (sub === "history") requestAnimationFrame(() => { const el = $("aliasHistory"); if (el) el.scrollIntoView({ block: "start" }); });
+    }
+    function aaSaveState(kind, text) { const el = $("aaSave"); if (el) { el.className = "save-state " + kind; el.textContent = text; } }
+    async function saveAliasRoute(name, patch) {
+        if (aaRO()) return;
+        const body = { ...aliasCfg(name), ...patch };
+        if (body.mode !== "pinned") body.pinned = null;
+        aaSaveState("saving", "Saving…");
+        try {
+            const out = await api("PUT", "/api/routing/routes/" + encodeURIComponent(name), body);
+            ROUTING = out; lastOwnSave = Date.now();
+            const row = document.querySelector(`#autoAliasBody [data-aarow="${CSS.escape(name)}"]`);
+            if (row) row.outerHTML = aliasRow(name);
+            aaSaveState("saved", "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+            try { knownVersion = (await getJSON("/api/workspace/version")).version; } catch (e) { /* the watcher catches up */ }
+            loadModes().then(refreshModeMarks);  // a pin changes the mode's default model
+            getJSON("/api/workspace/history").then((h) => { ALIAS_HIST = h; const c = $("aliasHistory"); if (c) c.outerHTML = historyCard(); }).catch(() => {});
+        } catch (e) {
+            aaSaveState("error", "Not saved");
+            apiFail(e);
+            const row = document.querySelector(`#autoAliasBody [data-aarow="${CSS.escape(name)}"]`);
+            if (row) row.outerHTML = aliasRow(name);
+        }
+    }
+    function bindAutoAlias() {
+        const box = $("autoAliasBody");
+        box.addEventListener("change", (e) => {
+            const t = e.target;
+            if (t.dataset.aamode) {
+                const name = t.dataset.aamode, r = ROUTING.routes[name] || {};
+                // pinning starts from the model the alias uses now
+                saveAliasRoute(name, t.value === "pinned" ? { mode: "pinned", pinned: aliasCfg(name).pinned || r.model } : { mode: "auto" });
+            } else if (t.dataset.aapin) {
+                const v = t.value.trim();
+                if (!v.includes("/")) { toast("Pin a model id like vendor/model"); t.value = aliasCfg(t.dataset.aapin).pinned || ""; return; }
+                saveAliasRoute(t.dataset.aapin, { mode: "pinned", pinned: v });
+            } else if (t.dataset.aagain) {
+                const n = Number(t.value);
+                if (!Number.isFinite(n) || n < 0 || n > 20) { toast("The switch threshold is 0 to 20 fit points"); t.value = aliasCfg(t.dataset.aagain).min_gain; return; }
+                saveAliasRoute(t.dataset.aagain, { min_gain: n });
+            } else if (t.dataset.aafb) saveAliasRoute(t.dataset.aafb, { fallbacks: Number(t.value) });
+            else if (t.id === "aaHistMode") { aliasHistMode = t.value; $("aliasHistory").outerHTML = historyCard(); }
+            else if (t.id === "aaHistAll") { aliasHistAll = t.checked; $("aliasHistory").outerHTML = historyCard(); }
+        });
+        box.addEventListener("click", (e) => {
+            const b = e.target.closest("[data-aacopy]");
+            if (!b) return;
+            const el = $(b.dataset.aacopy);
+            navigator.clipboard.writeText(el.textContent).then(() => toast("Copied"), () => toast("Select the command and copy it"));
+        });
+    }
 
     // ── deals view ───────────────────────────────────────────────────────────────────
     let DEALS = null, dealFilter = "all";
@@ -2776,7 +2975,7 @@
         const D = DEALS, all = D.deals, best = all.filter((d) => d.best_price), changing = all.filter((d) => d.affects.length);
         const stat = (label, n, sub) => `<div class="meter"><span class="lbl">${esc(label)}</span><b>${n} <small>${esc(sub)}</small></b></div>`;
         const provs = new Set(all.map((d) => d.via));
-        const stats = `<div class="meters deal-stats">${stat("Deals on offer", all.length, `across ${provs.size} provider${provs.size === 1 ? "" : "s"}`)}${stat("Lower a model's best price", best.length, "the cheapest way to buy it")}${stat("Change your picks", changing.length, `in ${Object.keys(D.aliases).length} alias${Object.keys(D.aliases).length === 1 ? "" : "es"}`)}</div>`;
+        const stats = `<div class="meters deal-stats">${stat("Deals on offer", all.length, `across ${provs.size} provider${provs.size === 1 ? "" : "s"}`)}${stat("Lower a model's best price", best.length, "the cheapest way to buy it")}${stat("Change your modes' fits", changing.length, `in ${Object.keys(D.aliases).length} mode${Object.keys(D.aliases).length === 1 ? "" : "s"}`)}</div>`;
         const aliasRows = Object.entries(D.aliases).map(([alias, x]) => {
             const now = x.shortlist, reg = x.shortlist_regular;
             const li = (id, cls, extra) => `<li class="${cls}"><span data-model="${esc(id)}" style="cursor:pointer">${esc(nameOf(id))}</span>${extra || ""}</li>`;
@@ -2786,9 +2985,9 @@
                 <div><span class="lbl">With deals (live)</span><ol>${withD || "<li class=\"muted\">no eligible model</li>"}</ol></div>
                 <div><span class="lbl">At regular prices</span><ol>${without || "<li class=\"muted\">no eligible model</li>"}</ol></div></div>`;
         }).join("");
-        const aliasCard = `<div class="card set-card full"><h2>${icon("target")}Picks changed by deals</h2>
-            ${aliasRows ? `<p>Your aliases' top three at today's deal prices, next to what they would be at regular prices. Routes follow the live picks (switch thresholds still apply) and return when a deal ends.</p>${aliasRows}`
-                : `<p class="muted" style="margin:0">No deal changes any of your picks right now: none brings a better model under an alias's cap or ahead of an equal fit.</p>`}</div>`;
+        const aliasCard = `<div class="card set-card full"><h2>${icon("target")}Modes changed by deals</h2>
+            ${aliasRows ? `<p>Each mode's top three fits at today's deal prices, next to what they would be at regular prices. Auto-Alias follows the live fits (switch thresholds still apply) and moves back when a deal ends.</p>${aliasRows}`
+                : `<p class="muted" style="margin:0">No deal changes any of your modes right now: none brings a better model under a mode's price limit or ahead of an equal fit.</p>`}</div>`;
         const rows = (dealFilter === "picks" ? changing : dealFilter === "best" ? best : all);
         const kindPill = (d) => `<span class="pill ${KIND_PILL[d.kind] || "muted"}" title="${esc(d.kind === "promo" ? `Published by ${d.source}: the provider lists the regular and the discounted price` : d.kind === "price_cut" ? `Price fell from a price that held for ${(DATA.config.deals || {}).price_cut_min_days || 7}+ days` : (d.title || "Announced offer"))}">${esc(d.kind_label)}</span>`;
         const table = rows.length ? `<div class="table-wrapper card"><table class="plain deals-table"><tr><th>Model</th><th>Offer</th><th class="num">Price $/M</th><th class="num">Off</th><th>Model's best price</th><th>Your picks</th><th>When</th></tr>
@@ -2938,9 +3137,9 @@
             if (e.key !== "Escape") return;
             if (!$("dialog").hidden) closeDialog(); else if (!$("fitModal").hidden) closeFit(); else if (!$("detailPanel").hidden) closeDetail();
         });
-        document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } if (P.view === "chooser") drawReportChart(REPORT); });
+        document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } if (P.view === "chooser-report") drawReportChart(REPORT); });
         window.addEventListener("hashchange", route);
-        bindSettings(); bindChooser(); bindDeals();
+        bindSettings(); bindChooser(); bindAutoAlias(); bindDeals();
     }
 
     function init() {

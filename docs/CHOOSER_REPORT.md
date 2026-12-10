@@ -2,7 +2,7 @@
 
 > What the Chooser's decisions saved, what they bought, and how the models it picked compare with the ones your
 > agents would otherwise have called. Code: `app/lom/chooserreport.py`. In the app: the **Performance report**
-> card at the top of the Chooser tab.
+> card at the top of Auto-Chooser → Reporting.
 
 ## Where it comes from
 

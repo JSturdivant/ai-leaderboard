@@ -1,0 +1,71 @@
+/* "How Auto-Alias works" (assets/alias-flow.js). Builds on chooser-flow.css (the shared engine, rail, pipeline and
+   scene parts); only what the Auto-Alias scenes add is here. Tokens from brand.css, so light and dark both work. */
+.af .cf-pipe { margin-bottom: 30px; }
+
+/* 1 · mode */
+.af-s-mode { grid-template-columns: 1.05fr 1fr; align-items: start; }
+.af-s-mode .cf-tri-row { grid-template-columns: 96px 1fr; }
+.af-side { display: grid; gap: 12px; min-width: 0; }
+.af-today { display: grid; gap: 2px; padding: 11px 13px; border-radius: 12px; background: var(--bg-card); border: 1px dashed var(--border-color); }
+.af-today b { font-size: 1.05rem; letter-spacing: -0.02em; color: var(--text-primary); }
+.af-today span:last-child { font-size: 0.76rem; color: var(--text-muted); }
+
+/* 2 · market */
+.af-s-market { grid-template-columns: 1.25fr 1fr; align-items: stretch; }
+.af-feed-rows { display: grid; gap: 5px; }
+.af-feed-row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; font-size: 0.76rem; padding: 6px 9px; border-radius: 8px;
+    background: var(--bg-input); color: var(--text-secondary); }
+.af-feed-row b { color: var(--text-primary); font-weight: 650; white-space: nowrap; }
+.af-feed-row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.af-feed-row.hl { background: var(--accent-soft); }
+.af-feed-row.hl b { color: var(--accent); }
+.af-stats { display: grid; gap: 10px; align-content: start; }
+.af-stat { display: flex; align-items: baseline; gap: 10px; padding: 12px 14px; }
+.af-stat span:last-child { font-size: 0.8rem; color: var(--text-secondary); }
+
+/* 3 · rank */
+.af-s-rank { grid-template-rows: auto auto 1fr auto; gap: 10px; }
+.af-cut { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.af-cut-n { font-size: 0.8rem; color: var(--text-secondary); margin-right: 4px; }
+.af-cut-n b { font-size: 1.15rem; color: var(--text-primary); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.af-cut .cf-chip em { font-style: normal; color: var(--bad); margin-left: 2px; }
+.cf-thead.af-tr, .cf-tr.af-tr { grid-template-columns: minmax(108px, 1.05fr) 1.9fr 64px 64px; }
+.af-s-rank .cf-tbody { height: 172px; }
+.af-fit { display: flex; align-items: center; }
+.cf-m small.new { color: var(--good); }
+
+/* 4 · hold or switch */
+.af-s-hold .cf-verdict { align-self: end; padding-bottom: 6px; }
+.af-tick-l { color: var(--text-muted); }
+
+/* 5 · publish */
+.af-s-pub { grid-template-columns: 1.1fr 1fr; align-items: start; }
+.af-s-pub .cf-code pre { white-space: pre; }
+.af-hook { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border-color);
+    font-size: 0.78rem; color: var(--text-secondary); }
+.af-hook svg.i { color: var(--accent); width: 15px; height: 15px; flex: none; }
+.af-hook code { font-family: var(--mono); font-size: 0.74rem; color: var(--text-primary); }
+.af-hook > span:nth-child(2) { flex: 1; min-width: 0; }
+.af-hook b { color: var(--text-primary); }
+
+/* 6 · follow */
+.af-s-follow { grid-template-rows: auto auto; align-content: start; gap: 14px; }
+.af-subs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.af-sub { padding: 11px 13px; display: grid; gap: 7px; }
+.af-sub-h { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; }
+.af-sub-h svg.i { width: 15px; height: 15px; color: var(--accent); }
+.af-sub-h .cf-chip { margin-left: auto; height: 20px; font-size: 0.68rem; }
+.af-sub-l { font-size: 0.76rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.af-sub-l code { font-family: var(--mono); font-size: 0.73rem; color: var(--text-primary); }
+.af-swap { border-radius: 4px; padding: 0 2px; transition: background .5s var(--ease), color .5s var(--ease); }
+.af-swap.on { background: var(--good-soft); color: var(--good); }
+
+@container (max-width: 620px) {
+    .af-s-mode, .af-s-market, .af-s-pub { grid-template-columns: 1fr; gap: 10px; align-content: start; }
+    .af-s-mode .cf-tri-row { grid-template-columns: 78px 1fr; }
+    .af-today, .af-feed-row:nth-child(n+4), .af-stat:nth-child(2), .af-s-market .cf-foot, .af-s-pub .cf-log { display: none !important; }
+    .cf-thead.af-tr, .cf-tr.af-tr { grid-template-columns: 92px 1fr 46px 44px; gap: 8px; }
+    .af-subs { grid-template-columns: 1fr; gap: 6px; }
+    .af-sub { padding: 8px 10px; gap: 4px; }
+    .af-cut .cf-chip { font-size: 0.66rem; height: 20px; padding: 0 7px; }
+}
