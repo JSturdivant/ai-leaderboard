@@ -18,8 +18,9 @@
     `exclude_countries`, `max_cost_per_request` (USD), `providers` (subset of the workspace's approved providers).
   * `options`: `reasoning_effort` (`auto`|`off`|level), `max_reasoning_effort`, `min_switch_gain`, `sufficiency`
     (`auto` | `off` | number 0–1 strictness; see the algorithm doc).
-* **Default model** of a mode = the alias's current route primary (the #1 pick, or the pinned model). It is what a
-  Hermes model alias resolves to, and what an agent uses when it does not ask the Chooser.
+* **Default model** of a mode = its **best fit model**: the alias's route primary, which always follows the #1 pick (the
+  model the Modes card shows as Best fit model; there is no switch threshold), or the pinned model. It is what a Hermes
+  model alias resolves to, and what an agent uses when it does not ask the Chooser.
 * **Default mode**: `chooser.default_mode` (a mode name) applies to every `/v1/choose` call that names no mode.
   Built-in preset **`Default`** (new in `config.json` `aliases`, first in `starter_aliases`): a balanced
   coding / reasoning / chat mix. A workspace without a `Default` alias still lists the preset (`source: "preset"`);

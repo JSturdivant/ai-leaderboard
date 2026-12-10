@@ -628,10 +628,7 @@ body.read-only .alias-card input, body.read-only .alias-card select { pointer-ev
 .defmode[aria-pressed="true"] { color: var(--warn); }
 .defmode[aria-pressed="true"] svg.i { fill: currentColor; }
 .defmode:disabled { opacity: .5; cursor: default; }
-.ac-default { display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); }
-.ac-default .lbl { font-size: 0.66rem; line-height: 1.4; }
-.ac-default code, .ch-panel code { font-size: 0.74rem; }
-.ad-row { font-size: 0.86rem; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ch-panel code { font-size: 0.74rem; }
 .dm-name { cursor: pointer; } .dm-name:hover { color: var(--accent); }
 .tbar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--border-color); min-width: 80px; }
 .tbar i, .tbar-legend i { display: block; }
@@ -776,6 +773,12 @@ input[type="range"]:focus-visible, .chip:focus-visible, .defmode:focus-visible {
 .ad-link { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 0.74rem; color: var(--al); }
 .ad-link svg.i { width: 13px; height: 13px; }
 .ad-link code { color: inherit; background: var(--al-soft); padding: 1px 6px; border-radius: 5px; font-size: 0.7rem; }
+.hp-label .ptag { margin-left: 6px; text-transform: none; vertical-align: 1px; }
+.hp-use { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border-subtle); font-size: 0.74rem; color: var(--text-muted); }
+.hp-pin { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; margin-top: 10px; font-size: 0.76rem; color: var(--text-secondary); padding: 6px 8px; border-radius: 8px; background: var(--warn-soft); }
+.hp-pin svg.i { width: 13px; height: 13px; color: var(--warn); flex: none; margin-top: 1px; }
+.hp-pin span { flex: 1; min-width: 0; }
+.hp-pin a { font-size: 0.74rem; }
 
 /* Methodology: a short contents line, and a lede under each product flow */
 .method-toc { display: flex; gap: 6px; flex-wrap: wrap; margin: -6px 0 6px; }

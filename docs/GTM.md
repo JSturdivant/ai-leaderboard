@@ -32,7 +32,7 @@ your agents which model to call for every request, without touching their traffi
 | Matrix, leaderboard, methodology | ✓ | ✓ | ✓ | ✓ |
 | Aliases | 4 | 25 | 100 | custom |
 | Fallback models per alias | 1 | 3 | 5 | custom |
-| Pinned routes & switch thresholds | — | ✓ | ✓ | ✓ |
+| Pinned routes | — | ✓ | ✓ | ✓ |
 | Custom fit weights (save) | preview only | ✓ | ✓ | ✓ |
 | Webhooks on #1 change | — | ✓ | ✓ | ✓ |
 | API + Chooser requests / day | 200 | 10,000 | 100,000 | custom |
@@ -57,7 +57,7 @@ extraction (5 seats included).
 ## Upgrade moments (built into the product)
 
 1. **Chooser quota** → 429 with `upgrade: pro` the day an agent goes to production.
-2. **Pinning a route or changing the switch threshold, a 2nd fallback** → Pro.
+2. **Pinning a route, a 2nd fallback** → Pro.
 3. **Dragging a weight slider on Free** → instant preview, "saving custom weights is a Pro feature" → upgrade dialog.
 4. **Adding a 5th alias** → 402 → upgrade dialog with Pro recommended.
 5. **Webhook / CSV / second API key** → lock notes with an inline Upgrade button.

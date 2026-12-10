@@ -709,14 +709,17 @@
         const def = m.is_default || (MODES && MODES.default_mode === name);
         return `<button type="button" class="btn btn-ghost btn-icon defmode" data-defmode="${esc(name)}" aria-pressed="${def}" ${chRO() ? "disabled" : ""} title="${def ? "The default mode: the Auto-Chooser uses it when an agent names none" : "Make " + esc(name) + " the default mode (the Auto-Chooser uses it when an agent names none)"}" aria-label="Default mode: ${esc(name)}${def ? " (selected)" : ""}">${icon("star")}</button>`;
     }
-    // which product a setting on a mode card feeds: both, the Auto-Chooser (per call) or Auto-Alias (the default model)
+    // which product a setting on a mode card feeds: both (the shared criteria and the best fit model), the Auto-Chooser (per call) or Auto-Alias
     const PTAG = { both: ["both", "Both", "Used by the Auto-Chooser and Auto-Alias"], ch: ["ch", "Auto-Chooser", "Used by the Auto-Chooser, per call"], al: ["al", "Auto-Alias", "Kept current by Auto-Alias"] };
     const ptag = (k) => `<span class="ptag ${PTAG[k][0]}" title="${PTAG[k][2]}">${PTAG[k][1]}</span>`;
-    function modeDefaultLine(name) {
-        const m = modeOf(name);
-        if (!m) return "";
-        const live = !!(m.default_model && m.source !== "preset");
-        return `<div class="ac-default"><span class="lbl">Default model ${ptag("al")}</span><div class="ad-row">${defaultModelText(m.default_model)}${live ? `<a class="ad-link" href="#auto-alias" title="How ${esc(name)}'s default model moves, its fallbacks and history">${icon("route")}<code>${esc(envName(name))}</code></a>` : ""}</div></div>`;
+    // Under the Best fit model: the alias that serves it (Auto-Alias and the Auto-Chooser's default model for the mode both
+    // follow the #1 fit exactly), or, when the alias is pinned, the model they use instead.
+    function bestFitUse(name, bestId) {
+        const m = modeOf(name), dm = m && m.default_model;
+        if (!dm) return "";
+        if (dm.pinned && dm.model !== bestId) return `<div class="hp-pin">${icon("lock")}<span>Pinned: Auto-Alias and the Auto-Chooser use ${defaultModelText({ ...dm, pinned: false })} instead.</span><a href="#auto-alias">Change</a></div>`;
+        if (m.source === "preset") return "";
+        return `<div class="hp-use"><span>Auto-Alias serves it as</span><a class="ad-link" href="#auto-alias" title="${esc(name)}'s alias: its fallbacks and history">${icon("route")}<code>${esc(envName(name))}</code></a></div>`;
     }
     // — priorities: the soft 3-way tradeoff, edited on the card (the hard price limit is the cap below it) —
     function triParts(t) { return [["performance", t.performance], ["cost", t.cost], ["speed", t.speed]]; }
@@ -811,7 +814,7 @@
             const h = card.querySelector("[data-modehead]"), s = card.querySelector("[data-modestar]"), d = card.querySelector("[data-modedm]");
             if (h) h.innerHTML = modeHead(name);
             if (s) s.innerHTML = modeStar(name);
-            if (d) d.innerHTML = modeDefaultLine(name);
+            if (d) d.innerHTML = bestFitUse(name, d.dataset.modedm);
             const pr = card.querySelector("[data-modepri]"); if (pr) pr.innerHTML = triControl(name);
         });
     }
@@ -843,7 +846,7 @@
         return `<div class="ch-panel" data-chpanel="${esc(name)}">
             <div class="tune-head"><b>${icon("sparkle")} Per-call limits</b>${ptag("ch")}<span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
             ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit Auto-Chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
-            <p class="w-hint">Applied by the Auto-Chooser on every call in this mode, on top of the shared criteria. They don't change the default model.</p>
+            <p class="w-hint">Applied by the Auto-Chooser on every call in this mode, on top of the shared criteria. They don't change the best fit model.</p>
             <fieldset class="ch-set"><legend>Constraints</legend>
                 <div class="ch-grid">${chipsField(name, "models", "Only these models", "model", "model id…")}${chipsField(name, "exclude_models", "Never these models", "model", "model id…")}
                 ${chipsField(name, "vendors", "Only these vendors", "vendor", "e.g. anthropic")}${chipsField(name, "exclude_vendors", "Never these vendors", "vendor", "e.g. x-ai")}
@@ -1054,9 +1057,10 @@
         if (!picks.length) return `<div class="pick-empty">No eligible model has enough benchmark data. Try ${effectiveFloor(name) ? "lowering the floor or " : ""}raising the cap.</div>`;
         const [first, ...rest] = picks, m = byId[first.id];
         const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
-        const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit today</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
+        const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit model <span class="ptag both" title="Auto-Alias serves it behind the mode's alias, and the Auto-Chooser uses it as the mode's default model">Both</span></span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
             <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
-            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
+            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div>
+            <div data-modedm="${esc(m.id)}">${bestFitUse(name, m.id)}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
             return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.name)} · ${esc(mm.id)} (click for details)" tabindex="0" role="button">${esc(shortName(mm))}</span>
@@ -1127,7 +1131,7 @@
         const lockNote = isGuest() ? `<div class="preview-note">${icon("info")}<span>Preview only.</span><a href="/signup">Sign up to save</a></div>`
             : !can("custom_weights") ? `<div class="preview-note">${icon("lock")}<span>Preview: saving custom weights is a Pro feature.</span><a data-upgrade="custom_weights">Upgrade</a></div>` : "";
         const cur = (DATA.config.current_models || {})[name] || "";
-        return `<div class="tune-head"><b>${icon("chart")} What matters</b>${ptag("both")}</div>${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0: it counts at the market median for that dimension.</p>
+        return `<div class="tune-head"><b>${icon("chart")} Performance tuning</b>${ptag("both")}</div>${lockNote}<p class="w-hint">How much each dimension (▸ for its benchmarks) counts toward <b>${esc(name)}</b>'s fit. The % is its share; 0 turns it off. A benchmark a model wasn't tested on is never scored as 0: it counts at the market median for that dimension.</p>
             ${groups}
             <div class="w-actions"><button class="btn btn-sm" data-wreset="${esc(name)}" title="Back to this alias's default weights">Reset weights</button></div>
             <div class="cur-field"><span class="lbl">Model you use today</span><input type="text" list="modelList" data-current="${esc(name)}" value="${esc(cur)}" placeholder="e.g. openai/gpt-5.6-sol" ${isGuest() ? "disabled" : ""}></div>`;
@@ -1328,9 +1332,8 @@
         const custom = P.weights[name] ? `<span class="badge${can("custom_weights") ? "" : " lock"}" data-wbadge title="${can("custom_weights") ? "Custom weights" : "Custom weights (preview)"}">custom</span>` : `<span class="badge" data-wbadge hidden>custom</span>`;
         return `<div class="card alias-card ${P.dim === "alias:" + name ? "viewing" : ""}" data-alias="${esc(name)}">
             <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}<span class="mode-badges" data-modehead>${modeHead(name)}</span></div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div><span data-modestar>${modeStar(name)}</span></div>
-            <div data-modedm>${modeDefaultLine(name)}</div>
-            <div data-modepri>${triControl(name)}</div>
             <div class="ac-cost"><div class="pri-head"><span class="lbl">Price limit ${ptag("both")}</span><span class="pri-hint" title="A hard limit on the blended price per million tokens. Models outside it are never chosen, whatever the priorities say.">hard · never exceeded · blended $/M</span></div>${capUI}${slider}</div>
+            <div data-modepri>${triControl(name)}</div>
             <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             ${weightsDetails(name)}
             <div class="ac-foot"><button class="btn btn-ghost" data-tune="${esc(name)}" aria-expanded="${!!P.wOpen[name]}">${icon("sliders")}Tune</button>
@@ -1803,7 +1806,7 @@
             ["tuned", "Tune a mode", "Set the price limit, priorities or weights on a card below, or add your own mode.", ""],
             ["key", "Create an API key", "Each agent or service gets its own key, scoped to what it needs.", `<a class="btn btn-sm" href="#settings/api">Create key</a>`],
             ["call", "Connect a product", "Install the Auto-Chooser plugin, or subscribe an app to an Auto-Alias.", `<a class="btn btn-sm" href="#chooser">Auto-Chooser</a> <a class="btn btn-sm" href="#auto-alias">Auto-Alias</a>`],
-            ["webhook", "Get notified when a default model changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
+            ["webhook", "Get notified when a best fit model changes", can("webhooks") ? "We POST a signed event to your endpoint." : "Webhooks come with Pro.", `<a class="btn btn-sm" href="#settings/webhooks">${can("webhooks") ? "Set up" : "See Pro"}</a>`],
             ["invite", "Invite your team", can("team") ? "Share aliases, weights and keys with teammates." : "Shared workspaces come with Team.", `<a class="btn btn-sm" href="#settings/members">${can("team") ? "Invite" : "See Team"}</a>`],
         ].filter(Boolean);
         const done = steps.filter(([k]) => o[k]).length;
@@ -2836,18 +2839,18 @@
     }
 
 
-    // ── Auto-Alias: each mode's default model behind a stable alias (a route), how it moves, how to subscribe, history ──
-    // Routes come from GET /api/routing (router.py: sticky, with fallbacks); a mode's controls are saved with
-    // PUT /api/routing/routes/<alias>. History is pick_history: kind 'route' is a default-model switch, the rest are
-    // changes of the mode's #1 fit (which the switch threshold may have held back).
+    // ── Auto-Alias: each mode's Best fit model behind an alias (a route), pinning, how to subscribe, history ──
+    // Routes come from GET /api/routing (router.py: the #1 fit or a pin, with fallbacks); a mode's controls are saved with
+    // PUT /api/routing/routes/<alias>. History is pick_history: kind 'route' is a switch of the model an alias serves, the
+    // rest are changes of the mode's #1 fit (the same moves, unless the alias is pinned).
     let ROUTING = null, ALIAS_HIST = null, aliasHistMode = "", aliasHistAll = false;
     const envName = (a) => "LOM_ALIAS_" + (String(a).replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase() || "X");
     const aaRO = () => isGuest() || ME.role === "viewer";
     const modelLabel = (id) => (id ? (byId[id] ? shortName(byId[id]) : bareName(id)) : "—");
     function aliasPitch() {
         return `<div class="card set-card full route-pitch"><h2>${icon("route")}One alias per mode, always on the best model</h2>
-            <p>Point your apps at a mode's alias instead of a model ID. Auto-Alias keeps every alias on the best fit for its mode as prices and benchmarks move, switches only when a model is clearly better, and tells your apps when it does.</p>
-            <ul class="ticks-sm"><li>${icon("check")}Sticky routes with a switch threshold, or pin a model</li><li>${icon("check")}Ordered fallbacks for requests the main model can't serve</li><li>${icon("check")}Subscribe by webhook, config file, REST or MCP</li><li>${icon("check")}A history of every switch</li></ul>
+            <p>Point your apps at a mode's alias instead of a model ID. Auto-Alias keeps every alias on its mode's best fit model as prices and benchmarks move, and tells your apps when it switches.</p>
+            <ul class="ticks-sm"><li>${icon("check")}Always the mode's best fit model, or pin one</li><li>${icon("check")}Ordered fallbacks for requests the main model can't serve</li><li>${icon("check")}Subscribe by webhook, config file, REST or MCP</li><li>${icon("check")}A history of every switch</li></ul>
             <div class="w-actions" style="margin-top:16px"><a class="btn btn-primary" href="/signup">Start free</a><a class="btn" href="#methodology/how-alias">How it works</a><a class="btn" href="/docs#routes" target="_blank" rel="noopener">Read the docs</a></div></div>`;
     }
     function aliasNames() {
@@ -2857,25 +2860,24 @@
     function aliasCfg(name) {
         const r = ROUTING.routes[name] || {}, stored = (ROUTING.config || {})[name] || {}, d = ROUTING.defaults || {}, lim = (ROUTING.limits || {}).fallbacks;
         const fb = stored.fallbacks ?? d.fallbacks ?? 2;
-        return { mode: r.mode || "auto", pinned: r.pinned || null, min_gain: r.min_gain ?? d.min_gain ?? 1, fallbacks: lim == null ? fb : Math.min(fb, lim) };
+        return { mode: r.mode || "auto", pinned: r.pinned || null, fallbacks: lim == null ? fb : Math.min(fb, lim) };
     }
     function aliasRow(name) {
         const r = ROUTING.routes[name], cfg = aliasCfg(name), ro = aaRO(), gated = !can("routing_controls");
         const m = r.model && byId[r.model], low = m && m._cand;
-        const fitOf = r.fit_of || {}, top = r.top_pick, held = cfg.mode === "auto" && top && r.model && top !== r.model;
+        const fitOf = r.fit_of || {}, top = r.top_pick, held = cfg.mode === "pinned" && top && r.model && top !== r.model;
         const gain = held && fitOf[top] != null && fitOf[r.model] != null ? fitOf[top] - fitOf[r.model] : null;
         const model = r.model ? `<div class="aa-model"><b data-model="${esc(r.model)}" tabindex="0" role="button" title="${esc(r.model)} (click for details)">${esc(modelLabel(r.model))}</b>${cfg.mode === "pinned" ? ` <span class="badge lock">Pinned</span>` : ""}${m ? dealTag(m) : ""}</div>
                 <div class="aa-meta">${low ? `${usdM(m._cost)} · via ${esc(low.provider.replace(/ \(.*\)$/, ""))}` : ""}${r.fit != null ? ` · fit ${num1(r.fit)}` : ""} · since ${esc(relTime(r.since))}</div>
-                <div class="aa-why">${esc(r.reason || "")}</div>${held ? `<div class="aa-held">${icon("info")}<span>Top fit now: <b data-model="${esc(top)}" role="button" tabindex="0">${esc(modelLabel(top))}</b>${gain != null ? ` (+${num1(gain)})` : ""}, below the switch threshold</span></div>` : ""}`
+                <div class="aa-why">${esc(r.reason || "")}</div>${held ? `<div class="aa-held">${icon("info")}<span>Best fit model: <b data-model="${esc(top)}" role="button" tabindex="0">${esc(modelLabel(top))}</b>${gain != null ? ` (${gain >= 0 ? "+" : ""}${num1(gain)} fit)` : ""}. Pinned instead.</span></div>` : ""}`
             : `<div class="aa-why">${esc(r.reason || "No eligible model")}</div>`;
         const fbs = (r.fallbacks || []).length ? `<ol class="aa-fb">${r.fallbacks.map((f) => `<li><span data-model="${esc(f)}" role="button" tabindex="0" title="${esc(f)}">${esc(modelLabel(f))}</span></li>`).join("")}</ol>` : `<span class="muted">None</span>`;
         const lim = (ROUTING.limits || {}).fallbacks, maxFb = lim == null ? 5 : Math.min(5, lim);
-        const lock = gated ? ` title="Pinning and switch thresholds are a Pro feature" data-upgrade="routing_controls"` : "";
+        const lock = gated ? ` title="Pinning is a Pro feature" data-upgrade="routing_controls"` : "";
         const dis = (x) => (ro || x ? "disabled" : "");
         const ctl = `<div class="aa-ctl">
-            <div class="seg" role="radiogroup" aria-label="${esc(name)}: how the default model moves">${[["auto", "Follow best fit"], ["pinned", "Pin"]].map(([v, l]) => `<label class="tab ${cfg.mode === v ? "active" : ""}"${v === "pinned" ? lock : ""}><input type="radio" class="sr-only" name="aa-${esc(envName(name))}" value="${v}" data-aamode="${esc(name)}" ${cfg.mode === v ? "checked" : ""} ${dis(v === "pinned" && gated)}>${l}${v === "pinned" && gated ? icon("lock") : ""}</label>`).join("")}</div>
-            <div class="aa-ctl-row">${cfg.mode === "pinned" ? `<label class="aa-f"><span>Model</span><input type="text" list="modelList" data-aapin="${esc(name)}" value="${esc(cfg.pinned || "")}" placeholder="vendor/model" ${dis(gated)}></label>`
-                : `<label class="aa-f"${gated ? lock : ` title="Switch only when another model's fit beats the current default by this many points"`}><span>Switch at +</span><input type="number" min="0" max="20" step="0.5" data-aagain="${esc(name)}" value="${cfg.min_gain}" ${dis(gated)} aria-label="${esc(name)}: switch threshold in fit points"><em>fit</em></label>`}
+            <div class="seg" role="radiogroup" aria-label="${esc(name)}: follow the best fit model or pin one">${[["auto", "Follow best fit"], ["pinned", "Pin"]].map(([v, l]) => `<label class="tab ${cfg.mode === v ? "active" : ""}"${v === "pinned" ? lock : ""}><input type="radio" class="sr-only" name="aa-${esc(envName(name))}" value="${v}" data-aamode="${esc(name)}" ${cfg.mode === v ? "checked" : ""} ${dis(v === "pinned" && gated)}>${l}${v === "pinned" && gated ? icon("lock") : ""}</label>`).join("")}</div>
+            <div class="aa-ctl-row">${cfg.mode === "pinned" ? `<label class="aa-f"><span>Model</span><input type="text" list="modelList" data-aapin="${esc(name)}" value="${esc(cfg.pinned || "")}" placeholder="vendor/model" ${dis(gated)}></label>` : ""}
             <label class="aa-f"><span>Fallbacks</span><select data-aafb="${esc(name)}" ${dis(false)} aria-label="${esc(name)}: number of fallbacks">${Array.from({ length: maxFb + 1 }, (_, i) => `<option value="${i}" ${cfg.fallbacks === i ? "selected" : ""}>${i}</option>`).join("")}</select></label></div></div>`;
         return `<div class="aa-row" data-aarow="${esc(name)}">
             <div class="aa-name"><b>${esc(name)}</b><code title="The alias in the config file">${esc(envName(name))}</code><a class="aa-edit" href="#modes" title="Edit ${esc(name)}'s criteria on Modes">${icon("sliders")}Criteria</a></div>
@@ -2884,10 +2886,10 @@
     function aliasesCard() {
         const names = aliasNames(), ro = aaRO();
         const note = isGuest() ? "" : ME.role === "viewer" ? `<div class="preview-note">${icon("lock")}<span>View only: ask an admin to change how aliases move.</span></div>`
-            : !can("routing_controls") ? `<div class="preview-note">${icon("lock")}<span>Pinning and switch thresholds are a Pro feature. Fallbacks are on every plan.</span><a data-upgrade="routing_controls">Upgrade</a></div>` : "";
+            : !can("routing_controls") ? `<div class="preview-note">${icon("lock")}<span>Pinning is a Pro feature. Fallbacks are on every plan.</span><a data-upgrade="routing_controls">Upgrade</a></div>` : "";
         return `<div class="card set-card full" id="aliasRoutes"><div class="ms-head"><h2>${icon("route")}Your aliases</h2><span class="save-state" id="aaSave" aria-live="polite"></span></div>
-            <p>One alias per <a href="#modes">mode</a>. Apps ask for the alias and get its default model, plus fallbacks for requests it can't serve. A mode's criteria live on Modes; how its default model moves is set here.</p>${note}
-            <div class="aa-list${ro ? " is-ro" : ""}"><div class="aa-row aa-th"><span>Alias</span><span>Default model</span><span>Fallbacks, in order</span><span>How it moves</span></div>
+            <p>One alias per <a href="#modes">mode</a>. Apps ask for the alias and get the mode's best fit model, the same model the Auto-Chooser uses as the mode's default, plus fallbacks for requests it can't serve. A mode's criteria live on Modes; pin a model here to override the best fit.</p>${note}
+            <div class="aa-list${ro ? " is-ro" : ""}"><div class="aa-row aa-th"><span>Alias</span><span>Best fit model</span><span>Fallbacks, in order</span><span>Follow or pin</span></div>
             ${names.map(aliasRow).join("") || `<div class="list-empty">No aliases yet: <a href="#modes">add a mode</a>.</div>`}</div></div>`;
     }
     function subscribeCard() {
@@ -2902,7 +2904,7 @@
         return `<div class="card set-card full" id="aliasSubscribe"><h2>${icon("zap")}Subscribe</h2>
             <p>Use an alias where you would put a model ID, then choose how your apps hear about a change. ${key ? `Requests need an API key with the <code>read</code> scope: <a href="#settings/api">create one in Settings → API keys</a>.` : "This instance needs no key."}</p>
             <div class="sub-grid">
-            ${tile("zap", "Webhook", "push", `<p>We POST a signed <code>route.changed</code> event the moment a default model moves, with the old and new model.</p>`, hookFoot)}
+            ${tile("zap", "Webhook", "push", `<p>We POST a signed <code>route.changed</code> event the moment an alias's model moves, with the old and new model.</p>`, hookFoot)}
             ${tile("download", "Config file", "poll", `<p>Every alias and its fallbacks in one file, as dotenv or JSON. The ETag makes polling cheap.</p>${snip("aaEnv", `curl -s "${base}/v1/aliases/config?format=env"${auth}`)}`,
                 `<a class="btn btn-sm" href="/v1/aliases/config?format=env" download="lom-aliases.env">${icon("download")}.env</a> <a class="btn btn-sm" href="/v1/aliases/config" download="lom-aliases.json">${icon("download")}JSON</a>`)}
             ${tile("route", "REST", "pull", `<p>One alias: its model, fallbacks and why. Add <code>?tools=1</code> or <code>?context=N</code> to skip models that can't serve the request.</p>${snip("aaRest", `curl -s "${base}/v1/routes/${encodeURIComponent(first)}"${auth}`)}`)}
@@ -2918,10 +2920,10 @@
             <label class="check"><input type="checkbox" id="aaHistAll" ${aliasHistAll ? "checked" : ""}> Include #1 fit changes</label></div>`;
         const list = rows.map((h) => `<div class="list-row aa-hrow"><span class="meta" title="${esc(new Date(h.at * 1000).toLocaleString())}">${esc(relTime(h.at))}</span><b>${esc(h.alias)}</b>
             <span class="aa-move"><span data-model="${esc(h.from_model || "")}" role="button" tabindex="0">${esc(modelLabel(h.from_model))}</span> → <b data-model="${esc(h.to_model || "")}" role="button" tabindex="0">${esc(modelLabel(h.to_model))}</b></span>
-            ${h.kind === "route" ? `<span class="pill good" title="The alias's default model changed: subscribers were told">Switched</span>` : `<span class="pill muted" title="The mode's #1 fit changed; the default model follows only past the switch threshold">#1 fit</span>`}</div>`).join("");
-        const empty = H.history.length ? "No changes match these filters." : "No switches yet. They appear here when new market data or your criteria move an alias's default model.";
+            ${h.kind === "route" ? `<span class="pill good" title="The model the alias serves changed: subscribers were told">Switched</span>` : `<span class="pill muted" title="The mode's best fit model changed (a pinned alias stays on its pin)">#1 fit</span>`}</div>`).join("");
+        const empty = H.history.length ? "No changes match these filters." : "No switches yet. They appear here when new market data or your criteria change a mode's best fit model.";
         return `<div class="card set-card full" id="aliasHistory"><div class="ms-head"><h2>${icon("history")}History</h2>${ctl}</div>
-            <p>Every time an alias's default model changed${H.days ? `, over the last ${H.days} days` : ""}. With <b>#1 fit changes</b>, also every time a mode's best fit changed, whether or not the alias followed.</p>
+            <p>Every time the model an alias serves changed${H.days ? `, over the last ${H.days} days` : ""}. With <b>#1 fit changes</b>, also every time a mode's best fit model changed, including while its alias was pinned.</p>
             <div class="list">${list || `<div class="list-empty">${empty}</div>`}</div></div>`;
     }
     async function renderAutoAlias(sub) {
@@ -2950,7 +2952,7 @@
             if (row) row.outerHTML = aliasRow(name);
             aaSaveState("saved", "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
             try { knownVersion = (await getJSON("/api/workspace/version")).version; } catch (e) { /* the watcher catches up */ }
-            loadModes().then(refreshModeMarks);  // a pin changes the mode's default model
+            loadModes().then(refreshModeMarks);  // a pin changes the model the mode's alias and Auto-Chooser default use
             getJSON("/api/workspace/history").then((h) => { ALIAS_HIST = h; const c = $("aliasHistory"); if (c) c.outerHTML = historyCard(); }).catch(() => {});
         } catch (e) {
             aaSaveState("error", "Not saved");
@@ -2971,10 +2973,6 @@
                 const v = t.value.trim();
                 if (!v.includes("/")) { toast("Pin a model id like vendor/model"); t.value = aliasCfg(t.dataset.aapin).pinned || ""; return; }
                 saveAliasRoute(t.dataset.aapin, { mode: "pinned", pinned: v });
-            } else if (t.dataset.aagain) {
-                const n = Number(t.value);
-                if (!Number.isFinite(n) || n < 0 || n > 20) { toast("The switch threshold is 0 to 20 fit points"); t.value = aliasCfg(t.dataset.aagain).min_gain; return; }
-                saveAliasRoute(t.dataset.aagain, { min_gain: n });
             } else if (t.dataset.aafb) saveAliasRoute(t.dataset.aafb, { fallbacks: Number(t.value) });
             else if (t.id === "aaHistMode") { aliasHistMode = t.value; $("aliasHistory").outerHTML = historyCard(); }
             else if (t.id === "aaHistAll") { aliasHistAll = t.checked; $("aliasHistory").outerHTML = historyCard(); }
@@ -3024,7 +3022,7 @@
                 <div><span class="lbl">At regular prices</span><ol>${without || "<li class=\"muted\">no eligible model</li>"}</ol></div></div>`;
         }).join("");
         const aliasCard = `<div class="card set-card full"><h2>${icon("target")}Modes changed by deals</h2>
-            ${aliasRows ? `<p>Each mode's top three fits at today's deal prices, next to what they would be at regular prices. Auto-Alias follows the live fits (switch thresholds still apply) and moves back when a deal ends.</p>${aliasRows}`
+            ${aliasRows ? `<p>Each mode's top three fits at today's deal prices, next to what they would be at regular prices. Auto-Alias follows the live best fit and moves back when a deal ends.</p>${aliasRows}`
                 : `<p class="muted" style="margin:0">No deal changes any of your modes right now: none brings a better model under a mode's price limit or ahead of an equal fit.</p>`}</div>`;
         const rows = (dealFilter === "picks" ? changing : dealFilter === "best" ? best : all);
         const kindPill = (d) => `<span class="pill ${KIND_PILL[d.kind] || "muted"}" title="${esc(d.kind === "promo" ? `Published by ${d.source}: the provider lists the regular and the discounted price` : d.kind === "price_cut" ? `Price fell from a price that held for ${(DATA.config.deals || {}).price_cut_min_days || 7}+ days` : (d.title || "Announced offer"))}">${esc(d.kind_label)}</span>`;

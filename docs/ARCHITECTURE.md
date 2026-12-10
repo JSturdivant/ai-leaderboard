@@ -46,19 +46,21 @@ deals.impact(view, alias defs, picks) ─► re-score at regular prices (view.re
 ```
 
 * Picks are always priced at the deal, so a deal changes a pick exactly when it brings a model under an alias's cap
-  (or below its floor) or breaks a fit tie; the routes follow with their usual hysteresis and revert when it ends.
+  (or below its floor) or breaks a fit tie; the routes follow (unless pinned) and revert when it ends.
 * `_minimal` keeps an offer a deal beats today unless the deal also beats it at regular prices, so the regular-price
   market is exact. A workspace's view filters deals by approved provider like every other price.
 
 ## Model routing
 
-Agents rely on a *route*, not a ranking, so routing is a separate, deliberately sticky layer on top of the picks
-(`router.py`, state in `ws_routes`):
+Agents rely on a *route*, not a ranking, so routing is a separate layer on top of the picks (`router.py`, state in
+`ws_routes`). A route is the mode's best fit model (the #1 pick, what the Modes card shows) unless pinned, and the same
+model is the mode's `default_model` for the Auto-Chooser (`tenants._default_model`):
 
 ```
 picks (ranked, re-scored per workspace) ──► router.update ──► route per alias: model + ordered fallbacks + reason
-                                              │  auto: switch only when the top pick beats the route by min_gain fit
-                                              │        (or at once if the route is no longer eligible/purchasable)
+                                              │  auto: the top pick, switching as soon as the #1 fit changes
+                                              │        (no switch threshold; routes stored with the retired min_gain are
+                                              │        recomputed before they are served: router.needs_update)
                                               │  pinned: one model, still scored
                                               └► pick_history(kind='route'), webhook route.changed
 
@@ -147,7 +149,7 @@ body (prompt? messages? task? weights? limits? filters?)
 | `deals.py` | promos, announced offers, price cuts from the price history; the deal list and which picks deals change |
 | `ranker.py` | `/v1/rank`: validation, filters, factor scoring, explanations, options |
 | `modelmeta.py` | country, open weights, latency estimate, reliability per model |
-| `router.py` | routes per alias (hysteresis, pinning, fallbacks), the serving chain for a request's needs |
+| `router.py` | routes per alias (the best fit model or a pin, fallbacks), the serving chain for a request's needs |
 | `chooser.py` | `/v1/choose`: per-call model, provider and reasoning level, profiles, cost and savings |
 | `chooserlog.py` | the Chooser log: storage, trimming, retention, listing, stats |
 | `aliasconfig.py` | the alias config document (`/v1/aliases/config`, JSON or dotenv) built from live routes |

@@ -88,8 +88,8 @@
             <div class="view-head">
                 <div>
                     <h1>Modes <span class="save-state" id="saveState" aria-live="polite"></span></h1>
-                    <p>A mode is one set of criteria that both products use. The <a href="#chooser"><b>Auto-Chooser</b></a> applies it to every agent call; <a href="#auto-alias"><b>Auto-Alias</b></a> keeps its <b>default model</b>, the best fit held steady, behind a stable alias. Star the <b>default mode</b>: the Auto-Chooser uses it when an agent names none. Click a <b>fit</b> score to see how it was calculated.</p>
-                    <div class="ptag-key" aria-label="Which product uses each setting"><span class="ptag both">Both</span>shared criteria <span class="ptag ch">Auto-Chooser</span>per-call choices <span class="ptag al">Auto-Alias</span>the default model</div>
+                    <p>A mode is one set of criteria that both products use. The <a href="#chooser"><b>Auto-Chooser</b></a> applies it to every agent call; <a href="#auto-alias"><b>Auto-Alias</b></a> serves its <b>best fit model</b> behind a stable alias, and the Auto-Chooser starts from that same model as the mode's default. Star the <b>default mode</b>: the Auto-Chooser uses it when an agent names none. Click a <b>fit</b> score to see how it was calculated.</p>
+                    <div class="ptag-key" aria-label="Which product uses each setting"><span class="ptag both">Both</span>shared criteria and the best fit model <span class="ptag ch">Auto-Chooser</span>per-call choices</div>
                 </div>
                 <div class="view-actions">
                     <label class="inline-field"><span>Cost basis</span><select class="blend-select" aria-label="Cost basis">
@@ -126,12 +126,12 @@
             <div id="reportBody"><div class="spinner" style="margin:60px auto"></div></div>
         </section>
 
-        <!-- Auto-Alias: each mode's default model behind a stable alias, its controls and its history -->
+        <!-- Auto-Alias: each mode's best fit model behind a stable alias, its controls and its history -->
         <section class="view" data-section="auto-alias">
             <div class="view-head">
                 <div>
                     <h1>Auto-Alias <span class="pill">Subscription</span></h1>
-                    <p>Each mode is an alias your apps can subscribe to. Auto-Alias keeps the alias on the mode's <b>default model</b>, the best fit for its criteria, as prices and benchmarks move. It switches only when a model is clearly better, and ships ordered fallbacks. <a href="#methodology/how-alias">How it works</a></p>
+                    <p>Each mode is an alias your apps can subscribe to. Auto-Alias keeps the alias on the mode's <b>best fit model</b> as prices and benchmarks move, switching as soon as the best fit changes (unless you pin a model), and ships ordered fallbacks. <a href="#methodology/how-alias">How it works</a></p>
                 </div>
             </div>
             <div id="autoAliasBody"><div class="spinner" style="margin:60px auto"></div></div>
@@ -143,7 +143,7 @@
             <div class="view-head">
                 <div>
                     <h1>Deals</h1>
-                    <p>Promotions, discounts and recent price cuts on models you can buy through your approved providers. Modes are priced at the deal, so when a deal changes a mode's best fit, its default model can move on its own, and move back when the deal ends.</p>
+                    <p>Promotions, discounts and recent price cuts on models you can buy through your approved providers. Modes are priced at the deal, so when a deal changes a mode's best fit model, its alias moves on its own, and moves back when the deal ends.</p>
                 </div>
             </div>
             <div id="dealsBody"><div class="spinner" style="margin:60px auto"></div></div>
@@ -223,8 +223,8 @@
             <p class="muted method-lede">One decision, from your agent's prompt to the model that answers it: per call, using the mode's criteria. The arithmetic behind each step is in <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/CHOOSER_ALGORITHM.md" target="_blank" rel="noopener">the Chooser algorithm</a>.</p>
             <div class="card cf-shell"><div data-chooser-flow aria-label="How the Auto-Chooser picks a model, step by step"></div></div>
             <h2 class="section-title" id="how-alias">How Auto-Alias works</h2>
-            <p class="muted method-lede">How a mode's default model is chosen, held steady and published: per mode, whenever the market moves. Your apps read it by the mode's name and never hard-code a model.</p>
-            <div class="card cf-shell"><div data-alias-flow aria-label="How Auto-Alias keeps a mode's default model current, step by step"></div></div>
+            <p class="muted method-lede">How a mode's best fit model is chosen and published: per mode, whenever the market moves. Your apps read it by the mode's name and never hard-code a model.</p>
+            <div class="card cf-shell"><div data-alias-flow aria-label="How Auto-Alias keeps a mode's best fit model current, step by step"></div></div>
             <h2 class="section-title" id="how-scores">How scores are built</h2>
             <div class="method" id="methodology"></div>
             <h2 class="section-title" id="sources">Sources &amp; freshness</h2>
