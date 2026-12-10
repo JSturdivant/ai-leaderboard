@@ -2592,7 +2592,7 @@
         const evTxt = ["ask", "context", "tool_loop", "standing"].filter((k) => ev[k]).map((k) => `${({ ask: "ask", context: "conversation", tool_loop: "tool loop", standing: "standing instructions" })[k]} ${pct(ev[k])}`).join(", ");
         const win = w.context_window ? `${kTok(w.context_window)} window: ${pct(w.utilization)} used now, ${pct(w.utilization_at_horizon)} at the horizon${c.growth_per_call ? ` (+${kTok(c.growth_per_call)} per call)` : ""}${w.pressure_points ? ` · −${w.pressure_points} points for a filling window` : ""}` : "window size unknown";
         const tools = c.tools_count ? ` · ${c.tools_count} tools on offer${(c.tools_called || []).length ? `, called ${esc(c.tools_called.join(", "))}` : ""}` : "";
-        return `<div class="cx"><div class="cx-head">${icon("layers")}<span>Context <b>${kTok(c.total_tokens)}</b> tok (${c.source === "client" ? "measured by the client" : "estimated"}) · ${win}${tools}</span></div>
+        return `<div class="cx"><div class="cx-head">${icon("layers")}<span>Context <b>${kTok(c.total_tokens)}</b> tok (${c.source === "client" ? "measured by the client" : "estimated"}${c.tokenizer_factor && c.tokenizer_factor !== 1 ? `, ×${c.tokenizer_factor} for this model's tokenizer` : ""}) · ${win}${tools}</span></div>
             <div class="cx-bar" role="img" aria-label="${esc(segs.map((g) => `${g.label} ${g.tok} tokens`).join(", "))}">${bar}</div>
             <div class="cx-legend">${legend}</div>${evTxt ? `<p class="cx-ev muted">Counted in the triage: ${evTxt}.</p>` : ""}</div>`;
     }

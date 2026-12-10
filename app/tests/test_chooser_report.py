@@ -107,8 +107,10 @@ class ChooserBaselineTests(unittest.TestCase):
                 "metadata": {"seconds_since_last_request": 20, "cached_tokens": 8000}}
         r = run(self.snap, body)
         from lom import chooser
-        req, _ = chooser.parse(body)
+        req, ctx = chooser.parse(body)
         tri, _ = chooser.classify(req)
+        # priced like the baseline: the same reasoning level, so the cache is the only difference
+        req = {**req, "_think": chooser.thinking_estimator(tri, ctx, req["expected_output_tokens"] or tri["suggested_output_tokens"])}
         cold = ranker.quote(self.snap, req, tri, "frontier/max")
         warm = ranker.quote(self.snap, req, tri, "frontier/max", warm=True)
         self.assertLess(warm["estimated_request_usd"], cold["estimated_request_usd"])
@@ -169,7 +171,8 @@ class AggregateTests(unittest.TestCase):
         low = next(b for b in self.rep["by_complexity"] if b["key"] == "low")
         self.assertEqual(high["upgraded"], 1)
         self.assertGreater(low["net_saved_usd"], 0)
-        self.assertEqual([b["key"] for b in self.rep["by_complexity"]][:2], ["low", "high"])  # in difficulty order
+        keys = [b["key"] for b in self.rep["by_complexity"]]
+        self.assertEqual(keys, [k for k in ("low", "medium", "high") if k in keys])  # in difficulty order
         p = self.rep["performance"]
         self.assertEqual(p["rescued"], 1)                     # the cheap default fell short; the upgrade cleared the bar
         self.assertEqual(p["missed"], sum(1 for f in self.fs if f["outcome"] and f["meets_target"] is False))

@@ -120,14 +120,17 @@ def window(ctx_len, prompt_tokens, out_tokens, think_tokens, turns, tokens_per_t
 
 
 def block(comp, source, chosen, evidence_share, plan):
-    """The response's `context` block: each category's tokens, share, cache state and cost on the chosen model; the
-    answer and thinking; the chosen model's window; how much each part counted in the triage."""
+    """The response's `context` block: each category's tokens, share, cache state and cost on the chosen model (counted
+    in its tokens: the client's estimates times its tokenizer factor); the answer and thinking; the chosen model's
+    window; how much each part counted in the triage."""
+    cost = (chosen or {}).get("cost") or {}
+    f = cost.get("tokenizer_factor") or 1.0    # categories in the chosen model's own tokens, like its cost
+    comp = {**comp, **{k: int(round((comp.get(k) or 0) * f)) for k in CATEGORIES}}
     total = sum(comp.get(k) or 0 for k in CATEGORIES) or 1
-    out = {"source": source, "total_tokens": sum(comp.get(k) or 0 for k in CATEGORIES), "composition": {},
+    out = {"source": source, "total_tokens": sum(comp.get(k) or 0 for k in CATEGORIES), "tokenizer_factor": f, "composition": {},
            "tools_count": comp.get("tools_count"), "tools_called": comp.get("tools_called") or [],
            "images": comp.get("images") or 0, "added_tokens": comp.get("added_tokens"),
            "growth_per_call": plan.get("tokens_per_turn"), "evidence_share": evidence_share, "output": None, "window": None}
-    cost = (chosen or {}).get("cost") or {}
     toks, prices = cost.get("tokens") or {}, cost.get("prices_per_m") or {}
     cached_left = int(toks.get("cached") or 0)
     inp, cr = prices.get("input"), prices.get("cache_read")

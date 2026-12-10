@@ -95,6 +95,9 @@ in development).
 * New top-level `mode` (string): a mode name (any case), `"default"` = the workspace's default mode, `"none"` = no
   mode. `profile` keeps working (`profile: "default"` still means no profile/mode). `mode` wins over `profile`.
 * **Neither given → the workspace's default mode applies** (beta key / no workspace: the preset `Default`).
+* A mode's performance mix is the prior the request's own mix is blended with. A mode the request names keeps ≥ 75 %
+  of it; the workspace default mode, which applies to every call that names none, is an implicit prior: a call that
+  clearly differs from it leads (α up to 0.85). See [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md) §2–3.
 * New top-level `tradeoff` (`{performance, cost, speed}`): sugar for `weights.performance / savings / latency`.
 * A mode supplies, wherever the request does not set them itself: `performance`, its tradeoff as `weights`,
   constraints (scalar caps: the stricter of the two; `exclude_*` lists: union; allow lists: intersection when both

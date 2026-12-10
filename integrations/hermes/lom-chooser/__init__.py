@@ -138,14 +138,16 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         return None
     if model and model != sess.native_model:
         sess.configured_model = model                     # the baseline for savings, even after a native switch
-    decision = None
+    decision, estimate = None, None
     if not eff["every_call"] and api_call_count and api_call_count > 1 and sess.turn_decision:
         decision = sess.turn_decision                     # once per user turn: reuse it inside the tool loop
+        estimate = rc.request_estimate(request)
     else:
         payload = rc.build_payload(cfg, request, default_model=sess.configured_model or model, provider=provider, session=sess,
                                    api_call_index=api_call_count, agent="hermes",
                                    agent_version=_state["hermes_version"], platform=platform)
         decision = _state["client"].choose(payload)
+        estimate = sess.last_input_estimate
         if decision is not None:
             sess.mode_changed = False                     # the server has acted on it (or could not: it says so in the log)
             sess.ledger.chosen += 1
@@ -159,9 +161,10 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         if eff["mode"] == "apply" and sess.last_model and sess.last_model != request.get("model") \
                 and host in rc.REWRITABLE and sess.last_provider == host:
             new = rc.with_model(cfg, request, sess.last_model, host)
-            sess.pending[api_request_id or "_"] = {"model": sess.last_model, "provider": sess.last_provider, "fallback": True}
+            sess.pending[api_request_id or "_"] = {"model": sess.last_model, "provider": sess.last_provider, "fallback": True,
+                                                   "estimate": estimate}
             return {"request": new, "source": PLUGIN_ID, "reason": "Chooser unavailable: kept the session's current model"}
-        sess.pending[api_request_id or "_"] = {"model": request.get("model"), "provider": host}
+        sess.pending[api_request_id or "_"] = {"model": request.get("model"), "provider": host, "estimate": estimate}
         return None
 
     sess.last_decision = decision
@@ -170,7 +173,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     sent = new["model"] if new else request.get("model")
     applied_provider = decision.get("provider") if new else host
     sess.pending[api_request_id or "_"] = {"model": sent, "provider": applied_provider, "decision": decision,
-                                           "applied": bool(new)}
+                                           "applied": bool(new), "estimate": estimate}
     _log("lom-chooser: %s -> %s via %s, reasoning %s (%s; expected $%s)", decision.get("decision"),
          decision.get("model"), decision.get("provider"), (decision.get("reasoning") or {}).get("effort") or "n/a",
          "applied" if new else "advisory", (decision.get("cost") or {}).get("expected_request_usd"))
@@ -219,6 +222,9 @@ def on_post_api_request(session_id=None, api_request_id=None, response=None, res
         sess.last_prompt_tokens = usage.get("prompt_tokens") or (
             (usage.get("input_tokens") or 0) + (usage.get("cache_read_tokens") or 0) + (usage.get("cache_write_tokens") or 0))
         sess.note_cache(model, sess.last_prompt_tokens, sess.last_upstream, now=sess.last_at)
+        # usage against the estimates, reported with the next request (the decision's id names an applied model)
+        served = d.get("model") if p.get("applied") and d.get("model") else model
+        sess.last_call = rc.last_call(served, usage, p.get("estimate"), d if p.get("applied") else None)
     led = sess.ledger
     led.calls += 1
     if prev and model and prev != model:

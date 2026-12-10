@@ -30,6 +30,7 @@ import math
 import secrets
 import time
 
+from . import calibration as calibration_mod
 from . import context as context_mod
 from . import convcost
 from . import scoring as sc
@@ -65,6 +66,7 @@ SUFF_MIN, SUFF_MAX_AUTO = 0.70, 0.98
 SUFF_AUTO_ESCALATION = 0.03   # per escalation level (a retry, a failing tool loop)
 MANY_TOOLS = triage_mod.MANY_TOOLS
 ESCALATION_UPGRADE_BAR = 0.5  # after a failure, a better model needs this share of the usual switch bar
+FORMAT_POINTS = 2.0  # an ask that wants JSON: points off a model whose source says it has no JSON mode
 HEADROOM_CREDIT = 0.25
 SHORTFALL_PENALTY = 1.0  # extra cost per point below a lenient target; fades to 0 as the target reaches the best
 HARD_TASKS = ("math", "logic", "debugging", "agentic", "research")
@@ -541,6 +543,10 @@ def rank(snapshot, req, tri=None):
     cur_drop = {}
     needs_tools = f["tools"] if f["tools"] is not None else (True if tri["needs"]["tools"] else None)
     needs_vision = f["vision"] if f["vision"] is not None else (True if tri["needs"]["vision"] else None)
+    # structured output: a response_format requires JSON mode; an ask that wants JSON only favours it. A model whose
+    # source does not say (structured None) is not penalised.
+    needs_json = bool(req.get("response_format"))
+    wants_json = not needs_json and bool(tri["needs"].get("structured_output"))
     min_ctx = f["min_context"] or (in_tok + out_tok if in_tok + out_tok > 8000 else None)
     vendors_cfg = snapshot["config"].get("vendors") or {}
     today = time.time()
@@ -579,6 +585,8 @@ def rank(snapshot, req, tri=None):
             drop("reasoning_filter"); continue
         if needs_vision and not m.get("vision"):
             drop("needs_vision"); continue
+        if needs_json and m.get("structured") is False:
+            drop("needs_structured_output"); continue
         if min_ctx and (m.get("ctx") or 0) < min_ctx:
             drop("context_too_small"); continue
         if f["max_age_days"] is not None and m.get("age_days") is not None and m["age_days"] > f["max_age_days"]:
@@ -586,12 +594,15 @@ def rank(snapshot, req, tri=None):
         is_cur = cur_base is not None and m["base"] == cur_base
         warm = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if is_cur and plan["warm"] else \
             plan["other_caches"].get(m["base"])
-        est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], warm,
-                                    plan["tokens_per_turn"], plan["min_cacheable"], _thinker(think, m))
+        # the conversation counted in this model's own tokens (its vendor's tokenizer factor)
+        tf = calibration_mod.tokenizer_factor(req.get("_calibration"), calibration_mod.vendor_of(m["id"]) or vendor)
+        mp, m_out = billed_plan(plan, out_tok, tf[0])
+        est = convcost.best_channel(m["cost"].get("channels"), mp["prefix"], mp["new"], m_out, plan["turns"], warm,
+                                    mp["tokens_per_turn"], plan["min_cacheable"], _thinker(think, m))
         if est is None:
             drop("no_price"); continue
         # the window has to hold the prompt, the answer and the thinking, with a margin for the estimate's error
-        win = context_mod.window(m.get("ctx"), in_tok, out_tok, est["think"], plan["turns"], plan["tokens_per_turn"])
+        win = context_mod.window(m.get("ctx"), mp["prefix"] + mp["new"], m_out, est["think"], plan["turns"], mp["tokens_per_turn"])
         if m.get("ctx") and win["needed_now"] + win["reserve"] > m["ctx"]:
             drop("context_too_small"); continue
         usd, p_in, p_out, ch, prov = est["first"], est["cand"]["in"], est["cand"]["out"], est["channel"], est["provider"]
@@ -623,7 +634,7 @@ def rank(snapshot, req, tri=None):
             drop("below_min_performance"); continue
         cands.append({"m": m, "vendor": vendor, "usd": usd, "est": est, "is_cur": is_cur, "in": p_in, "out": p_out, "channel": ch, "provider": prov,
                       "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
-                      "warm_tokens": (warm or {}).get("tokens") or 0})
+                      "warm_tokens": (warm or {}).get("tokens") or 0, "plan": mp, "out_tok": m_out, "tokenizer": tf})
 
     # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
     best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
@@ -662,7 +673,7 @@ def rank(snapshot, req, tri=None):
         f_scores = {
             "performance": c["perf"],
             "savings": c["cost_score"] if anchored else 100.0 if c["horizon"] == 0 else _log_scale(c["horizon"], lo, hi),
-            "latency": speed_score(lat, out_tok + c["est"]["think"]),
+            "latency": speed_score(lat, c["out_tok"] + c["est"]["think"]),
             "reliability": c["rel"],
             "context": max(0.0, min(100.0, 100 * (math.log(max(m.get("ctx") or CTX_LO, CTX_LO)) - math.log(CTX_LO)) / (math.log(CTX_HI) - math.log(CTX_LO)))),
             "recency": None if age is None else max(0.0, 100 * (1 - age / 730)),
@@ -677,6 +688,9 @@ def rank(snapshot, req, tri=None):
         if req.get("_context_pressure") and c["window"]["pressure_points"] > 0:
             c["adjust"]["headroom"] = -c["window"]["pressure_points"]
             c["score"] = round(c["score"] - c["window"]["pressure_points"], 2)
+        if wants_json and c["m"].get("structured") is False:
+            c["adjust"]["format"] = -FORMAT_POINTS
+            c["score"] = round(c["score"] - FORMAT_POINTS, 2)
         c["missing"] = missing
 
     cands.sort(key=lambda c: (-c["score"], c["horizon"], c["m"]["id"]))
@@ -693,7 +707,8 @@ def rank(snapshot, req, tri=None):
 
     def render(i, c):
         m, lat = c["m"], c["m"].get("latency") or {}
-        bd = convcost.breakdown(c["est"]["cand"], plan["prefix"], plan["new"], out_tok, c["warm_tokens"], plan["min_cacheable"],
+        cp = c["plan"]
+        bd = convcost.breakdown(c["est"]["cand"], cp["prefix"], cp["new"], c["out_tok"], c["warm_tokens"], plan["min_cacheable"],
                                 c["est"]["think"])
         item = {
             "rank": i, "model": m["id"], "name": m["name"], "vendor": c["vendor"],
@@ -710,9 +725,10 @@ def rank(snapshot, req, tri=None):
                      "blended_per_m": round(c["blended"], 6), "channel": c["channel"], "provider": c["provider"],
                      "via": c["est"]["cand"].get("via"), "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"],
                      "breakdown": bd["usd"], "tokens": bd["tokens"], "prices_per_m": bd["prices_per_m"],
+                     "tokenizer_factor": c["tokenizer"][0],
                      **({"basis": c["cost_basis"], "vs_stay": c["cost_ratio"], "return_usd": round(c["return_usd"], 6)}
                         if anchored else {})},
-            "cache": _cache_view(c, plan, out_tok),
+            "cache": _cache_view(c, plan),
             "is_current": c["is_cur"],
             "latency": {"basis": lat.get("basis"), "ttft_s": lat.get("ttft_s"), "tokens_per_s": lat.get("tokens_per_s")},
             "reliability": {"score": c["rel"], "providers": m.get("providers")},
@@ -745,7 +761,9 @@ def rank(snapshot, req, tri=None):
                                          "seconds_since_last_request": plan["age"], "current_model_cache_warm": plan["warm"],
                                          "context_reset": plan["context_reset"]},
                         "requires_tools": bool(needs_tools), "requires_vision": bool(needs_vision),
+                        "structured_output": "required" if needs_json else "preferred" if wants_json else None,
                         "auto_quality_floor": floor,
+                        "tokenizer_factors": _tokenizer_factors(cands),
                         "latency": "estimated from model size, price and reasoning support unless basis is 'measured'"},
         "candidates": n,
         "excluded": dict(sorted(excluded.items(), key=lambda kv: -kv[1])),
@@ -788,12 +806,12 @@ def _explain(c, weights, mix, perf_order, cost_order, n, target=None):
     return out
 
 
-def _cache_view(c, plan, out_tok):
+def _cache_view(c, plan):
     """Cache facts for one result: does it cache, is it warm for this conversation, what caching saves this turn."""
     cand = c["est"]["cand"]
-    prompt = plan["prefix"] + plan["new"]
+    prompt = c["plan"]["prefix"] + c["plan"]["new"]
     inp, outp, cr, cw = convcost.prices(cand, prompt)
-    no_cache = (prompt * inp + (out_tok + c["est"]["think"]) * outp) / 1e6
+    no_cache = (prompt * inp + (c["out_tok"] + c["est"]["think"]) * outp) / 1e6
     return {"supported": cr is not None, "warm": bool(c["is_cur"] and plan["warm"]), "cached_tokens": c["est"]["cached_first"],
             "read_per_m": cr, "write_per_m": cw, "saved_this_turn_usd": round(no_cache - c["usd"], 6)}
 
@@ -818,9 +836,9 @@ def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None,
         return {**base, "recommendation": "stay", "best_alternative": None, "reason": "No other model passes your filters."}
 
     def sim(c, warm):
-        w = plan["warm_tokens"] if warm else 0
-        per, _ = convcost.simulate(c["est"]["cand"], plan["prefix"], plan["new"], out_tok, max(plan["turns"], sim_turns), w,
-                                   plan["tokens_per_turn"], plan["min_cacheable"], c["est"]["think"])
+        w, cp = plan["warm_tokens"] if warm else 0, c["plan"]
+        per, _ = convcost.simulate(c["est"]["cand"], cp["prefix"], cp["new"], c["out_tok"], max(plan["turns"], sim_turns), w,
+                                   cp["tokens_per_turn"], plan["min_cacheable"], c["est"]["think"])
         return per
 
     alt_per = sim(alt, False)
@@ -842,9 +860,9 @@ def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None,
     be = convcost.breakeven(stay_per, alt_per)
     lost = 0.0
     if plan["warm"]:
-        th = alt["est"]["think"]
-        cold1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, 0, None, plan["min_cacheable"], th)
-        warm1, _ = convcost.simulate(alt["est"]["cand"], plan["prefix"], plan["new"], out_tok, 1, plan["warm_tokens"], None,
+        th, ap = alt["est"]["think"], alt["plan"]
+        cold1, _ = convcost.simulate(alt["est"]["cand"], ap["prefix"], ap["new"], alt["out_tok"], 1, 0, None, plan["min_cacheable"], th)
+        warm1, _ = convcost.simulate(alt["est"]["cand"], ap["prefix"], ap["new"], alt["out_tok"], 1, plan["warm_tokens"], None,
                                      plan["min_cacheable"], th)
         lost = max(0.0, cold1[0] - warm1[0])
     out.update({
@@ -898,7 +916,7 @@ def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None,
 
 
 FACTOR_LABELS = {"performance": "quality", "savings": "cost", "latency": "speed", "reliability": "reliability",
-                 "context": "context", "recency": "recency", "headroom": "headroom"}
+                 "context": "context", "recency": "recency", "headroom": "headroom", "format": "JSON mode"}
 
 
 def _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor):
@@ -931,7 +949,8 @@ def _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor):
                    "return_usd": round(alt.get("return_usd", 0.0), 6), "horizon_usd": round(alt["horizon"], 6)},
         "transport_usd": round(ctx_a, 6),
         "context_delta_usd": round(ctx_a - ctx_i, 6),
-        "stay_usd": round(stay_usd, 6), "switch_usd": round(switch_usd, 6), "net_usd": round(net, 6),
+        "stay_usd": round(stay_usd, 6), "switch_usd": round(switch_usd, 6),
+        "net_usd": round(round(stay_usd, 6) - round(switch_usd, 6), 6),     # adds up as shown
         "net_percent": round(100 * net / stay_usd, 1) if stay_usd > 0 else None,
         "quality": {"current": cur["perf"], "alternative": alt["perf"], "target": target, "floor": floor,
                     "alternative_meets_target": None if target is None or alt["perf"] is None else alt["perf"] >= target},
@@ -1014,7 +1033,7 @@ def _anchor_costs(cands, plan, out_tok, paid):
             if c["is_cur"]:
                 c["cost_ratio"], c["cost_basis"] = 1.0, "stay"
                 continue
-            c["return_usd"] = _return_usd(cur, plan, out_tok, _hop_seconds(c, out_tok)) if h > 1 else 0.0
+            c["return_usd"] = _return_usd(cur, plan, _hop_seconds(c)) if h > 1 else 0.0
             c["hop_usd"] = c["usd"] + c["return_usd"]
             hop = max(c["hop_usd"], eps) / max(cur["usd"], eps)
             move = max(c["horizon"], eps) / max(cur["horizon"], eps)
@@ -1024,35 +1043,58 @@ def _anchor_costs(cands, plan, out_tok, paid):
         c["cost_ratio"] = round(c["cost_ratio"], 4)
 
 
-def _hop_seconds(c, out_tok):
+def _hop_seconds(c):
     lat = c["m"].get("latency") or {}
     if lat.get("ttft_s") is None and not lat.get("tokens_per_s"):
         return HOP_SECONDS_DEFAULT
-    return (lat.get("ttft_s") or 1.0) + (out_tok + c["est"]["think"]) / max(lat.get("tokens_per_s") or 60, 1)
+    return (lat.get("ttft_s") or 1.0) + (c["out_tok"] + c["est"]["think"]) / max(lat.get("tokens_per_s") or 60, 1)
 
 
-def _return_usd(cur, plan, out_tok, hop_seconds):
+def _return_usd(cur, plan, hop_seconds):
     """What leaving the current model for one call costs when the session comes back to it: the tokens added
     meanwhile are re-sent at its uncached price (input + any write premium) instead of its cache-read price, or the
     whole conversation if its cache is cold or would expire during the hop. 0 when it has no prompt cache."""
-    prompt = plan["prefix"] + plan["new"]
+    cp, out_tok = cur["plan"], cur["out_tok"]
+    prompt = cp["prefix"] + cp["new"]
     inp, _, cr, cw = convcost.prices(cur["est"]["cand"], prompt + out_tok)
     if cr is None or prompt + out_tok < plan["min_cacheable"]:
         return 0.0
     premium = inp + max(0.0, (cw or 0) - inp) - cr
     survives = plan["warm"] and (plan["ttl"] - plan["age"]) > hop_seconds
-    resync = plan["new"] + out_tok if survives else prompt + out_tok
+    resync = cp["new"] + out_tok if survives else prompt + out_tok
     return max(0.0, resync * premium / 1e6)
 
 
 def _context_usd(c, plan):
     """(context tokens cached on this model, $ for the conversation so far on it this call): cached tokens at the
     cache-read price, the rest at the input price plus any cache-write premium."""
-    prompt = plan["prefix"] + plan["new"]
+    cp = c["plan"]
+    prompt = cp["prefix"] + cp["new"]
     inp, _, cr, cw = convcost.prices(c["est"]["cand"], prompt)
     cached = c["est"]["cached_first"]
     premium = max(0.0, (cw or 0) - inp) if cr is not None and cw is not None and prompt >= plan["min_cacheable"] else 0.0
-    return cached, (cached * (cr or 0) + (plan["prefix"] - cached) * (inp + premium)) / 1e6, inp, cr, premium
+    return cached, (cached * (cr or 0) + (cp["prefix"] - cached) * (inp + premium)) / 1e6, inp, cr, premium
+
+
+def _tokenizer_factors(cands):
+    """{vendor: {"factor", "observations"}} for the vendors among the candidates whose tokens differ from the estimate's
+    or that have measurements."""
+    out = {}
+    for c in cands:
+        f, n = c["tokenizer"]
+        if f != 1.0 or n:
+            out.setdefault(calibration_mod.vendor_of(c["m"]["id"]) or c["vendor"], {"factor": f, "observations": n})
+    return out
+
+
+def billed_plan(plan, out_tok, factor):
+    """The conversation plan and answer size in a model's own tokens: the client's estimates (about 4 characters a
+    token) times its vendor's tokenizer factor. Cache sizes the providers reported and the reasoning estimate are in
+    the model's tokens already, so they are not scaled."""
+    if factor == 1.0:
+        return plan, out_tok
+    return ({**plan, "prefix": round(plan["prefix"] * factor), "new": round(plan["new"] * factor),
+             "tokens_per_turn": round(plan["tokens_per_turn"] * factor)}, round(out_tok * factor))
 
 
 def _thinker(think, m):
@@ -1088,16 +1130,19 @@ def quote(snapshot, req, tri, model_id, warm=False):
     plan = conversation_plan({**req, "current_model": m["id"]}, tri, snapshot["config"].get("cache") or {}, snapshot)
     out_tok = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
     w = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if warm and plan["warm"] else None
-    est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], w,
-                                plan["tokens_per_turn"], plan["min_cacheable"], _thinker(req.get("_think"), m))
+    vendor = "meta" if m["vendor"] == "meta-llama" else m["vendor"]
+    tf = calibration_mod.tokenizer_factor(req.get("_calibration"), calibration_mod.vendor_of(m["id"]) or vendor)[0]
+    mp, out_tok = billed_plan(plan, out_tok, tf)
+    est = convcost.best_channel(m["cost"].get("channels"), mp["prefix"], mp["new"], out_tok, plan["turns"], w,
+                                mp["tokens_per_turn"], plan["min_cacheable"], _thinker(req.get("_think"), m))
     if est is None:
         return None
-    bd = convcost.breakdown(est["cand"], plan["prefix"], plan["new"], out_tok, est["cached_first"], plan["min_cacheable"],
+    bd = convcost.breakdown(est["cand"], mp["prefix"], mp["new"], out_tok, est["cached_first"], plan["min_cacheable"],
                             est["think"])
     return {"model": m["id"], "name": m["name"], "estimated_request_usd": round(est["first"], 6), "horizon_usd": round(est["total"], 6),
             "prices_per_m": bd["prices_per_m"], "breakdown": bd["usd"], "reasoning_tokens": est["think"],
             "horizon_turns": plan["turns"], "provider": est["provider"], "via": est["cand"].get("via"), "channel": est["channel"],
-            "cached_tokens": est["cached_first"]}
+            "cached_tokens": est["cached_first"], "tokenizer_factor": tf}
 
 
 def options(snapshot):

@@ -153,13 +153,13 @@ class ChooseTests(unittest.TestCase):
         self.assertNotIn("countries", r["constraints"]["applied"])
 
     def test_session_budget_caps_the_request(self):
-        big = [{"role": "user", "content": "Refactor this module: " + "x = 1\n" * 20000}]
+        big = [{"role": "user", "content": "Format this module: " + "x = 1\n" * 20000}]
         free_run = run(self.snap, {"messages": big, "weights": {"performance": 1}})
         capped = run(self.snap, {"messages": big, "weights": {"performance": 1},
-                                 "constraints": {"session_budget_usd": 1.0}, "metadata": {"session_spend_usd": 0.995}})
+                                 "constraints": {"session_budget_usd": 1.0}, "metadata": {"session_spend_usd": 0.99}})
         self.assertLess(capped["cost"]["expected_request_usd"], free_run["cost"]["expected_request_usd"])
-        self.assertLessEqual(capped["cost"]["expected_request_usd"], 0.005 + 1e-9)
-        self.assertAlmostEqual(capped["constraints"]["budget_remaining_usd"], 0.005, places=6)
+        self.assertLessEqual(capped["cost"]["expected_request_usd"], 0.01 + 1e-9)
+        self.assertAlmostEqual(capped["constraints"]["budget_remaining_usd"], 0.01, places=6)
 
     def test_tools_require_tool_capable_models_and_nothing_fits(self):
         tools = [{"type": "function", "function": {"name": "terminal", "description": "run a shell command"}}]
@@ -436,6 +436,17 @@ class ModeTests(unittest.TestCase):
         self.assertAlmostEqual(sum(other["blended_mix"].values()), 1.0, places=2)
         empty = run_modes(self.snap, {"mode": "Coding"})["fit"]                # nothing to classify: the mode alone
         self.assertEqual((empty["request_weight"], empty["blended_mix"]), (0.0, {"coding": 0.75, "agentic": 0.25}))
+
+    def test_the_workspace_default_mode_is_an_implicit_prior(self):
+        """A mode the request names is the caller's statement of the task (alpha <= 0.25); the workspace default is a
+        prior nobody picked for this ask, so a clearly different ask leads (docs/CHOOSER_REVIEW.md #13)."""
+        chat = [{"role": "user", "content": "write a short poem about the sea at night, in the style of a lullaby"}]
+        by_default = run_modes(self.snap, {"messages": chat}, default_mode="Coding")
+        named = run_modes(self.snap, {"messages": chat, "mode": "Coding"}, default_mode="Coding")
+        self.assertEqual((by_default["mode"]["selected_by"], named["mode"]["selected_by"]), ("default", "request"))
+        self.assertLessEqual(named["fit"]["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertGreater(by_default["fit"]["request_weight"], ranker.BLEND_EXPLICIT_MAX)
+        self.assertGreater(by_default["fit"]["blended_mix"]["chat"], named["fit"]["blended_mix"]["chat"])
 
     def test_blend_mix_explicit_vs_implicit(self):
         prior, req = {"coding": 1.0}, {"chat": 1.0}

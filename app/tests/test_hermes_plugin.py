@@ -207,6 +207,33 @@ class PluginUnitTests(unittest.TestCase):
         self.assertEqual(caches[0]["provider"], "FastHost")
         self.assertLess(caches[0]["seconds_since_last_request"], 5)
 
+    def test_the_last_calls_usage_is_reported_once_with_the_next_request(self):
+        d = decision("coder/pro", effort="medium")
+        d["reasoning"]["expected_tokens_base"] = 1500
+        cl = self.stub(d, decision("coder/pro"), decision("coder/pro"))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        self.assertNotIn("last_call", cl.payloads[0]["metadata"])
+        est = cl.payloads[0]["metadata"]["input_tokens"]
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response={"usage": {
+            "prompt_tokens": 120, "completion_tokens": 900, "completion_tokens_details": {"reasoning_tokens": 600}}})
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        self.assertEqual(cl.payloads[1]["metadata"]["last_call"], {
+            "model": "coder/pro", "estimated_input_tokens": est, "prompt_tokens": 120, "output_tokens": 900,
+            "reasoning_tokens": 600, "predicted_reasoning_tokens": 1500, "reasoning_effort": "medium"})
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)   # no usage since: none sent
+        self.assertNotIn("last_call", cl.payloads[2]["metadata"])
+
+    def test_last_call_reads_usage_shapes_and_skips_the_prediction_for_another_model(self):
+        u = {"input_tokens": 700, "cache_read_tokens": 300, "cache_write_tokens": 0, "output_tokens": 50, "reasoning_tokens": 10}
+        d = {"model": "coder/pro", "reasoning": {"effort": "low", "expected_tokens_base": 400}}
+        self.assertEqual(rc.last_call("mid/general", u, 950, d),
+                         {"model": "mid/general", "estimated_input_tokens": 950, "prompt_tokens": 1000, "output_tokens": 50,
+                          "reasoning_tokens": 10})
+        self.assertEqual(rc.last_call("coder/pro", u, None, d)["predicted_reasoning_tokens"], 400)
+        self.assertIsNone(rc.last_call(None, u))
+        self.assertIsNone(rc.last_call("coder/pro", None))
+        self.assertEqual(rc.last_call("coder/pro", {"prompt_tokens": True}), {"model": "coder/pro"})   # not a count
+
     def test_a_compacted_history_is_sent_as_a_context_reset(self):
         self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
         long = dict(REQ, messages=REQ["messages"] + [{"role": "assistant", "content": "x " * 40_000},

@@ -445,6 +445,31 @@ def composition(msgs, tools):
             "tools_called": list(dict.fromkeys(called))[:MAX_CALLED], "images": images}
 
 
+def request_estimate(request):
+    """This plugin's own token count of a whole request (about 4 characters a token)."""
+    msgs = request.get("messages") or request.get("input") or []
+    return token_counts(msgs if isinstance(msgs, list) else [], request.get("tools") or None)[1]
+
+
+def last_call(model, usage, estimate=None, decision=None):
+    """`metadata.last_call` for the next request: what the provider billed for a call against this plugin's estimate
+    of it, so the Chooser can calibrate its token counts. Token counts and the model id only. decision: the Chooser's
+    decision when it was applied to the call (its reasoning estimate is then comparable with the thinking used)."""
+    if not model or not isinstance(usage, dict):
+        return None
+    num = lambda x: int(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 else None
+    prompt = num(usage.get("prompt_tokens")) or num(sum(num(usage.get(k)) or 0 for k in
+                                                        ("input_tokens", "cache_read_tokens", "cache_write_tokens"))) or None
+    details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    think = num(usage.get("reasoning_tokens")) if usage.get("reasoning_tokens") is not None else num(details.get("reasoning_tokens"))
+    r = ((decision or {}).get("reasoning") or {}) if (decision or {}).get("model") == model else {}
+    out = {"model": str(model)[:200], "estimated_input_tokens": num(estimate), "prompt_tokens": prompt,
+           "output_tokens": num(usage.get("completion_tokens", usage.get("output_tokens"))), "reasoning_tokens": think,
+           "predicted_reasoning_tokens": num(r.get("expected_tokens_base")),
+           "reasoning_effort": r.get("effort") if r.get("expected_tokens_base") else None}
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
                   agent_version=None, platform=None):
     """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape)."""
@@ -490,6 +515,8 @@ def build_payload(config, request, *, default_model, provider, session, api_call
     meta["composition"] = {k: v for k, v in comp.items() if v is not None and v != []}
     if reset:
         meta["context_reset"] = True
+    if session.last_call:                     # the previous call's usage, sent once
+        meta["last_call"], session.last_call = session.last_call, None
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -694,6 +721,7 @@ class Session:
         self.last_prompt_tokens = None
         self.last_input_estimate = None  # this plugin's own count of the last request, to notice a compaction
         self.growth_avg = None           # running average of what each call added to the conversation (tokens)
+        self.last_call = None            # the last call's usage against the estimates, for the next request
         self.last_decision = None
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that

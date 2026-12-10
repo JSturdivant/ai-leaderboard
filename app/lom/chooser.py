@@ -37,6 +37,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from . import calibration as calibration_mod
 from . import context as context_mod
 from . import ranker
 from . import triage as triage_mod
@@ -65,13 +66,15 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed",
-               "context_reset", "composition"}
+               "context_reset", "composition", "last_call"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
                      "session_budget_usd", "min_performance", "min_reliability", "max_age_days", "free"}
 OPTION_FIELDS = {"min_switch_gain", "mid_turn_switch_gain", "alternatives", "explain", "horizon_turns", "reasoning_effort",
-                 "max_reasoning_effort", "sufficiency"}
+                 "max_reasoning_effort", "sufficiency", "min_complexity"}
+COMPLEXITIES = ("low", "medium", "high")
+ANSWER_TOKENS = {"low": 300, "medium": 800, "high": 2000}  # triage's base answer length per complexity
 TRADEOFF_KEYS = {"performance": "performance", "cost": "savings", "speed": "latency"}  # tradeoff -> ranker factor
 
 # how a mode's constraints merge into the request's (docs/CHOOSER_MODES.md)
@@ -87,7 +90,14 @@ MODE_OPTIONS = ("reasoning_effort", "min_switch_gain", "mid_turn_switch_gain", "
 # ── reasoning levels ────────────────────────────────────────────────────────────────
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 EFFORT_CHOICES = ("auto", "off") + EFFORTS
-THINKING_PER_ANSWER_TOKEN = {"minimal": 0.25, "low": 0.75, "medium": 2.0, "high": 4.0, "xhigh": 6.0}  # estimates
+# thinking tokens per call (docs/CHOOSER_REVIEW.md #11): a base per level, scaled by the kind of task and how hard
+# it is, plus a share of the answer; then each model's measured ratio (calibration.py). Reasoning models spend
+# thousands of tokens on a hard problem whatever the length of the answer.
+THINKING_BASE = {"minimal": 192, "low": 768, "medium": 2048, "high": 6144, "xhigh": 12288}   # prior; calibrated per model
+THINKING_TASK = {"math": 1.6, "logic": 1.5, "debugging": 1.3, "research": 1.2, "code_generation": 1.1, "data_analysis": 1.1,
+                 "code_review": 1.0, "compliance": 1.0, "agentic": 0.8, "image_understanding": 0.8, "writing": 0.6,
+                 "creative": 0.6, "summarization": 0.5, "extraction": 0.5, "conversation": 0.4, "translation": 0.4}
+THINKING_PER_ANSWER_TOKEN = 0.5
 THINKING_CAP = 32_000
 THINKING_BUDGET = {"minimal": 1024, "low": 2048, "medium": 8192, "high": 24576, "xhigh": 32000}  # budget_tokens APIs
 PROVIDER_EFFORTS = {"openai": ("minimal", "low", "medium", "high"), "xai": ("low", "high"),
@@ -403,11 +413,15 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         raise ChooseError("options.max_reasoning_effort", f"must be one of: {', '.join(EFFORTS)}")
     sufficiency = ranker.parse_sufficiency(opt.get("sufficiency"), "options.sufficiency")
     sufficiency = "auto" if sufficiency is None else sufficiency
+    min_cx = opt.get("min_complexity")
+    if min_cx is not None and min_cx not in COMPLEXITIES:
+        raise ChooseError("options.min_complexity", f"must be one of: {', '.join(COMPLEXITIES)}")
 
     # what the call is made of (metadata.composition, measured by the client), else estimated from the messages
     try:
         comp = context_mod.parse(meta.get("composition"))
-    except context_mod.CompositionError as e:
+        last_call = calibration_mod.parse_last_call(meta.get("last_call"))
+    except (context_mod.CompositionError, calibration_mod.CalibrationError) as e:
         raise ChooseError(e.field, str(e).split(": ", 1)[-1]) from None
     tools_on_offer = body.get("tools") if isinstance(body.get("tools"), list) else None
     derived = context_mod.derive(body.get("messages") if isinstance(body.get("messages"), list) else None, tools_on_offer,
@@ -430,7 +444,7 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         "tools": body.get("tools"), "response_format": body.get("response_format"),
         "weights": weights, "performance": body.get("performance"),
         "performance_prior": body.get("_performance_prior"),
-        "performance_prior_explicit": bool(body.get("_performance_prior")) and (mode_summary or {}).get("selected_by") in ("request", "default"),
+        "performance_prior_explicit": bool(body.get("_performance_prior")) and (mode_summary or {}).get("selected_by") == "request",
         "sufficiency": sufficiency,
         "filters": {k: v for k, v in filters.items() if v is not None},
         "limits": {k: v for k, v in {"max_cost_per_request": max_req, "max_input_cost": con.get("max_input_cost"),
@@ -477,8 +491,9 @@ def parse(body, profiles=None, modes=None, default_mode=None):
            "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
            "weights_basis": weights_basis, "mode_changed": bool(mode_changed),
            "context_reset": "inferred" if reset_inferred else ("reported" if reset else None),
-           "reasoning_effort": effort, "max_reasoning_effort": max_effort,
+           "reasoning_effort": effort, "max_reasoning_effort": max_effort, "min_complexity": min_cx,
            "composition": composition, "composition_source": "client" if comp else "estimated",
+           "last_call": last_call, "calibration": None,  # the server fills calibration in (calibration.load)
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
 
@@ -671,11 +686,22 @@ def recommend_reasoning(model, via, tri, ctx, answer_tokens, out_price, decided=
     fitted = _nearest(effort, levels)
     if fitted != effort:
         why.append(f"{via} offers {', '.join(levels)}")
-    tokens = int(min(THINKING_CAP, round((answer_tokens or 0) * THINKING_PER_ANSWER_TOKEN[fitted])))
+    base = thinking_tokens(fitted, tri, answer_tokens)
+    factor, n = calibration_mod.reasoning_factor(ctx.get("calibration"), (model or {}).get("id"))
+    tokens = int(min(THINKING_CAP, round(base * factor)))
     usd = round(tokens * out_price / 1e6, 6) if out_price is not None else None
     return {"supported": True, "effort": fitted, "effort_requested": requested, "levels": list(levels), "source": source,
-            "reason": "; ".join(why), "expected_tokens": tokens, "expected_usd": usd,
+            "reason": "; ".join(why), "expected_tokens": tokens, "expected_tokens_base": base,
+            "calibration": {"factor": factor, "observations": n}, "expected_usd": usd,
             "parameters": reasoning_parameters(via, fitted)}
+
+
+def thinking_tokens(level, tri, answer_tokens):
+    """The base estimate of thinking tokens per call at a reasoning level, before the model's own ratio."""
+    top = tri["task_types"][0]["type"] if tri.get("task_types") else None
+    hard = 0.6 + 0.8 * min(1.0, max(0.0, tri.get("complexity_score") or 0.0))
+    return int(min(THINKING_CAP, round(THINKING_BASE[level] * THINKING_TASK.get(top, 1.0) * hard
+                                       + THINKING_PER_ANSWER_TOKEN * (answer_tokens or 0))))
 
 
 def thinking_estimator(tri, ctx, answer_tokens):
@@ -691,8 +717,9 @@ def thinking_estimator(tri, ctx, answer_tokens):
         via = c.get("via")
         if via not in memo:
             r = recommend_reasoning({"reasoning": True}, via, tri, ctx, answer_tokens, None)
-            memo[via] = r.get("expected_tokens") or 0
-        return memo[via]
+            memo[via] = r.get("expected_tokens_base") or 0
+        factor, _ = calibration_mod.reasoning_factor(ctx.get("calibration"), m.get("id"))
+        return int(min(THINKING_CAP, round(memo[via] * factor)))
     return think
 
 
@@ -713,7 +740,8 @@ def _cost(item):
     bd = {**c["breakdown"], "reasoning": c["breakdown"].get("reasoning", 0.0)}
     return {"expected_request_usd": c["estimated_request_usd"], "expected_horizon_usd": c["horizon_usd"],
             "horizon_turns": c["horizon_turns"], "tokens": c["tokens"], "breakdown": bd,
-            "reasoning_usd": bd["reasoning"], "prices_per_m": c["prices_per_m"]}
+            "reasoning_usd": bd["reasoning"], "prices_per_m": c["prices_per_m"],
+            "tokenizer_factor": c.get("tokenizer_factor", 1.0)}
 
 
 def _fit(out, chosen, ctx):
@@ -902,14 +930,25 @@ def mode_default_pick(ctx, results):
     return hit, None
 
 
+def _at_least(tri, level):
+    """The triage with its complexity raised to `options.min_complexity` (the caller knows the work is hard)."""
+    if not level or COMPLEXITIES.index(tri["complexity"]) >= COMPLEXITIES.index(level):
+        return tri
+    floor = {"medium": triage_mod.CX_LEVELS[0], "high": triage_mod.CX_LEVELS[1]}[level]
+    return {**tri, "complexity": level, "complexity_score": max(tri["complexity_score"], floor),
+            "complexity_drivers": {**tri["complexity_drivers"], "min_complexity": level},
+            "suggested_output_tokens": max(tri["suggested_output_tokens"], ANSWER_TOKENS[level])}
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
     tri, cached = classify(req)
+    tri = _at_least(tri, ctx.get("min_complexity"))
     if req.get("_max_output_tokens") and req["expected_output_tokens"] is None:
         tri = {**tri, "suggested_output_tokens": int(min(tri["suggested_output_tokens"], req["_max_output_tokens"]))}
     answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
-    req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens)}
+    req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens), "_calibration": ctx.get("calibration")}
     out = ranker.rank(view, req, tri)
     # long context from the measured prompt, not from the clipped window the triage read
     in_tok = out["assumptions"]["input_tokens"]

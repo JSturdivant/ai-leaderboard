@@ -139,3 +139,47 @@ class BlockTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StructuredOutputTests(unittest.TestCase):
+    """docs/CHOOSER_REVIEW.md #10: a response_format needs JSON mode; an ask for JSON favours it."""
+
+    def snap(self):
+        s = market()
+        for m in s["models"]:
+            m["structured"] = {"frontier/max": True, "coder/pro": False, "mid/general": True}.get(m["id"])
+        return s
+
+    def test_response_format_drops_models_without_json_mode(self):
+        r = run(self.snap(), {"messages": CODE, "response_format": {"type": "json_object"}, "options": {"alternatives": 10}})
+        self.assertIn("needs_structured_output", r["constraints"]["excluded"])
+        self.assertNotIn("coder/pro", [r["model"]] + [a["model"] for a in r["alternatives"]])
+        self.assertTrue(r["triage"]["needs"]["structured_output"])
+
+    def test_an_ask_for_json_costs_a_model_without_it_points(self):
+        ask = [{"role": "user", "content": "Write a function that validates an order, then respond in JSON with the code and tests"}]
+        r = run(self.snap(), {"messages": ask, "weights": {"performance": 1.0}})
+        self.assertTrue(r["triage"]["needs"]["structured_output"])
+        rows = {x["model"]: x["parts"] for x in r["calculation"]["ranking"]}
+        self.assertLess(rows.get("coder/pro", {}).get("JSON mode", -2), 0)
+        self.assertNotIn("JSON mode", rows["frontier/max"])
+        plain = run(self.snap(), {"messages": [{"role": "user", "content": "what is json?"}]})
+        self.assertFalse(plain["triage"]["needs"]["structured_output"])
+
+    def test_unknown_support_is_not_penalised(self):
+        r = run(market(), {"messages": CODE, "response_format": {"type": "json_object"}})
+        self.assertNotIn("needs_structured_output", r["constraints"]["excluded"])
+
+
+class MinComplexityTests(unittest.TestCase):
+    def test_the_caller_can_raise_the_complexity(self):
+        chat = [{"role": "user", "content": "hey, how was your weekend?"}]
+        base = run(market(), {"messages": chat})
+        hard = run(market(), {"messages": chat, "options": {"min_complexity": "high"}})
+        self.assertEqual((base["task"]["complexity"], hard["task"]["complexity"]), ("low", "high"))
+        self.assertEqual(hard["triage"]["complexity_drivers"]["min_complexity"], "high")
+        self.assertGreater(hard["fit"]["sufficiency"]["required_share"], base["fit"]["sufficiency"]["required_share"])
+        same = run(market(), {"messages": chat, "options": {"min_complexity": "low"}})
+        self.assertNotIn("min_complexity", same["triage"]["complexity_drivers"])
+        with self.assertRaises(chooser.ChooseError):
+            chooser.parse({"messages": chat, "options": {"min_complexity": "extreme"}})

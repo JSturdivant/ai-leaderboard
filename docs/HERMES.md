@@ -454,7 +454,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `mode` | string | A Chooser mode name (any case), `"default"` for the workspace's default mode, or `"none"` for no mode. Wins over `profile`. With neither `mode` nor `profile`, the default mode applies. A mode supplies its performance mix, tradeoff, constraints and options wherever the request does not set them. See [CHOOSER_MODES.md](CHOOSER_MODES.md). |
 | `tradeoff` | object | `{"performance", "cost", "speed"}`, non-negative, normalised. Sets the weights of performance, savings and latency and replaces them over `weights`; other `weights` keys are kept. Omitted: the mode's tradeoff, or automatic by task complexity. |
 | `profile` | string | `default`, or the name of a Picks alias (any case). The alias supplies `performance`, `constraints.max_blended_cost`, `min_context`, `free`, `require_tools` and `reasoning` wherever the request does not set them itself. `GET /v1/choose/profiles` lists them. |
-| `options` | object | `min_switch_gain` (default 2), `mid_turn_switch_gain` (default 8), `alternatives` (0–10, default 3), `explain` (default true), `horizon_turns`, `reasoning_effort` (`auto` default, `off`, or a level), `max_reasoning_effort` (a level). |
+| `options` | object | `min_switch_gain` (default 2), `mid_turn_switch_gain` (default 8), `alternatives` (0–10, default 3), `explain` (default true), `horizon_turns`, `reasoning_effort` (`auto` default, `off`, or a level), `max_reasoning_effort` (a level), `min_complexity` (`low`, `medium` or `high`: the complexity is at least this, for an agent that knows its task is hard). |
 | `options.sufficiency` | `auto` (default), `off`, or a number from 0 to 1. How much performance is enough before cost decides: 1 always asks for the best model, `off` ranks on raw performance. See [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 | `agent` | string \| object | Client identification, e.g. `{"name": "hermes", "version": "0.19.0"}`. Used for analytics only. |
 
@@ -471,6 +471,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `mode_changed` | `true` on the one call after the user switched modes: the mode's default model is chosen outright if it passes the constraints (no switch bar). The plugin sets it; see [Switching modes](#switching-modes-moves-the-model). |
 | `context_reset` | `true` on the call after the agent compacted its history (the prompt shrank). Send `cached_tokens` = the fixed prefix (system prompt + tool schemas), the only part any cache can still serve. The prefix is then not raised to an older cache size, other models' caches of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop. Inferred when `cached_tokens` exceeds 1.5 × `prefix_tokens` (the provider's count against the client's estimate, so the margin is wide). The plugin sets it. |
 | `composition` | What the whole request is made of, measured by the client (the server only sees a trimmed window): `system`, `tools`, `history`, `ask`, `tool_results` (tokens), `tools_count`, `tools_called` (names of the tools called this turn, at most 50; never arguments), `images`, `added_tokens` (what this call added to the last one), `added_tokens_avg` (running average: the growth per call over the horizon). Missing categories are estimated; a total more than 5 % off `input_tokens` is scaled to it. The response's `context` block prices each part. The plugin sends it from 1.7. |
+| `last_call` | The usage of the session's previous call, sent once with the next request: `model` (the id that served it), `estimated_input_tokens` (the client's own estimate of that request), `prompt_tokens`, `output_tokens`, `reasoning_tokens` (as the provider billed them), `predicted_reasoning_tokens` (the decision's `reasoning.expected_tokens_base`, when that decision's model served the call), `reasoning_effort`. Token counts and the model id only. The workspace learns from it how each vendor's tokenizer counts against the estimate and how much each model thinks against the prediction ([CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md) §4, "Calibration"); the public beta key learns nothing. The plugin sends it from 1.7. |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -518,8 +519,9 @@ field is optional. `POST /v1/select`, the original name, is an alias.
     "prices_per_m": {"input": 1.0, "output": 4.0, "cache_read": 0.1, "cache_write": null}
   },
   "reasoning": {"supported": true, "effort": "low", "effort_requested": "low", "levels": ["minimal", "low", "medium", "high"],
-                "source": "auto", "reason": "medium complexity; inside a tool loop", "expected_tokens": 150,
-                "expected_usd": 0.0006, "parameters": {"reasoning": {"effort": "low"}}},
+                "source": "auto", "reason": "medium complexity; inside a tool loop", "expected_tokens": 1150,
+                "expected_tokens_base": 1150, "calibration": {"factor": 1.0, "observations": 0},
+                "expected_usd": 0.0046, "parameters": {"reasoning": {"effort": "low"}}},
   "incumbent": {"model": "anthropic/claude-opus-5.5", "eligible": true, "excluded_reason": null, "score": 63.12, "performance": 92.4,
                 "expected_request_usd": 0.021644, "expected_horizon_usd": 0.133258, "reasoning_effort": "low", "provider": "openrouter",
                 "prices_per_m": {"input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_write": 6.25},
@@ -630,8 +632,11 @@ or `high`; Google: `low`…`high`; OpenAI, OpenRouter, Nous Portal: `minimal`…
 | OpenAI, Google, xAI | `{"reasoning_effort": "medium"}` |
 | Anthropic | `{"thinking": {"type": "enabled", "budget_tokens": 8192}}` (minimal 1,024 · low 2,048 · medium 8,192 · high 24,576) |
 
-**Cost.** Thinking tokens are estimated as a multiple of the expected answer: minimal 0.25×, low 0.75×, medium 2×,
-high 4×, xhigh 6×, capped at 32k tokens. They are priced at the output rate and added to `cost` (and to the
+**Cost.** Thinking tokens are estimated from the level, the task type and the complexity, plus half the expected
+answer: a base of 192 / 768 / 2,048 / 6,144 / 12,288 tokens (minimal … xhigh), × 1.6 for maths down to × 0.4 for
+conversation, × 0.6–1.4 by complexity, capped at 32k. Each model's estimate is then scaled by how much it actually
+thought on this workspace's earlier calls (`metadata.last_call`; `reasoning.calibration` shows the factor and the
+number of calls behind it). They are priced at the output rate and added to `cost` (and to the
 incumbent and default at the same level, so the savings compare like with like). Thinking tokens are part of ranking
 too: they count in each model's expected cost, in the `max_cost_per_request` and session-budget caps, in the speed
 score, and in the stay-or-switch decision.
@@ -743,7 +748,8 @@ For each call, the plugin sends:
 * tool names and the first 300 characters of their descriptions, never parameters or schemas;
 * for the assistant's tool calls in that window, the tool's name only (1.7+), never its arguments;
 * token counts, including the composition (tokens per part of the request, the number of tools, the names of the
-  tools called this turn, the image count; 1.7+), the session id, the incumbent and default model ids, the cache age, the session spend, and your
+  tools called this turn, the image count; 1.7+) and the previous call's billed token counts (`last_call`, 1.7+),
+  the session id, the incumbent and default model ids, the cache age, the session spend, and your
   preferences (constraints, weights, profile name, options).
 
 It never sends provider API keys or credentials, model responses, or tool results beyond the clipped message window.

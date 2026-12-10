@@ -17,7 +17,7 @@ import math
 import re
 from collections import Counter
 
-from .triage_corpus import EXAMPLES, TASKS
+from .triage_corpus import COMPLEXITY_EXAMPLES, EXAMPLES, TASKS
 
 DIMENSIONS = ("coding", "agentic", "reasoning", "math", "chat", "multimodal", "enterprise")
 SPARSE = ("math", "multimodal", "enterprise")  # fewer benchmarks, so fewer models have a score
@@ -55,7 +55,8 @@ SIGNALS = [
     ("file_ext", re.compile(r"\b[\w/-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|cpp|c|h|swift|sql|yaml|yml|toml|json|sh)\b"),
      {"code_generation": 0.6, "debugging": 0.5, "code_review": 0.6, "agentic": 0.3}, "file names"),
     ("sql", re.compile(r"\b(select\s+.+\s+from|insert\s+into|group\s+by|left\s+join|create\s+table)\b", re.I | re.S), {"data_analysis": 2.0}, "SQL"),
-    ("math", re.compile(r"\\(frac|int|sum|sqrt|lim|begin\{)|[∫∑√π∞≤≥≠]|\b\d+\s*[\^*/]\s*\d+|\b[xyn]\s*[\^=]\s*\d|\bprove\b|\btheorem\b|\blemma\b", re.I),
+    ("math", re.compile(r"\\(frac|int|sum|sqrt|lim|begin\{)|[∫∑√π∞≤≥≠]|\b\d+\s*[\^*/]\s*\d+|\b[xyn]\s*[\^=]\s*\d|\bprove\b|\btheorem\b|\blemma\b|"
+                        r"\b[a-z]\s*\(\s*[a-z]\s*\)\s*=|\b[a-z]\^[a-z0-9{(]|\b(?:minimum|maximum|derivative|integral|limit|roots?) of [a-z]\(", re.I),
      {"math": 2.0}, "mathematical notation"),
     ("step_by_step", re.compile(r"step[- ]by[- ]step|think (carefully|hard)|reason (through|carefully)|chain of thought|show your work", re.I),
      {"logic": 1.0, "math": 0.6}, "asks for careful reasoning"),
@@ -82,7 +83,30 @@ SIGNALS = [
 ]
 COMPLEXITY_CUES = re.compile(r"\b(prove|derive|optimi[sz]e|architecture|design a|trade-?offs?|edge cases?|step by step|in depth|"
                              r"comprehensive|rigorous|multi-?step|refactor|end to end|production|scale|concurrency|benchmark)\b", re.I)
-CONSTRAINTS = re.compile(r"^\s*([-*•]|\d+[.)])\s+|\b(must|should|ensure|make sure|do not|don't|never|always|at least|at most|exactly)\b", re.I | re.M)
+# requirements: modal words anywhere, and list items only when they are imperative (a bullet of data is not a constraint)
+CONSTRAINTS = re.compile(r"\b(must|should|ensure|make sure|do not|don't|never|always|at least|at most|exactly|without breaking|"
+                         r"no downtime|backwards? compatib\w*)\b|"
+                         r"^\s*(?:[-*•]|\d+[.)])\s+(?:please\s+)?(?:add|use|avoid|handle|support|keep|include|validate|return|"
+                         r"make|write|log|raise|reject|accept|retry|preserve|limit|cache|check|test|document|ensure|allow|"
+                         r"prevent|guarantee|respect|store|expose)\b", re.I | re.M)
+# words that make work hard whatever its length (docs/CHOOSER_REVIEW.md #3): concurrency, distribution, proofs,
+# optimality, memory models, security, formal methods, regulation
+HARD_TERMS = re.compile(
+    r"\b(lock[- ]free|wait[- ]free|concurren\w*|thread[- ]safe|race conditions?|deadlocks?|livelock|atomics?|memory (?:model|ordering)|"
+    r"distributed|consensus|raft|paxos|byzantine|partition\w*|linearizab\w*|replicat\w*|sharding|failover|zero[- ]downtime|"
+    r"invariants?|proofs?|prove|derive|lower bound|upper bound|optimal\w*|asymptotic|amortized|np[- ]hard|induction|"
+    r"theorem|converge\w*|borrow checker|lifetimes?|self[- ]referential|ownership|type (?:inference|checker|system)|"
+    r"compiler|garbage collect\w*|query planner|heisenbug|memory leaks?|corrupt\w*|"
+    r"cryptograph\w*|vulnerabilit\w*|reentrancy|threat model|exploit\w*|formal(?:ly)? (?:verif\w*|spec\w*)|model check\w*|"
+    r"multi[- ]region|multi[- ]tenant|strict consistency|eventual(?:ly)? consisten\w*|p99|latency budget|"
+    r"gdpr|hipaa|regulator\w*|jurisdictions?|compliance gaps?|architect\w*|end[- ]to[- ]end|migrat\w+ .{0,40}(?:live|production|zero))\b",
+    re.I)
+CX_HIGH_TASKS = ("math", "logic", "debugging", "agentic", "research")
+# the answer itself must be machine-readable (docs/CHOOSER_REVIEW.md #10): asking for JSON output, not mentioning JSON
+JSON_OUTPUT = re.compile(r"\b(?:respond|reply|answer|output|return|format|give (?:me|it|them)|print|extract|list|convert|turn)\w*\b.{0,60}?\b(?:in|as|into)\s+"
+                         r"(?:a\s+|an\s+|valid\s+|strict\s+)?(?:json|yaml)\b|\b(?:json|yaml) only\b|\bonly (?:valid )?json\b|"
+                         r"\bvalid json\b|\bjson (?:object|array) (?:with|containing|of)\b|\bmatch(?:es|ing)? (?:this|the) (?:json )?schema\b",
+                         re.I)
 
 
 # what a tool's name says about the work (docs/CHOOSER_REVIEW.md, #6): (kind, name pattern, {task: log-odds boost})
@@ -195,6 +219,7 @@ class NaiveBayes:
 
 
 MODEL = NaiveBayes(EXAMPLES)
+CX_MODEL = NaiveBayes(COMPLEXITY_EXAMPLES)  # difficulty (low / medium / high), on the same weighted evidence
 
 
 def _softmax(d, temp=1.0):
@@ -269,6 +294,19 @@ def detect_language(text):
 
 
 EVIDENCE_CAP = 60.0
+# complexity score = sum of these x the features (thresholds 0.3 / 0.6): the difficulty model's expected level, cue
+# words, hard-domain terms, requirements, length (per 400 words), the share of hard task types, code
+CX_WEIGHTS = {"model": 0.65, "cues": 0.12, "terms": 0.15, "constraints": 0.03, "words": 0.15, "hard": 0.15, "code": 0.05,
+              "breadth": 0.03, "easy": -0.12}
+CX_EASY_TASKS = ("conversation", "translation", "summarization", "extraction")
+# confidence (docs/CHOOSER_REVIEW.md #9): the top posterior sharpened by CONF_TEMP and capped, fitted for calibration on
+# tests/triage_eval.py (raw posteriors ran low in the middle: 0.71 when 90 % were right); the bag-of-words model only
+# knows English, so a non-English ask keeps NON_ENGLISH_CONF of it
+CONF_TEMP, CONF_CAP, NON_ENGLISH_CONF = 0.65, 0.9, 0.8
+CX_CONTEXT_CAP = {"words": 400.0, "cues": 1.0, "terms": 1.0, "constraints": 2.0}
+CX_LEVELS = (0.22, 0.5)  # low below the first, high from the second (fitted on tests/triage_eval.py)
+# how many things the ask asks for: list separators and joining words ("with rooms, reconnection and history")
+BREADTH = re.compile(r",|;|\band\b|\bwith\b|\bincluding\b|\bplus\b|\bthen\b", re.I)
 
 
 def _evidence(srcs, cap=EVIDENCE_CAP):
@@ -285,15 +323,31 @@ def _evidence(srcs, cap=EVIDENCE_CAP):
 
 
 def _features(text):
-    """Complexity inputs measured on one text: length, complexity cues, explicit constraints, code."""
+    """Complexity inputs measured on one text: length, complexity cues, hard-domain terms, explicit constraints, code."""
     if not text:
-        return {"words": 0.0, "cues": 0.0, "constraints": 0.0, "code": 0.0}
+        return {"words": 0.0, "cues": 0.0, "terms": 0.0, "constraints": 0.0, "code": 0.0, "breadth": 0.0}
     return {"words": float(len(re.findall(r"\w+", text))), "cues": float(len(COMPLEXITY_CUES.findall(text))),
+            "terms": float(len({m.lower() for m in HARD_TERMS.findall(text)})),
+            "breadth": float(len(BREADTH.findall(text[:2000]))),
             "constraints": float(len(CONSTRAINTS.findall(text))), "code": 1.0 if SIGNALS[0][1].search(text) else 0.0}
 
 
+DIFFICULTY_PRIOR, DIFFICULTY_SHRINK = 0.2, 4.0  # with little evidence the estimate stays near "low-ish"
+
+
+def difficulty(weighted):
+    """Expected difficulty in [0, 1] (low 0, medium 0.5, high 1) from the complexity model, for weighted evidence,
+    shrunk toward DIFFICULTY_PRIOR by how few of the words the model knows (a few words say little)."""
+    known = sum(w for t, w in (weighted or {}).items() if t in CX_MODEL.vocab)
+    if not known:
+        return DIFFICULTY_PRIOR
+    p = _softmax(CX_MODEL.log_scores(weighted))
+    e = p["medium"] * 0.5 + p["high"]
+    return (known * e + DIFFICULTY_SHRINK * DIFFICULTY_PRIOR) / (known + DIFFICULTY_SHRINK)
+
+
 def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_boost=1.0, lang_text=None, prior=None,
-            prior_weight=0.0, bump=0.0):
+            prior_weight=0.0, bump=0.0, weighted=None):
     """Shared tail of classify() and classify_call(): probabilities, the dimension mix, complexity, needs, tokens.
     `prior` (task type -> p) is mixed into the posterior at `prior_weight`: the standing instructions' share."""
     if conv["images"] and image_boost > 0:
@@ -318,12 +372,20 @@ def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_b
     mix = {d: round(v / z, 3) for d, v in mix.items()}
 
     n_tok = estimate_tokens(full)
-    hard = sum(probs.get(t, 0) for t in ("math", "logic", "debugging", "agentic", "research"))
-    cscore = min(1.0, 0.15 * min(feats["cues"], 4) + 0.04 * min(feats["constraints"], 8) + 0.25 * min(feats["words"] / 600, 1)
-                 + 0.35 * hard + 0.1 * feats["code"] + bump)
-    complexity = "low" if cscore < 0.3 else "high" if cscore >= 0.6 else "medium"
+    hard = sum(probs.get(t, 0) for t in CX_HIGH_TASKS)
+    easy = sum(probs.get(t, 0) for t in CX_EASY_TASKS)
+    diff = difficulty(weighted) if not empty else 0.0
+    cscore = min(1.0, CX_WEIGHTS["model"] * diff + CX_WEIGHTS["cues"] * min(feats["cues"], 4)
+                 + CX_WEIGHTS["terms"] * min(feats.get("terms", 0.0), 3) + CX_WEIGHTS["constraints"] * min(feats["constraints"], 8)
+                 + CX_WEIGHTS["words"] * min(feats["words"] / 400, 1) + CX_WEIGHTS["hard"] * hard
+                 + CX_WEIGHTS["code"] * feats["code"] + CX_WEIGHTS["breadth"] * min(feats.get("breadth", 0.0), 5)
+                 + CX_WEIGHTS["easy"] * easy + bump)
+    cscore = max(0.0, cscore)
+    complexity = "low" if cscore < CX_LEVELS[0] else "high" if cscore >= CX_LEVELS[1] else "medium"
     lt = lang_text if lang_text and len(re.findall(r"\w+", lang_text)) >= 3 else full
     lang = detect_language(lt) if lt.strip() else "en"
+    sharp = {k: v ** (1 / CONF_TEMP) for k, v in probs.items()}
+    conf = min(CONF_CAP, sharp[top[0][0]] / (sum(sharp.values()) or 1)) * (1.0 if lang == "en" else NON_ENGLISH_CONF)
     category = max(mix, key=mix.get)
     out_tokens = {"low": 300, "medium": 800, "high": 2000}[complexity]
     if top[0][0] in ("code_generation", "writing", "creative", "research"):
@@ -335,15 +397,16 @@ def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_b
         "category": category,
         "dimensions": mix,
         "task_types": [{"type": k, "label": TASKS[k][0], "p": round(v, 3)} for k, v in top[:3]],
-        "confidence": round(top[0][1], 3) if not empty else 0.0,
+        "confidence": round(conf, 3) if not empty else 0.0,
         "complexity": complexity,
         "complexity_score": round(cscore, 2),
         "complexity_drivers": {"words": int(round(feats["words"])), "cues": round(feats["cues"], 2),
-                               "constraints": round(feats["constraints"], 2), "code": round(feats["code"], 2),
-                               "hard_task_share": round(hard, 3)},
+                               "hard_terms": round(feats.get("terms", 0.0), 2), "constraints": round(feats["constraints"], 2),
+                               "code": round(feats["code"], 2), "hard_task_share": round(hard, 3), "difficulty": round(diff, 3)},
         "language": {"code": lang, "name": LANG_NAMES.get(lang, lang)},
         "needs": {"tools": bool(tools) or conv["tool_messages"] > 0, "vision": conv["images"] > 0,
-                  "long_context": n_tok > 32000, "structured_output": bool(response_format) or "structured" in names},
+                  "long_context": n_tok > 32000,
+                  "structured_output": bool(response_format) or bool(JSON_OUTPUT.search(lang_text or full))},
         "signals": fired,
         "estimated_input_tokens": n_tok,
         "suggested_output_tokens": out_tokens,
@@ -368,7 +431,8 @@ def classify(prompt=None, messages=None, task=None, tools=None, response_format=
     if tools or conv["tool_messages"]:
         logits["agentic"] += 3.0
         fired.append({"signal": "tools", "reason": "tool definitions or tool calls in the request"})
-    return _finish(logits, fired, _features(full), full, tools=tools, conv=conv, response_format=response_format)
+    return _finish(logits, fired, _features(full), full, tools=tools, conv=conv, response_format=response_format,
+                   weighted=weighted)
 
 
 # ── ask-first triage: the current call's ask decides how much the conversation counts ─────────────
@@ -677,12 +741,16 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
 
     fa, fc, ft = _features(ask_text), _features(before_text), _features(turn_text)
     wt = w_turn * TURN_COMPLEXITY / TURN_WEIGHT if w_turn else 0.0
-    feats = {k: fa[k] + d * fc[k] + wt * ft[k] for k in ("words", "cues", "constraints")}
+    # the conversation and the tool loop inform the ask's difficulty but cannot max it out on their own: their counts
+    # are capped before weighting (a hard session doesn't make "add type hints" hard)
+    feats = {k: fa[k] + d * min(fc[k], CX_CONTEXT_CAP[k]) + wt * min(ft[k], CX_CONTEXT_CAP[k])
+             for k in ("words", "cues", "terms", "constraints")}
+    feats["breadth"] = fa["breadth"]  # what this ask asks for; earlier asks' lists are not this call's scope
     feats["code"] = max(fa["code"], d * fc["code"], wt * ft["code"])
     ask_images = sum(_content_text(m.get("content"))[1] for m in parts["ask_messages"])
     out = _finish(logits, fired, feats, full, tools=tools, conv=conv, response_format=response_format,
                   image_boost=1.0 if ask_images or not conv["images"] else d, lang_text=ask_text, prior=prior,
-                  prior_weight=w_std, bump=bump)
+                  prior_weight=w_std, bump=bump, weighted=weighted)
     out["needs"]["tool_count"] = n_tools
     out["complexity_drivers"].update(escalation=level, tools_on_offer=n_tools)
     out["escalation"] = {"level": level, "retries": retries, "tool_failures": failures}

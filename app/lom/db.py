@@ -150,6 +150,13 @@ MIGRATIONS = [
     ALTER TABLE chooser_log ADD COLUMN mode_name TEXT;
     ALTER TABLE chooser_log ADD COLUMN constraints TEXT;
     """,
+    # 8: calibration from usage (calibration.py): tokenizer ratios per vendor and thinking ratios per model
+    """
+    CREATE TABLE chooser_calibration (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, kind TEXT NOT NULL, key TEXT NOT NULL,
+        n INTEGER NOT NULL, ratio REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (workspace_id, kind, key)
+    );
+    """,
 ]
 
 _local = threading.local()

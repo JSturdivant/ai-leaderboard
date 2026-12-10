@@ -291,6 +291,29 @@ $X/month. Another: history is 69 % and compaction would happen at Y turns on the
    * a triage eval set (a few hundred asks: with and without agent system prompts, in tool loops, after a
      compaction) run in CI, tracking classification accuracy *and* the cost of the resulting picks.
 
+## Status (implemented in PR #59)
+
+| # | Status | Where |
+|---|---|---|
+| 1 | Done: the system prompt and tools are standing instructions (a 15 % prior, never conversation); relative evidence cap; short-ask rule. "hi" behind an agent prompt is conversation / low. | Phase 1 |
+| 2 | Done: `metadata.context_reset` from the plugin, and inferred on the server when `cached_tokens > 1.5 · prefix_tokens`. | Phase 1 |
+| 3 | Done: a complexity-labelled corpus (86 asks) and NB difficulty model, a hard-terms lexicon, imperative-only bullets, a breadth feature, capped context features, `options.min_complexity`. Eval: complexity 0.41 → 0.60 exact, 0.87 → 0.98 within one level, high read as low 48 → 6 of 375 runs. | Phase 3 |
+| 4 | Done: the window must hold prompt + answer + thinking + reserve (`context_too_small`), and a window that fills within the horizon costs up to 8 points (`adjust.headroom`). | Phase 2 |
+| 5 | Done: growth per call from the plugin's measured `added_tokens_avg`; in a tool loop at least the new tool results. | Phase 2 |
+| 6 | Done: tool names reach the triage (`TOOL_KINDS`), never arguments. | Phase 2 |
+| 7 | Done: retry escalation (complexity, required share, a lower bar for moving up). | Phase 2 |
+| 8 | Done: the stack-trace signal needs structure. | Phase 1 |
+| 9 | Done: confidence sharpened at T = 0.65, capped at 0.9, × 0.8 for a non-English ask; ECE 0.098 → 0.056. | Phase 3 |
+| 10 | `structured_output`: done (a `response_format` requires JSON mode, an ask that wants JSON favours it). `language`: partial: there is no multilingual benchmark in the market data to weight, so a non-English ask only lowers the confidence. `long_context`: measured on the whole prompt and reported; the window check (#4) does the work, as there is no long-context benchmark either. | Phase 3 |
+| 11 | Done: θ from the level, task type and complexity (plus half the answer), scaled per model by the thinking it actually used (`metadata.last_call`). | Phase 3 |
+| 12 | Done: a per-vendor tokenizer factor (prior 1.15 for Anthropic) scales each model's tokens before pricing and the window check, learned per workspace from `prompt_tokens` against the plugin's estimate. | Phase 3 |
+| 13 | Done: the workspace default mode is an implicit prior (α up to 0.85); a mode named in the request stays explicit. | Phase 3 |
+| 14 | Done: dead branch removed. | Phase 1 |
+
+The eval set (`app/tests/triage_eval.py`, 109 asks in up to 4 variants, 375 runs) runs in CI with floors per variant and a check on
+the cost of the resulting picks by labelled complexity (median $0.0009 low, $0.003 medium, $0.06 high on the test
+market). Known gaps: the corpus is English; code made of repeated assignments (`x = 1`) can read as maths.
+
 ## Reproducing
 
 ```bash

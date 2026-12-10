@@ -32,7 +32,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lom import DATA_DIR, LATEST, ROOT
-from lom import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust
+from lom import aliasconfig, auth, billing, blog, build, calibration, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust
 from lom.scheduler import Scheduler
 from lom.store import load_config, load_status
 
@@ -1454,6 +1454,13 @@ def v1_choose(h, ctx):
     snap = tenants.snapshot_for(ctx.ws)  # a workspace key chooses within that workspace's approved providers
     if not snap:
         raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "market data is still loading; try again in a minute")
+    if wsid:  # usage the agent reported for its last call calibrates this workspace's token estimates (not the beta key's)
+        try:
+            if sctx.get("last_call"):
+                calibration.observe(wsid, sctx["last_call"])
+            sctx["calibration"] = calibration.load(wsid)
+        except Exception:  # calibration is a refinement: never fail a decision over it
+            log.exception("chooser calibration failed")
     out = chooser.choose(snap, req, sctx)
     sv = out["savings"]["vs_default"] or out["savings"]["vs_incumbent"] or {}
     agent = sctx["agent"]["name"] if isinstance(sctx["agent"], dict) else sctx["agent"]

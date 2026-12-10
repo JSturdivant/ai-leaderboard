@@ -11,8 +11,9 @@ offer, decide stay/switch, pick the reasoning level. A few ms on the full market
 ## 0. Inputs
 
 * **Request:** messages / prompt / tools (what the agent is about to send), `incumbent` (model the session is on),
-  `default_model`, `metadata` (token counts, cache age, session spend, `api_call_index`, and `composition`: what the
-  call is made of, below), and the caller's own `constraints`, `weights` / `tradeoff`, `performance`, `options`.
+  `default_model`, `metadata` (token counts, cache age, session spend, `api_call_index`, `composition`: what the
+  call is made of, below, and `last_call`: the usage of the previous call, §4 "Calibration"), and the caller's own
+  `constraints`, `weights` / `tradeoff`, `performance`, `options`.
 * **Composition** (context.py). A call is the system prompt, the tool schemas, the history, the ask and the current
   turn's tool results, plus what the model writes (answer and thinking): the categories an agent's context view shows.
   The client measures them over the whole request (`metadata.composition`: `system`, `tools`, `history`, `ask`,
@@ -41,8 +42,46 @@ offer, decide stay/switch, pick the reasoning level. A few ms on the full market
 
   A `profile` (Picks alias, back-compat) is folded in the same way for the fields it has; its mix is also a prior.
 * **Triage** `τ` (triage.py): request mix `r` over the seven dimensions D = {coding, agentic, reasoning, math, chat,
-  multimodal, enterprise}, top task type, confidence `c ∈ [0,1]` (top task posterior; 0 for an empty request),
-  complexity `low|medium|high` and score `κ ∈ [0,1]`, needs (tools, vision, long context), expected answer tokens `o`.
+  multimodal, enterprise}, top task type, confidence `c ∈ [0,1]` (below; 0 for an empty request), complexity
+  `low|medium|high` and score `κ ∈ [0,1]`, needs (tools, vision, long context, structured output), expected answer
+  tokens `o`.
+
+  **Complexity.** A second naive-Bayes model (`triage.CX_MODEL`, trained on `triage_corpus.COMPLEXITY_EXAMPLES`:
+  labelled low / medium / high asks) gives an expected difficulty `E[level] ∈ [0,1]`, shrunk toward 0.2 when the ask
+  has few known words (weight `k / (k + 4)`). With the features blended as above (`ask + d·context + 0.3·tool loop`,
+  the conversation's part capped: 400 words, 1 cue, 1 term, 2 constraints, so a long hard session does not make a
+  simple follow-up hard):
+
+  ```
+  κ = max(0, 0.65·E[level] + 0.12·cues + 0.15·terms + 0.03·constraints + 0.15·words/400 + 0.15·hard
+             + 0.05·code + 0.03·breadth − 0.12·easy)
+  low < 0.22 ≤ medium < 0.5 ≤ high
+  ```
+
+  `cues` are difficulty phrases ("step by step", "trade-offs", "prove"), `terms` the hard-domain lexicon
+  (`triage.HARD_TERMS`: lock-free, race, deadlock, consensus, borrow checker, formal verification, GDPR, …),
+  `constraints` modal words ("must", "should", "without breaking") and bullets that start with an imperative verb (a
+  bulleted list of plain items is not a list of constraints), `hard` the posterior share of hard task types (maths,
+  logic, debugging, research), `easy` that of conversation, translation, summarization and extraction, `breadth` the
+  number of joined requirements (commas, "and", "with", "including", capped at 5). Retry escalation and a large tool
+  set add to κ afterwards. `options.min_complexity` (`low|medium|high`) raises the level and κ to at least that
+  level's floor and the answer estimate with it (`complexity_drivers.min_complexity`): an agent that knows its task
+  is hard can say so. `complexity_drivers` reports each feature, plus `hard_terms` and `difficulty`.
+
+  **Confidence** is the top task posterior sharpened at temperature 0.65 and capped at 0.9, × 0.8 for a non-English
+  ask (the corpus is English). On the labelled eval set (below) its expected calibration error is 0.05.
+
+  **Structured output.** `needs.structured_output` is true when the request has a `response_format`, or the ask
+  asks for JSON or YAML ("respond in JSON", "return a JSON object with …", "match the schema"). A `response_format`
+  drops models whose source says they lack structured outputs (`needs_structured_output`); an ask that only wants
+  JSON costs such models 2 points (`adjust.format`, "JSON mode"). Models whose source does not say are not penalised.
+  `assumptions.structured_output` = `required | preferred | null`.
+
+  **Eval set.** `app/tests/triage_eval.py` holds 109 labelled asks (accepted task types, complexity, loop tool), run
+  bare, behind an agent system prompt, after a compaction and inside a tool loop. `python3 -m tests.triage_eval -v`
+  (from `app/`) prints task accuracy, complexity accuracy (exact and ±1), confidence and its calibration error;
+  `tests/test_triage_eval.py` fails CI below the floors. Today: task 0.74, complexity 0.60 (±1 0.98; 6 high asks read
+  as low out of 375 runs, no low read as high), ECE 0.06.
 
   **Ask first** (`triage.classify_call`). The ask is `prompt`, else the latest run of user messages. Before anything
   else the triage decides how much the earlier conversation matters to *this* ask, from cues in the ask itself:
@@ -119,13 +158,15 @@ Per-dimension benchmark score `s_m,d ∈ [0,100]`. For a mix `w` over D, perform
 
 ```
 divergence  δ = 1 − Σ_d min(p_d, r_d)                          (total variation distance, 0 = same, 1 = disjoint)
-request weight α = min(0.85, c · (0.30 + 0.60 · δ))      implicit prior (a Picks profile)
-               α = min(0.25, c · 0.30)                   mode (named in the request, or the workspace default)
+request weight α = min(0.85, c · (0.30 + 0.60 · δ))      implicit prior (the workspace default mode, a Picks profile)
+               α = min(0.25, c · 0.30)                   explicit prior (a mode named in the request)
 blended mix  b = normalise((1 − α) · p + α · r)
 ```
 
-A mode is the caller's statement of the task, so the request only nudges it: it keeps ≥ 75 % of the mix and divergence
-adds nothing (an agent loop full of tool output reads as "agentic" and used to outvote a Coding mode). For a profile's
+A mode the request names is the caller's statement of the task, so the request only nudges it: it keeps ≥ 75 % of the
+mix and divergence adds nothing (an agent loop full of tool output reads as "agentic" and used to outvote a Coding
+mode). The workspace default mode applies to every call that names none, so it says what the workspace usually does,
+not what this call is: like a profile it is an implicit prior ([CHOOSER_REVIEW.md](CHOOSER_REVIEW.md) #13). For an
 implicit prior, a confident request that matches refines it a little (α ≈ 0.3·c) and one that clearly differs leads
 (α up to 0.85), but the prior always keeps ≥ 15 %. Benchmark coverage (a model needs data for ≥ 50 % of the mix) is
 judged on `p`, not `b`: a model is not dropped for lacking data on a dimension only the request added. Empty request (c = 0) → b = p. No prior → b = r. An explicit
@@ -156,8 +197,38 @@ exactly `off`**. Without a target u(P) = P.
 ## 4. Cost and speed
 
 **Reasoning tokens.** Level ℓ from §6 (requested level, fitted per provider); thinking tokens per turn
-`θ_m = min(32k, o · t_ℓ)`, t = minimal 0.25, low 0.75, medium 2, high 4, xhigh 6; 0 for models without adjustable
-reasoning or with `reasoning_effort: off`. Billed at the output rate; not added to the history.
+
+```
+θ_base = B_ℓ · T_task · (0.6 + 0.8·κ) + 0.5·o
+θ_m    = min(32k, θ_base · R_m)
+```
+
+B = minimal 192, low 768, medium 2048, high 6144, xhigh 12288; T by top task type (maths 1.6, logic 1.5, debugging
+1.3, research 1.2, code generation and data analysis 1.1, … conversation and translation 0.4); `R_m` the model's
+reasoning factor (below, 1 until measured). 0 for models without adjustable reasoning or with
+`reasoning_effort: off`. Billed at the output rate; not added to the history. `reasoning.expected_tokens_base` is
+θ_base, `reasoning.calibration` = {`factor`, `observations`}.
+
+**Tokenizer factor.** Token counts are the client's estimate (about 4 characters a token); vendors' tokenizers count
+the same text differently. Each candidate's prompt, new tokens, growth per call and answer are scaled by its vendor's
+factor `F_v` before pricing and before the window check; warm cache sizes (the provider's own counts) and θ are not.
+Prior: 1.15 for Anthropic, 1 otherwise, until measured. `cost.tokenizer_factor`, `context.tokenizer_factor` and
+`assumptions.tokenizer_factors` ({vendor: {`factor`, `observations`}}) report it; `context` counts the categories in
+the chosen model's tokens.
+
+**Calibration** (calibration.py, [CHOOSER_REVIEW.md](CHOOSER_REVIEW.md) #11, #12). The client reports the usage of
+its previous call with the next request: `metadata.last_call` = {`model`, `estimated_input_tokens` (its own estimate
+of that request), `prompt_tokens`, `output_tokens`, `reasoning_tokens`, `predicted_reasoning_tokens` (the decision's
+`expected_tokens_base`, when that decision's model served the call), `reasoning_effort`}; token counts and the model
+id only. Each workspace learns two ratios from its own agents' calls (the public beta key learns nothing):
+
+| Ratio | Key | Observation | Used for |
+|---|---|---|---|
+| tokenizer | vendor (the id's prefix) | `prompt_tokens / estimated_input_tokens`, calls ≥ 200 estimated tokens, clamped 0.5–2 | `F_v` |
+| reasoning | model (base id) | `reasoning_tokens / predicted_reasoning_tokens`, predictions ≥ 64, clamped 0.1–10 | `R_m` |
+
+Each is a running geometric mean (the newest call weighs `1 / min(n, 50)`), blended with the prior by its count:
+`exp((n·ln ratio + 10·ln prior) / (n + 10))`, so a measurement outweighs the prior after 10 calls.
 
 **Per turn t** on channel `ch` (convcost.simulate), prefix `x_t`, new tokens `n_t`, answer `o`:
 
@@ -327,12 +398,13 @@ is built from these fields.
 `context_weight`, `dependence` = `no_context|independent|related|dependent`, `dependence_score`, `reasons`,
 `context_messages`, `turn_messages`, `in_tool_loop`, `turn_weight`, `standing` = {`system_chars`, `tools`, `weight`,
 `lean`}, `evidence_share` = how much each part counted: {`ask`, `context`, `tool_loop`, `standing`}), `task_types` (top posteriors), `confidence`,
-`category`, `complexity`, `complexity_score`, `complexity_drivers` (`words`, `cues`, `constraints`, `code`,
-`hard_task_share`), `signals` (each with its `scope` and `weight`), `needs`, `dimensions`, `language`,
-`suggested_output_tokens`, `cached`.
+`category`, `complexity`, `complexity_score`, `complexity_drivers` (`words`, `cues`, `terms`, `constraints`, `code`,
+`breadth`, `hard_task_share`, `hard_terms`, `difficulty`, and `min_complexity`, `tools_on_offer`, `escalation` when
+they applied), `signals` (each with its `scope` and `weight`), `needs`, `dimensions`, `language`,
+`suggested_output_tokens`, `cached`. `needs.structured_output` (§0).
 
 `context` — what the call is made of (§0, composition), priced on the chosen model: `source` (`client` or
-`estimated`), `total_tokens`, `composition` (per category in prompt order `system`, `tools`, `history`, `ask`,
+`estimated`), `total_tokens`, `tokenizer_factor` (§4), `composition` (per category in prompt order `system`, `tools`, `history`, `ask`,
 `tool_results`: `label`, `tokens`, `share`, `cached_tokens`, `cached`, `usd`; the chosen model's warm cache covers
 the categories in prompt order), `tools_count`, `tools_called`, `images`, `added_tokens`, `growth_per_call` (the
 `tokens_per_turn` the horizon used), `evidence_share` (how much the ask, conversation, tool loop and standing
@@ -362,7 +434,8 @@ factors), `quality` (`target`, `required_share`, `floor`, `chosen`, `meets_targe
 `summary`. Each result's `cost` adds `basis`, `vs_stay` (ρ) and `return_usd`.
 
 Also: `cost.breakdown.reasoning` and `cost.tokens.reasoning` (thinking tokens, now part of
-`cost.expected_request_usd`, ranking and cost caps); `reasoning.expected_usd` equals `cost.reasoning_usd`.
+`cost.expected_request_usd`, ranking and cost caps); `reasoning.expected_usd` equals `cost.reasoning_usd`;
+`cost.tokenizer_factor`; `reasoning.expected_tokens_base` and `reasoning.calibration` (§4).
 
 `/v1/rank` accepts the same algorithm: `performance_prior` (a mix to blend with the triage), `sufficiency` (default
 `off` there), and returns `fit` (`prior_mix`, `request_mix`, `request_weight`, `divergence`, `blended_mix`,

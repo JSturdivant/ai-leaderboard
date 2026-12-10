@@ -221,6 +221,9 @@ def build(cfg, now=None, history=None):
                 "ctx": first.get("context_length"),
                 "tools": bool((om or {}).get("tools") or (nm or {}).get("tools")),
                 "reasoning": bool((om or {}).get("reasoning") or (nm or {}).get("reasoning")),
+                # JSON mode / structured outputs; None when the source predates the field (unknown, not "no")
+                "structured": (any(x.get("structured") for x in (om, nm) if x and "structured" in x)
+                               if any(x and "structured" in x for x in (om, nm)) else None),
                 "canonical": (om or {}).get("canonical_slug"),
                 "vision": "image" in ((om or nm or {}).get("input_modalities") or []),
                 "_hf": (om or {}).get("hf"),
