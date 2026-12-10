@@ -2650,10 +2650,28 @@
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
             <td class="num">${x.took_ms != null ? x.took_ms.toFixed(1) + " ms" : "—"}</td></tr>`;
     }
+    // "How the Chooser works": open for guests and new workspaces (no log yet) until the user opens or closes it
+    const HOW_KEY = "lom.chooserHow";
+    function syncChooserHow(fresh) {
+        const d = $("chooserHow");
+        if (!d) return;
+        let pref = null;
+        try { pref = localStorage.getItem(HOW_KEY); } catch (e) { /* storage off */ }
+        const want = pref ? pref === "open" : !!fresh;
+        if (d.open !== want) { d.dataset.auto = "1"; d.open = want; }     // a programmatic change also fires "toggle"
+        if (!d.dataset.bound) {
+            d.dataset.bound = "1";
+            d.addEventListener("toggle", () => {
+                if (d.dataset.auto) { delete d.dataset.auto; return; }
+                try { localStorage.setItem(HOW_KEY, d.open ? "open" : "closed"); } catch (e) { /* storage off */ }
+            });
+        }
+    }
     async function renderChooser(append) {
         const box = $("chooserBody");
         if (!box || P.view !== "chooser") return;
         if (isGuest()) {
+            syncChooserHow(true);
             box.innerHTML = `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>
                 <p>The Chooser runs before each LLM call your agent makes and recommends the model, provider and reasoning level for that call, within your constraints and budget. It recommends only: your agent calls the provider itself, and League of Models never holds your provider keys.</p>
                 <ul class="ticks-sm"><li>${icon("check")}A drop-in plugin for Hermes Agent</li><li>${icon("check")}Cache- and switching-cost-aware savings, per call</li><li>${icon("check")}Chooser modes you tune here, or session-only preferences</li><li>${icon("check")}A full audit log of every request and answer</li></ul>
@@ -2670,6 +2688,7 @@
         try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Chooser log (${esc(e.message)}).</div>`; return; }
         REPORT = await repP;
         CHOOSER = append && CHOOSER ? { ...page, items: CHOOSER.items.concat(page.items) } : page;
+        if (!append) syncChooserHow(!page.items.length && !chooserFilter.decision && !chooserFilter.session);
         const admin = ["owner", "admin"].includes(ME.role);
         const setup = reportCard(REPORT) + connectCard();
         const sessions = CHOOSER.stats.sessions || [];
