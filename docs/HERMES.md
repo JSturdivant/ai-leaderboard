@@ -657,8 +657,8 @@ any row to see the payload and the recommendation side by side.
 * **Retention:** the newest 5,000 entries per workspace, and nothing older than 30 days.
 * **Size:** request bodies over 128 KB are stored trimmed to the window the Chooser reads (system head plus the
   last 8 messages, clipped) and flagged as trimmed. The Hermes plugin's payloads are already well under that.
-* **Clearing:** workspace owners and admins can clear the log from the Chooser tab (`DELETE /api/chooser/log`).
-* **Export:** the **Export** button on the Chooser tab downloads a `chooser-log-<timestamp>.json` file (up to the newest
+* **Clearing:** workspace owners and admins can clear the log from Auto-Chooser → Reporting (`DELETE /api/chooser/log`).
+* **Export:** the **Export** button on Auto-Chooser → Reporting downloads a `chooser-log-<timestamp>.json` file (up to the newest
   5,000 matching entries, oldest first, honoring the decision/session filters) with each full request and answer plus a
   header explaining the fields, so the file can be handed to Claude Code for analysis
   (`GET /api/chooser/log/export?session=&decision=&limit=`, signed-in).

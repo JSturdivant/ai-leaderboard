@@ -90,7 +90,7 @@ POST /v1/choose {messages, tools, tokens, incumbent, constraints, weights | prof
 ```
 
 * **Recommend only:** the plugin rewrites the model and reasoning field on the agent's own request.
-* **Audit:** `chooserlog.py` keeps the newest 5,000 rows per workspace for up to 30 days; the app's Chooser tab lists
+* **Audit:** `chooserlog.py` keeps the newest 5,000 rows per workspace for up to 30 days; the app's Auto-Chooser → Reporting page lists
   them with the payload and recommendation side by side. Beta-key calls have no workspace and are not logged.
 
 ## Model Ranking API (`/v1/rank`)

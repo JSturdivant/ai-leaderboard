@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/assets/brand.css">
     <link rel="stylesheet" href="/app.css">
     <link rel="stylesheet" href="/assets/chooser-flow.css">
+    <link rel="stylesheet" href="/assets/alias-flow.css">
     <script src="/assets/theme.js"></script>
 </head>
 <body class="app">
@@ -25,10 +26,9 @@
         <span class="pill muted view-only" id="viewOnly" hidden title="You have read-only access to this workspace">View only</span>
         <nav class="tabs-nav" id="viewNav" aria-label="Sections">
             <a href="#modes" data-nav="modes" data-short="Modes"><svg class="i"><use href="/assets/icons.svg#target"/></svg><span>Modes</span></a>
-            <a href="#chooser" data-nav="chooser" data-short="Chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Chooser</span></a>
-            <a href="#deals" data-nav="deals" data-short="Deals"><svg class="i"><use href="/assets/icons.svg#tag"/></svg><span>Deals</span></a>
-            <a href="#matrix" data-nav="matrix" data-short="Matrix"><svg class="i"><use href="/assets/icons.svg#chart"/></svg><span>Matrix</span></a>
-            <a href="#leaderboard" data-nav="leaderboard" data-short="Ranking"><svg class="i"><use href="/assets/icons.svg#table"/></svg><span>Leaderboard</span></a>
+            <a href="#chooser" data-nav="chooser" data-short="Chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><span>Auto-Chooser</span></a>
+            <a href="#auto-alias" data-nav="alias" data-short="Alias"><svg class="i"><use href="/assets/icons.svg#route"/></svg><span>Auto-Alias</span></a>
+            <a href="#league" data-nav="league" data-short="League"><svg class="i"><use href="/assets/icons.svg#trophy"/></svg><span>The League</span></a>
             <a href="#methodology" data-nav="methodology" data-short="Method"><svg class="i"><use href="/assets/icons.svg#book"/></svg><span>Methodology</span></a>
         </nav>
         <div class="topbar-right">
@@ -83,12 +83,13 @@
     </div>
 
     <div id="mainContent" hidden>
-        <!-- Modes (formerly Picks; #picks still works) -->
+        <!-- Modes (formerly Picks; #picks still works): the criteria both products share -->
         <section class="view" data-section="modes">
             <div class="view-head">
                 <div>
-                    <h1>Chooser modes <span class="save-state" id="saveState" aria-live="polite"></span></h1>
-                    <p>A mode is a named way of choosing a model: what matters (the weights), a performance / cost / speed tradeoff, constraints, and a default model that is also its Hermes model alias. Pick the <b>default mode</b> for when nobody says otherwise; in Hermes use <code>/chooser &lt;mode&gt;</code>. Click a <b>fit</b> score to see how it was calculated.</p>
+                    <h1>Modes <span class="save-state" id="saveState" aria-live="polite"></span></h1>
+                    <p>A mode is one set of criteria that both products use. The <a href="#chooser"><b>Auto-Chooser</b></a> applies it to every agent call; <a href="#auto-alias"><b>Auto-Alias</b></a> keeps its <b>default model</b>, the best fit held steady, behind a stable alias. Star the <b>default mode</b>: the Auto-Chooser uses it when an agent names none. Click a <b>fit</b> score to see how it was calculated.</p>
+                    <div class="ptag-key" aria-label="Which product uses each setting"><span class="ptag both">Both</span>shared criteria <span class="ptag ch">Auto-Chooser</span>per-call choices <span class="ptag al">Auto-Alias</span>the default model</div>
                 </div>
                 <div class="view-actions">
                     <label class="inline-field"><span>Cost basis</span><select class="blend-select" aria-label="Cost basis">
@@ -102,27 +103,47 @@
             <datalist id="modelList"></datalist>
         </section>
 
-        <!-- Chooser -->
+        <!-- Auto-Chooser (formerly Chooser): controls (#chooser) and reporting (#chooser-report) -->
         <section class="view" data-section="chooser">
+            <nav class="subnav" aria-label="Auto-Chooser pages"><span class="subnav-group"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>Auto-Chooser</span><span class="seg"><a class="tab" href="#chooser" data-sub="chooser">Controls</a><a class="tab" href="#chooser-report" data-sub="chooser-report">Reporting</a></span></nav>
             <div class="view-head">
                 <div>
-                    <h1>Chooser <span class="pill">Agents</span></h1>
-                    <p>Before each LLM call, your agent asks the Chooser which model, provider and reasoning level fit that call, within your constraints and budget. The Chooser recommends and the agent makes the call with its own keys. Every request and answer is logged here for audit.</p>
+                    <h1>Auto-Chooser <span class="pill">Plugin</span></h1>
+                    <p>Before each LLM call, your agent asks the Auto-Chooser which model, provider and reasoning level fit that call, using your <a href="#modes">modes</a>. It recommends; the agent makes the call with its own keys. Install the plugin and pick the default mode here. <a href="#methodology/how-chooser">How it works</a></p>
                 </div>
             </div>
-            <details class="card cf-help" id="chooserHow">
-                <summary><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><b>How the Chooser works</b><span class="muted">One decision, step by step</span></summary>
-                <div data-chooser-flow></div>
-            </details>
             <div id="chooserBody"><div class="spinner" style="margin:60px auto"></div></div>
         </section>
 
-        <!-- Deals -->
+        <section class="view" data-section="chooser-report">
+            <nav class="subnav" aria-label="Auto-Chooser pages"><span class="subnav-group"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>Auto-Chooser</span><span class="seg"><a class="tab" href="#chooser" data-sub="chooser">Controls</a><a class="tab" href="#chooser-report" data-sub="chooser-report">Reporting</a></span></nav>
+            <div class="view-head">
+                <div>
+                    <h1>Auto-Chooser reporting</h1>
+                    <p>What the Auto-Chooser saved against your agents' default models, when it upgraded for harder tasks, and every request and answer, logged for audit.</p>
+                </div>
+            </div>
+            <div id="reportBody"><div class="spinner" style="margin:60px auto"></div></div>
+        </section>
+
+        <!-- Auto-Alias: each mode's default model behind a stable alias, its controls and its history -->
+        <section class="view" data-section="auto-alias">
+            <div class="view-head">
+                <div>
+                    <h1>Auto-Alias <span class="pill">Subscription</span></h1>
+                    <p>Each mode is an alias your apps can subscribe to. Auto-Alias keeps the alias on the mode's <b>default model</b>, the best fit for its criteria, as prices and benchmarks move. It switches only when a model is clearly better, and ships ordered fallbacks. <a href="#methodology/how-alias">How it works</a></p>
+                </div>
+            </div>
+            <div id="autoAliasBody"><div class="spinner" style="margin:60px auto"></div></div>
+        </section>
+
+        <!-- The League: Deals, Matrix and Leaderboard (#league opens the last one visited) -->
         <section class="view" data-section="deals">
+            <nav class="subnav" aria-label="The League pages"><span class="subnav-group"><svg class="i"><use href="/assets/icons.svg#trophy"/></svg>The League</span><span class="seg"><a class="tab" href="#deals" data-sub="deals">Deals</a><a class="tab" href="#matrix" data-sub="matrix">Matrix</a><a class="tab" href="#leaderboard" data-sub="leaderboard">Leaderboard</a></span></nav>
             <div class="view-head">
                 <div>
                     <h1>Deals</h1>
-                    <p>Promotions, discounts and recent price cuts on models you can buy through your approved providers. Picks and routes are priced at the deal, so when a deal changes a pick it moves on its own, and moves back when the deal ends.</p>
+                    <p>Promotions, discounts and recent price cuts on models you can buy through your approved providers. Modes are priced at the deal, so when a deal changes a mode's best fit, its default model can move on its own, and move back when the deal ends.</p>
                 </div>
             </div>
             <div id="dealsBody"><div class="spinner" style="margin:60px auto"></div></div>
@@ -130,6 +151,7 @@
 
         <!-- Matrix -->
         <section class="view" data-section="matrix">
+            <nav class="subnav" aria-label="The League pages"><span class="subnav-group"><svg class="i"><use href="/assets/icons.svg#trophy"/></svg>The League</span><span class="seg"><a class="tab" href="#deals" data-sub="deals">Deals</a><a class="tab" href="#matrix" data-sub="matrix">Matrix</a><a class="tab" href="#leaderboard" data-sub="leaderboard">Leaderboard</a></span></nav>
             <div class="view-head">
                 <div>
                     <h1>Cost × capability</h1>
@@ -166,6 +188,7 @@
 
         <!-- Leaderboard -->
         <section class="view" data-section="leaderboard">
+            <nav class="subnav" aria-label="The League pages"><span class="subnav-group"><svg class="i"><use href="/assets/icons.svg#trophy"/></svg>The League</span><span class="seg"><a class="tab" href="#deals" data-sub="deals">Deals</a><a class="tab" href="#matrix" data-sub="matrix">Matrix</a><a class="tab" href="#leaderboard" data-sub="leaderboard">Leaderboard</a></span></nav>
             <div class="view-head">
                 <div>
                     <h1>$ / intelligence leaderboard</h1>
@@ -194,12 +217,16 @@
 
         <!-- Methodology -->
         <section class="view" data-section="methodology">
-            <div class="view-head"><div><h1>Methodology</h1><p>How every score is built, where the data comes from, and what each benchmark measures.</p></div></div>
-            <h2 class="section-title">How scores are built</h2>
+            <div class="view-head"><div><h1>Methodology</h1><p>How the two products decide, how every score is built, where the data comes from, and what each benchmark measures.</p></div></div>
+            <nav class="method-toc" aria-label="On this page"><a href="#methodology/how-chooser"><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg>How the Auto-Chooser works</a><a href="#methodology/how-alias"><svg class="i"><use href="/assets/icons.svg#route"/></svg>How Auto-Alias works</a><a href="#methodology/how-scores"><svg class="i"><use href="/assets/icons.svg#chart"/></svg>How scores are built</a><a href="#methodology/sources"><svg class="i"><use href="/assets/icons.svg#layers"/></svg>Sources</a><a href="#methodology/glossary"><svg class="i"><use href="/assets/icons.svg#book"/></svg>Glossary</a></nav>
+            <h2 class="section-title" id="how-chooser">How the Auto-Chooser works</h2>
+            <p class="muted method-lede">One decision, from your agent's prompt to the model that answers it: per call, using the mode's criteria. The arithmetic behind each step is in <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/CHOOSER_ALGORITHM.md" target="_blank" rel="noopener">the Chooser algorithm</a>.</p>
+            <div class="card cf-shell"><div data-chooser-flow aria-label="How the Auto-Chooser picks a model, step by step"></div></div>
+            <h2 class="section-title" id="how-alias">How Auto-Alias works</h2>
+            <p class="muted method-lede">How a mode's default model is chosen, held steady and published: per mode, whenever the market moves. Your apps read it by the mode's name and never hard-code a model.</p>
+            <div class="card cf-shell"><div data-alias-flow aria-label="How Auto-Alias keeps a mode's default model current, step by step"></div></div>
+            <h2 class="section-title" id="how-scores">How scores are built</h2>
             <div class="method" id="methodology"></div>
-            <h2 class="section-title" id="how-chooser">How the Chooser picks a model</h2>
-            <p class="muted" style="margin:-4px 0 12px;max-width:760px;font-size:.85rem">What happens between your agent's prompt and the model that answers it. The arithmetic behind each step is in <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/CHOOSER_ALGORITHM.md" target="_blank" rel="noopener">the Chooser algorithm</a>.</p>
-            <div class="card cf-shell"><div data-chooser-flow aria-label="How the Chooser picks a model, step by step"></div></div>
             <h2 class="section-title" id="sources">Sources &amp; freshness</h2>
             <p class="muted small" id="attribution"></p>
             <div class="table-wrapper card"><table class="plain" id="sourcesTable"></table></div>
@@ -242,5 +269,6 @@
 <script src="/vendor/chartjs-plugin-annotation.min.js"></script>
 <script src="/app.js"></script>
 <script src="/assets/chooser-flow.js" defer></script>
+<script src="/assets/alias-flow.js" defer></script>
 </body>
 </html>

@@ -73,6 +73,19 @@ class SelfhostTests(ServerCase):
         st, _, r = self.c.call("GET", "/app")
         self.assertIn("frame-ancestors 'none'", r.getheader("Content-Security-Policy"))
 
+    def test_app_has_both_products_and_their_explainers(self):
+        html = self.c.call("GET", "/app")[1].decode()
+        for section in ("modes", "chooser", "chooser-report", "auto-alias", "deals", "matrix", "leaderboard", "methodology"):
+            self.assertIn(f'data-section="{section}"', html)
+        for nav in ("modes", "chooser", "alias", "league", "methodology"):
+            self.assertIn(f'data-nav="{nav}"', html)
+        self.assertIn("data-chooser-flow", html)
+        self.assertIn("data-alias-flow", html)
+        for path, kind in (("/assets/alias-flow.js", "javascript"), ("/assets/alias-flow.css", "css"), ("/assets/chooser-flow.js", "javascript")):
+            st, body, r = self.c.call("GET", path)
+            self.assertEqual(st, 200, path)
+            self.assertIn(kind, r.getheader("Content-Type"))
+
     def test_no_sign_in_and_every_feature(self):
         st, me, _ = self.c.call("GET", "/api/me")
         self.assertEqual((st, me["authenticated"], me["workspace"]["effective_plan"]), (200, True, "selfhost"))

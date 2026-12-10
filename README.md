@@ -7,7 +7,20 @@ forty independent benchmarks from nine evaluators, picks the best model for each
 your agents which model to call, keeping the answer current as the market moves. It never proxies model traffic and
 never holds your provider keys.
 
-* **Stable alias routes:** each alias has a stable route (switches only when a model is clearly better) with ordered
+**Two products, one set of Modes.** A **mode** is one set of criteria (a benchmark mix, a price limit, must-haves,
+a performance/cost/speed tradeoff). The **Auto-Chooser** (a plugin for agents) applies a mode to every LLM call;
+**Auto-Alias** (a subscription) keeps each mode's **default model**, its best fit held steady, behind a stable alias.
+The app's nav follows that split:
+
+| Nav | What it holds |
+|---|---|
+| **Modes** | define modes once; tags show which criteria each product uses (Both / Auto-Chooser / Auto-Alias) |
+| **Auto-Chooser** | **Controls** (install the plugin, pick the default mode) and **Reporting** (savings report, request log) |
+| **Auto-Alias** | every alias's default model, fallbacks and how it moves (follow best fit or pin, switch threshold), how to subscribe (webhook, config file, REST, MCP), and the history of default-model changes |
+| **The League** | Deals, Matrix and Leaderboard: the market data both products run on |
+| **Methodology** | animated explainers of how the Auto-Chooser and Auto-Alias decide, then how scores are built, sources and glossary |
+
+* **Auto-Alias (stable alias routes):** each alias has a stable route (switches only when a model is clearly better) with ordered
   fallbacks that respect tool calls and context length. Resolve it with `GET /v1/routes/{alias}`, download every
   route with `GET /v1/aliases/config`, or read it over MCP, then call the model with your own provider.
 * **Model Ranking API (beta):** `POST /v1/rank` with an optional prompt, conversation or task description, weights
@@ -17,27 +30,29 @@ never holds your provider keys.
   turns with prompt caching priced per provider (warm cache on the current model, cold elsewhere), and a
   `switching` block says stay or switch, with break-even turn. Free public beta key `mf_beta_public`; docs and
   playground at `/developers`.
-* **The Chooser (Hermes Agent):** `POST /v1/choose` returns one model, provider and reasoning level for each LLM call.
+* **The Auto-Chooser (Hermes Agent):** `POST /v1/choose` returns one model, provider and reasoning level for each LLM call.
   Its inputs are the call's prompt and conversation, token counts, constraints (providers, countries, allow/deny
   lists, cost caps, a session budget), weights or a profile (any Picks alias), and the session's incumbent model. The
   answer includes the expected cost (thinking tokens included) and the savings against the incumbent and the default
   model, with prompt-cache switching costs priced in. It is decided locally (NLP triage plus a cost model, no LLM) in
-  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. The **performance
-  report** on the Chooser tab (and `GET /v1/choose/report`) shows what that saved against the agents' default models,
+  a few ms, and every request and answer is kept in the workspace's Auto-Chooser log in the app. The **performance
+  report** on Auto-Chooser → Reporting (and `GET /v1/choose/report`) shows what that saved against the agents' default models,
   how often it upgraded to a more capable model for harder tasks and at what cost, and the benchmark performance of
-  its picks against the defaults, by day, task difficulty, mode and model move ([docs](docs/CHOOSER_REPORT.md)). **Chooser Modes** (the
-  Modes tab) are named setups for each alias: a benchmark mix, a performance/cost/speed tradeoff, constraints, and a
+  its picks against the defaults, by day, task difficulty, mode and model move ([docs](docs/CHOOSER_REPORT.md)). **Modes** (the
+  Modes tab) are named setups shared by both products: a benchmark mix, a performance/cost/speed tradeoff, constraints, and a
   sufficiency bar (how much performance is enough before cost decides). One mode is the workspace default, and it applies
   when a request names none. The `lom-chooser` plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before
   every model call, applies the choice in place on OpenRouter and Nous Portal, and takes per-session preferences
   (`/chooser coding`, `/chooser save`, `/chooser set tradeoff.cost=0.6`). Install it with one line:
   `curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…`. Docs: [docs/HERMES.md](docs/HERMES.md).
-  **How the Chooser works** is an animated six-step explainer of one decision (ask, triage, filter, weigh, stay or
-  switch, direct call) on the landing page, the Chooser tab and Methodology. It is `app/web/assets/chooser-flow.js`
-  and `.css`, dependency-free, and mounts into any `<div data-chooser-flow>`; it plays only while on screen and
-  honours reduced motion.
-* **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current. An alias's
-  current route is the default model of its Chooser mode.
+  **How the Auto-Chooser works** is an animated six-step explainer of one decision (ask, triage, filter, weigh, stay
+  or switch, direct call) on the landing page and Methodology; **How Auto-Alias works** (define a mode, the market
+  moves, rank, hold or switch, publish, apps follow) sits beside it on Methodology. Both run on the dependency-free
+  engine in `app/web/assets/chooser-flow.js` and `.css` (`ChooserFlow.register(name, def)`); the Auto-Alias flow is
+  `alias-flow.js` and `.css`. They mount into any `<div data-chooser-flow>` / `<div data-alias-flow>`, play only
+  while on screen and honour reduced motion.
+* **Picks:** for each mode (budget + requirements + what matters), the top three fits, always current. An alias's
+  current route is its mode's default model.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
 * **Blog & Showdown:** `/league`, public and free, both linked from the main nav. **Blog** (`/league/blog`): live-generated posts on current
@@ -47,7 +62,7 @@ never holds your provider keys.
 * **Deals:** promotions, discounts and price cuts on models from every approved provider (Nous Portal promo prices,
   OpenRouter endpoint discounts, price cuts found in the price history, and lab offers announced under `deals.offers` in
   `app/config.json`). Picks and routes are priced at the deal, so a new deal that brings a better model under an alias's
-  cap changes the pick (and the route) at the next refresh, and it reverts when the deal ends. The Deals tab and
+  cap changes the pick (and the route) at the next refresh, and it reverts when the deal ends. The League → Deals and
   `GET /v1/deals` show every deal and which picks it changes against the picks at regular prices.
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** pick the routers and lab APIs a workspace may buy through (OpenRouter, Nous Portal,

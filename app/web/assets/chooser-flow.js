@@ -1,7 +1,10 @@
-// "How the Chooser works": an animated, six-step explainer of one POST /v1/choose decision.
-// Mounts into every [data-chooser-flow] element (landing page, app Chooser tab, Methodology). No dependencies.
-// It plays only while on screen, pauses with the tab hidden, and with prefers-reduced-motion it does not autoplay:
-// each step then shows its finished state. The example is illustrative: fictional models, plausible prices.
+// Animated step-by-step explainers, and the first of them: "How the Auto-Chooser works", one POST /v1/choose decision.
+// The engine (mount, timeline, step rail, pipeline) is shared: a flow is a definition of pipeline nodes, pipeline
+// states and steps, and each step's scene builds its markup and schedules its animation on a timeline.
+// The Auto-Chooser flow mounts into every [data-chooser-flow] element (landing page, app Methodology); other flows
+// register with ChooserFlow.register (assets/alias-flow.js: "How Auto-Alias works", [data-alias-flow]).
+// No dependencies. A flow plays only while on screen, pauses with the tab hidden, and with prefers-reduced-motion it
+// does not autoplay: each step then shows its finished state. The examples are illustrative: fictional models.
 (function () {
     "use strict";
     const RM = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -29,7 +32,7 @@
 
     const STEPS = [
         { title: "Your agent asks", dur: 6200, scene: sceneAsk,
-          text: "Before each model call, the agent sends the Chooser the prompt, the conversation's size, the model it is on and your mode." },
+          text: "Before each model call, the agent sends the Auto-Chooser the prompt, the conversation's size, the model it is on and your mode." },
         { title: "It reads the task", dur: 6600, scene: sceneRead,
           text: "A local classifier works out the kind of task, how hard it is and what it needs: tools, long context, vision. No LLM call." },
         { title: "It narrows the market", dur: 7000, scene: sceneNarrow,
@@ -37,7 +40,7 @@
         { title: "It weighs the rest", dur: 8400, scene: sceneWeigh,
           text: "The survivors are scored on quality, cost and speed by your mode's priorities. Past the good-enough bar, extra quality counts for little and cost decides." },
         { title: "Stay or switch", dur: 7800, scene: sceneSwitch,
-          text: "Moving loses the warm prompt cache, so the Chooser prices the rebuild and switches only when the gain clears a threshold." },
+          text: "Moving loses the warm prompt cache, so the Auto-Chooser prices the rebuild and switches only when the gain clears a threshold." },
         { title: "Your agent calls direct", dur: 7600, scene: sceneCall,
           text: "The answer names a model, provider and reasoning level. Your agent calls the provider with its own keys, and every decision lands in your log." },
     ];
@@ -47,7 +50,7 @@
         el.innerHTML = `<div class="cf-s cf-s-ask">
             <div class="cf-box cf-a" data-k="chat"><div class="cf-box-h"><span class="cf-live"></span>Coding agent · turn 38</div>
                 <div class="cf-msg cf-msg-user"><span data-k="typed"></span><i class="cf-caret" data-k="caret"></i></div>
-                <div class="cf-msg-sys cf-a" data-k="hold"><span class="cf-spin"></span>Checking with the Chooser before it calls a model</div></div>
+                <div class="cf-msg-sys cf-a" data-k="hold"><span class="cf-spin"></span>Checking with the Auto-Chooser before it calls a model</div></div>
             <div class="cf-arrow cf-a" data-k="arrow">${icon("arrow-right")}</div>
             <div class="cf-code cf-a" data-k="req"><div class="cf-code-h"><b>POST</b> /v1/choose</div><pre>${[
                 `{`,
@@ -187,7 +190,7 @@
                 `}`].map((l) => `<span class="cf-ln">${l}</span>`).join("")}</pre></div>
             <div class="cf-side">
                 <div class="cf-note cf-a" data-k="note">${icon("shield")}<span>Your agent calls OpenRouter with its own key. League of Models never sees the traffic and adds no markup.</span></div>
-                <div class="cf-box cf-log cf-a" data-k="log"><div class="cf-box-h">${icon("history")}Your Chooser log</div><div class="cf-log-rows">
+                <div class="cf-box cf-log cf-a" data-k="log"><div class="cf-box-h">${icon("history")}Your Auto-Chooser log</div><div class="cf-log-rows">
                     <div class="cf-log-row new" data-k="row"><span>just now</span><b>Debugging · switch → Quill Coder</b><em>−$0.40</em></div>
                     <div class="cf-log-row"><span>2 min</span><b>Chat · stay on Atlas Pro</b><em>$0.00</em></div>
                     <div class="cf-log-row"><span>9 min</span><b>Summary · switch → Nimbus Flash</b><em>−$0.12</em></div></div>
@@ -213,24 +216,28 @@
     }
 
     // ── one instance ──
-    function mount(root) {
-        if (!root || root.dataset.cfMounted) return;
+    // the pipeline across the top of the stage: nodes joined by links (a null link is a gap), plus an optional arc under it
+    function pipeHtml(def) {
+        const nodes = def.nodes.map((n) => `<div class="cf-node${n.hub ? " cf-n-ch" : ""}" data-n="${n.k}">${icon(n.icon)}${n.label}</div>`);
+        const links = def.links.map((l) => (l ? `<div class="cf-link" data-l="${l.k}"><span class="cf-tag">${l.tag}</span></div>` : `<div class="cf-gap"></div>`));
+        const parts = nodes.flatMap((n, i) => (i < links.length ? [n, links[i]] : [n]));
+        return parts.join("") + (def.arc ? `<div class="cf-direct" data-l="${def.arc.k}"><span class="cf-tag">${def.arc.tag}</span></div>` : "");
+    }
+
+    function mount(root, def) {
+        def = def || FLOWS.chooser;
+        if (!root || !def || root.dataset.cfMounted) return;
         root.dataset.cfMounted = "1";
         root.classList.add("cf");
+        if (def.cls) root.classList.add(def.cls);
         root.setAttribute("role", "region");
-        if (!root.getAttribute("aria-label")) root.setAttribute("aria-label", "How the Chooser picks a model, step by step");
+        if (!root.getAttribute("aria-label")) root.setAttribute("aria-label", def.label);
+        const STEPS = def.steps;
         root.innerHTML = `<div class="cf-grid">
             <div class="cf-stage" aria-hidden="true">
-                <div class="cf-pipe">
-                    <div class="cf-node" data-n="agent">${icon("terminal")}Your agent</div>
-                    <div class="cf-link" data-l="ask"><span class="cf-tag">asks</span></div>
-                    <div class="cf-node cf-n-ch" data-n="ch">${icon("sparkle")}Chooser</div>
-                    <div class="cf-gap"></div>
-                    <div class="cf-node" data-n="prov">${icon("layers")}Provider</div>
-                    <div class="cf-direct" data-l="direct"><span class="cf-tag">direct call · your keys</span></div>
-                </div>
+                <div class="cf-pipe">${pipeHtml(def)}</div>
                 <div class="cf-scene"></div>
-                <div class="cf-badge">Illustrative example · fictional models</div>
+                <div class="cf-badge">${def.badge || "Illustrative example · fictional models"}</div>
             </div>
             <div class="cf-rail">
                 <p class="cf-mobile-desc" aria-hidden="true"></p>
@@ -239,22 +246,29 @@
                 <div class="cf-ctrl"><button type="button" class="cf-play"></button><span class="cf-count"></span></div>
             </div></div>`;
         const scene = root.querySelector(".cf-scene"), stepsEl = [...root.querySelectorAll(".cf-step")], playBtn = root.querySelector(".cf-play");
-        const pipe = root.querySelector(".cf-pipe"), nodes = { agent: pipe.querySelector('[data-n="agent"]'), ch: pipe.querySelector('[data-n="ch"]'), prov: pipe.querySelector('[data-n="prov"]') };
-        const askLink = pipe.querySelector('[data-l="ask"]'), direct = pipe.querySelector('[data-l="direct"]');
+        const pipe = root.querySelector(".cf-pipe");
+        const nodes = Object.fromEntries(def.nodes.map((n) => [n.k, pipe.querySelector(`[data-n="${n.k}"]`)]));
+        const arc = def.arc ? pipe.querySelector(`[data-l="${def.arc.k}"]`) : null;
         const mobileDesc = root.querySelector(".cf-mobile-desc"), countEl = root.querySelector(".cf-count");
 
         let idx = 0, clock = 0, last = 0, raf = 0, queue = [], tweens = [];
         let userPaused = reduced(), visible = false, started = false, instant = false;
 
+        // a pipeline state: {on: [node], busy: node, shoot: [link, "fwd" | "back" | "u"], arc: true}
         function setPipe(state) {
             Object.values(nodes).forEach((n) => n.classList.remove("on", "busy"));
-            direct.classList.remove("on");
-            const shoot = (host, cls) => { host.querySelectorAll(".cf-pkt").forEach((p) => p.remove()); if (instant) return; const p = document.createElement("i"); p.className = "cf-pkt " + cls; host.appendChild(p); };
-            if (state === "agent") nodes.agent.classList.add("on");
-            if (state === "ask") { nodes.agent.classList.add("on"); shoot(askLink, "fwd"); }
-            if (state === "think") nodes.ch.classList.add("on", "busy");
-            if (state === "answer") { nodes.ch.classList.add("on"); nodes.agent.classList.add("on"); shoot(askLink, "back"); }
-            if (state === "direct") { nodes.agent.classList.add("on"); nodes.prov.classList.add("on"); direct.classList.add("on"); shoot(direct, "u"); }
+            if (arc) arc.classList.remove("on");
+            const st = def.states[state] || {};
+            (st.on || []).forEach((k) => nodes[k].classList.add("on"));
+            if (st.busy) nodes[st.busy].classList.add("on", "busy");
+            if (st.arc && arc) arc.classList.add("on");
+            if (st.shoot) {
+                const host = pipe.querySelector(`[data-l="${st.shoot[0]}"]`);
+                if (!host) return;
+                host.querySelectorAll(".cf-pkt").forEach((p) => p.remove());
+                if (instant) return;
+                const p = document.createElement("i"); p.className = "cf-pkt " + st.shoot[1]; host.appendChild(p);
+            }
         }
 
         // the timeline handed to a scene; in instant mode (reduced motion) everything runs at once, to its end state
@@ -346,7 +360,28 @@
         show(0); sync();
     }
 
-    function mountAll(scope) { (scope || document).querySelectorAll("[data-chooser-flow]").forEach(mount); }
-    window.ChooserFlow = { mount, mountAll };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => mountAll()); else mountAll();
+    // ── the flows on this page: each mounts into the elements matching its selector ──
+    const FLOWS = {};
+    let ready = document.readyState !== "loading";
+    function mountAll(scope) {
+        if (!ready) return;
+        Object.values(FLOWS).forEach((def) => (scope || document).querySelectorAll(def.selector).forEach((el) => mount(el, def)));
+    }
+    function register(name, def) { FLOWS[name] = def; mountAll(); }
+    window.ChooserFlow = { mount, mountAll, register, icon, shuffle };
+    if (!ready) document.addEventListener("DOMContentLoaded", () => { ready = true; mountAll(); });
+
+    register("chooser", {
+        selector: "[data-chooser-flow]", label: "How the Auto-Chooser picks a model, step by step", steps: STEPS,
+        nodes: [{ k: "agent", icon: "terminal", label: "Your agent" }, { k: "ch", icon: "sparkle", label: "Auto-Chooser", hub: true }, { k: "prov", icon: "layers", label: "Provider" }],
+        links: [{ k: "ask", tag: "asks" }, null],
+        arc: { k: "direct", tag: "direct call · your keys" },
+        states: {
+            agent: { on: ["agent"] },
+            ask: { on: ["agent"], shoot: ["ask", "fwd"] },
+            think: { busy: "ch" },
+            answer: { on: ["ch", "agent"], shoot: ["ask", "back"] },
+            direct: { on: ["agent", "prov"], arc: true, shoot: ["direct", "u"] },
+        },
+    });
 })();

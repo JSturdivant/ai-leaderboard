@@ -98,9 +98,9 @@
     <section class="section" id="chooser" style="padding-top:0">
         <div class="wrap">
             <div class="section-head">
-                <span class="eyebrow">The Chooser, step by step</span>
+                <span class="eyebrow">The Auto-Chooser, step by step</span>
                 <h2>What happens in the milliseconds before each model call</h2>
-                <p>Your agent asks, the Chooser decides locally, and your agent calls the provider itself. Here is one decision, from prompt to answer.</p>
+                <p>Your agent asks, the Auto-Chooser decides locally, and your agent calls the provider itself. Here is one decision, from prompt to answer.</p>
             </div>
             <div class="card cf-shell"><div data-chooser-flow></div></div>
         </div>
@@ -111,14 +111,14 @@
             <div>
                 <span class="eyebrow">For agents</span>
                 <h2>Before every model call, ask which model should take it.</h2>
-                <p>Your agent sends a compact summary of the call it is about to make. The Chooser classifies the task locally, weighs your constraints, weights and the prompt cache, and answers with a model, a provider and a reasoning level. It also returns the expected cost and the saving. Your agent then makes the call itself.</p>
+                <p>Your agent sends a compact summary of the call it is about to make. The Auto-Chooser classifies the task locally, weighs your constraints, weights and the prompt cache, and answers with a model, a provider and a reasoning level. It also returns the expected cost and the saving. Your agent then makes the call itself.</p>
                 <ul class="ticks">
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>A drop-in plugin for Hermes Agent: one decision per LLM call, in milliseconds</li>
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Cache- and switching-cost-aware: it only switches when switching pays</li>
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Profiles from your Picks, or session-only preferences</li>
                     <li><svg class="i"><use href="/assets/icons.svg#check"/></svg>Never holds your provider keys and never sees your traffic; every decision is in your audit log</li>
                 </ul>
-                <p style="margin-top:22px"><a class="btn" href="/developers#chooser">Read the Chooser docs <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a></p>
+                <p style="margin-top:22px"><a class="btn" href="/developers#chooser">Read the Auto-Chooser docs <svg class="i"><use href="/assets/icons.svg#arrow-right"/></svg></a></p>
             </div>
             <div class="code">
                 <div class="code-head"><i></i><i></i><i></i><span>choose.sh</span></div>
@@ -140,7 +140,7 @@
             <div class="section-head">
                 <span class="eyebrow">Pricing</span>
                 <h2>Free to start. Pay when your agents scale.</h2>
-                <p>Everyone gets the live matrix, picks and the Chooser. Upgrade for route controls, more API traffic, custom weights and webhooks.</p>
+                <p>Everyone gets the live matrix, picks, Auto-Alias and the Auto-Chooser. Upgrade for route controls, more API traffic, custom weights and webhooks.</p>
             </div>
             <div class="plans" id="plans" data-interval="month"></div>
             <p style="text-align:center;margin-top:22px"><a href="/pricing">Compare every feature →</a></p>
@@ -154,7 +154,7 @@
                 <details class="card"><summary>Where does the data come from?</summary><p>Prices come from each lab's own endpoint, every provider endpoint on OpenRouter, Nous Portal and LiteLLM's price table. Benchmarks come from Artificial Analysis, the Epoch AI Benchmarking Hub, LMArena, LiveBench, the Hugging Face Open LLM Leaderboard, BenchLM (verified results only), the Vellum leaderboard and Stanford HELM. All sources are cited and refreshed on their own schedules.</p></details>
                 <details class="card"><summary>How is “fit” calculated?</summary><p>Each benchmark is rescaled to 0–100 against today's purchasable models, averaged into four use-case scores, then weighted per alias. A missing benchmark is never counted as zero, and the app shows the full arithmetic for every number.</p></details>
                 <details class="card"><summary>Is per-token price the whole story?</summary><p>No — reasoning models spend more output tokens, so treat picks as a shortlist and check real task cost. League of Models flags reasoning support and lets you switch the cost basis to input-only or output-only.</p></details>
-                <details class="card"><summary>Do you proxy my traffic or hold my provider keys?</summary><p>No. League of Models only recommends a model. Your agent calls the provider itself with its own keys, so you pay provider prices directly and we never see the response. We store no provider or router keys. Each Chooser request and its answer go into your workspace's audit log (kept 30 days), which you can review or clear in the app.</p></details>
+                <details class="card"><summary>Do you proxy my traffic or hold my provider keys?</summary><p>No. League of Models only recommends a model. Your agent calls the provider itself with its own keys, so you pay provider prices directly and we never see the response. We store no provider or router keys. Each Auto-Chooser request and its answer go into your workspace's audit log (kept 30 days), which you can review or clear in the app.</p></details>
                 <details class="card"><summary>Can I self-host?</summary><p>Yes. The same codebase runs as a single-user, self-hosted instance with every feature enabled — Python standard library only, no API keys required.</p></details>
             </div>
         </div>
