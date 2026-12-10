@@ -1689,6 +1689,26 @@ def api_chooser_log(h, ctx):
     return out
 
 
+@route("GET", "/api/chooser/log/export")
+def api_chooser_log_export(h, ctx):
+    """Download the log (full requests and answers, optionally filtered) as one JSON file to share for analysis."""
+    _need_ws(ctx)
+    q = h.query
+    try:
+        doc, n = chooserlog.export(ctx.ws["id"], session=q.get("session") or None, decision=q.get("decision") or None,
+                                   limit=q.get("limit") or chooserlog.EXPORT_MAX)
+    except ValueError:
+        raise ApiError(HTTPStatus.BAD_REQUEST, "limit must be an integer") from None
+    body = json.dumps(doc, indent=1, default=str).encode()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    h.send_response(HTTPStatus.OK)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Content-Disposition", f'attachment; filename="chooser-log-{stamp}.json"')
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
 @route("GET", "/api/chooser/log/<log_id>")
 def api_chooser_log_entry(h, ctx, log_id):
     _need_ws(ctx)

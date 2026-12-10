@@ -579,6 +579,34 @@ class ChooseApiTests(ServerCase):
         self.assertEqual(self.c.call("DELETE", "/api/chooser/log")[0], 200)
         self.assertEqual(self.c.call("GET", "/api/chooser/log")[1]["items"], [])
 
+    def test_log_exports_as_a_json_file_with_full_payloads(self):
+        self.assertEqual(self.c.call("GET", "/api/chooser/log/export")[0], 401)
+        self.c.call("POST", "/api/auth/signup", {"email": f"x{time.time_ns()}@example.com", "password": "correcthorse"})
+        key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
+        hdrs = {"Authorization": f"Bearer {key}", "X-Requested-With": ""}
+        msgs = [{"role": "user", "content": "write a python function to merge two sorted lists"}]
+        for sid in ("sess-a", "sess-b"):
+            Client(self.port).call("POST", "/v1/choose", {"messages": msgs, "metadata": {"session_id": sid}}, headers=hdrs)
+        Client(self.port).call("POST", "/v1/choose", {"incumbent": 3}, headers=hdrs)          # a rejected request
+        st, doc, resp = self.c.call("GET", "/api/chooser/log/export")
+        self.assertEqual(st, 200)
+        self.assertIn("attachment; filename=\"chooser-log-", resp.getheader("Content-Disposition"))
+        self.assertEqual((doc["export"]["kind"], doc["export"]["matching_rows"], len(doc["entries"])), ("chooser_log", 3, 3))
+        first = doc["entries"][0]                                                              # oldest first
+        self.assertEqual(first["session_id"], "sess-a")
+        self.assertEqual(first["request"]["messages"], msgs)
+        self.assertIn("decision", first["response"])
+        self.assertNotIn("workspace_id", first)
+        self.assertIn("at_iso", first)
+        st, doc, _ = self.c.call("GET", "/api/chooser/log/export?session=sess-b")
+        self.assertEqual([e["session_id"] for e in doc["entries"]], ["sess-b"])
+        self.assertEqual(doc["export"]["filters"]["session"], "sess-b")
+        self.assertEqual(len(self.c.call("GET", "/api/chooser/log/export?decision=error")[1]["entries"]), 1)
+        self.assertEqual(self.c.call("GET", "/api/chooser/log/export?limit=abc")[0], 400)
+        other = Client(self.port)
+        other.call("POST", "/api/auth/signup", {"email": f"y{time.time_ns()}@example.com", "password": "correcthorse"})
+        self.assertEqual(other.call("GET", "/api/chooser/log/export")[1]["entries"], [])
+
     def test_large_payloads_are_trimmed_for_storage(self):
         from modelfit import chooserlog
         msgs = [{"role": "user" if i % 2 else "assistant", "content": "x" * 20_000} for i in range(30)]
