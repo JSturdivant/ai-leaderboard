@@ -157,6 +157,18 @@ class SelfhostModesTests(ServerCase):
         out = self.c.call("PUT", "/api/workspace/chooser", {"default_mode": None})[1]
         self.assertEqual(out["default_mode"], "Default")
 
+    def test_saved_priorities_rank_best_fit(self):
+        self.assertEqual(self.c.call("PUT", "/api/workspace/chooser", {"modes": {"Cheap": {"tradeoff": {"cost": 1}}}})[0], 200)
+        cheap = self.c.call("GET", "/api/workspace")[1]["recommendations"]["aliases"]["Cheap"]
+        self.assertEqual(cheap["priorities"], {"performance": 0.0, "cost": 1.0, "speed": 0.0})
+        costs = [p["cost"]["blended"] for p in cheap["picks"]]
+        self.assertEqual(costs, sorted(costs))                       # cost-only priorities: cheapest first
+        self.assertTrue(all(c <= 1.0 for c in costs))               # never past the price limit
+        self.assertTrue(all(p["score"] is not None for p in cheap["picks"]))
+        self.assertEqual(self.c.call("PUT", "/api/workspace/chooser", {"modes": {"Cheap": {"tradeoff": {"performance": 1}}}})[0], 200)
+        cheap = self.c.call("GET", "/api/workspace")[1]["recommendations"]["aliases"]["Cheap"]
+        self.assertEqual([p["score"] for p in cheap["picks"]], [p["fit"] for p in cheap["picks"]])  # performance only: score = fit
+
     def test_put_chooser_validates(self):
         for bad in ({"default_mode": "Nope"}, {"modes": {"Nope": {}}}, {"modes": {"Cheap": {"tradeoff": {"cost": -1}}}},
                     {"modes": {"Cheap": {"constraints": {"providers": ["nonesuch"]}}}}, {"modes": []}, {"other": 1}, {"modes": {"Cheap": {"options": {"sufficiency": 5}}}}):

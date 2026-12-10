@@ -5,8 +5,9 @@ with a stored OpenRouter key, has been retired, and no provider keys are stored)
 
 Agents rely on a route, not on a ranking. So the route for an alias is deliberately sticky:
 
-* auto   (default) follow the top pick, but only switch when a new model beats the current one by at least
-         `min_gain` fit points (hysteresis), or when the current one stops being eligible/purchasable;
+* auto   (default) follow the top pick (the best fit: inside the price limit, ranked by the best-fit score that
+         weighs fit, cost and latency by the mode's priorities), but only switch when a new model beats the current
+         one by at least `min_gain` score points (hysteresis), or when the current one stops being eligible/purchasable;
 * pinned always use one model (it is still scored, so you can see what you are missing).
 
 Each route carries ordered fallbacks: the next-best distinct models, for the caller to try in order; resolving a
@@ -45,7 +46,7 @@ def parse_config(raw, ws=None):
         out["pinned"] = pinned
     gain = raw.get("min_gain", DEFAULTS["min_gain"])
     if not isinstance(gain, (int, float)) or isinstance(gain, bool) or not 0 <= gain <= MAX_MIN_GAIN:
-        raise ValueError(f"min_gain must be 0-{MAX_MIN_GAIN} fit points")
+        raise ValueError(f"min_gain must be 0-{MAX_MIN_GAIN} best-fit score points")
     out["min_gain"] = float(gain)
     fb = raw.get("fallbacks", DEFAULTS["fallbacks"])
     if not isinstance(fb, int) or isinstance(fb, bool) or not 0 <= fb <= 5:
@@ -88,7 +89,8 @@ def _distinct(p, by):
     return out
 
 
-def _choose(cfg, cands, fit_of, old, by):
+def _choose(cfg, cands, score_of, old, by):
+    """(model, reason). score_of: {model: best-fit score} (picks made before scores existed carry only fits)."""
     if cfg["mode"] == "pinned":
         if cfg["pinned"] in by:
             return cfg["pinned"], "pinned"
@@ -99,10 +101,10 @@ def _choose(cfg, cands, fit_of, old, by):
         return None, "no eligible model with enough benchmark data"
     top = cands[0]
     cur = (old or {}).get("model")
-    if cur and cur != top and cur in fit_of and fit_of[cur] is not None and cur in cands:
-        gain = (fit_of[top] or 0) - fit_of[cur]
+    if cur and cur != top and cur in score_of and score_of[cur] is not None and cur in cands:
+        gain = (score_of[top] or 0) - score_of[cur]
         if gain < cfg["min_gain"]:
-            return cur, f"holding: the top pick is only +{gain:.1f} fit (switch threshold {cfg['min_gain']:g})"
+            return cur, f"holding: the top pick is only +{gain:.1f} best-fit points (switch threshold {cfg['min_gain']:g})"
     if cur and cur != top:
         return top, "switched to the new top pick" if cur in by else "previous model left the market; switched to the top pick"
     return top, "top pick"
@@ -127,7 +129,8 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
         cfg = effective_config(ws, cfgs.get(alias))
         cands = _distinct(p, by)
         old = prev.get(alias) or {}
-        model, reason = _choose(cfg, cands, p.get("fit_of") or {}, old, by)
+        score_of = p.get("score_of") or p.get("fit_of") or {}
+        model, reason = _choose(cfg, cands, score_of, old, by)
         deal = (((deal_impact or {}).get(alias) or {}).get("driven") or {}).get(model) if cfg["mode"] == "auto" else None
         if deal:
             d = deal["deal"]
@@ -139,6 +142,7 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
             "since": old.get("since") if old.get("model") == model and old.get("since") else now,
             "fallbacks": fallbacks, "pool": [c for c in cands if c != model][:POOL],
             "fit_of": {c: (p.get("fit_of") or {}).get(c) for c in ([model] if model else []) + cands[:POOL]},
+            "score": score_of.get(model), "score_of": {c: score_of.get(c) for c in ([model] if model else []) + cands[:POOL]},
             "eligible": p.get("n", 0),
             "deal": deal["deal"] if deal else None,
         }
@@ -174,7 +178,7 @@ def resolve(ws, alias, snap, needs=None):
     return {
         "alias": key, "model": primary, "mode": r["mode"], "reason": r["reason"] if primary == r["model"] else
         (f"route {r['model']} cannot serve this request ({needs_text(needs)}); using the next fallback" if r["model"] else r["reason"]),
-        "fit": fit_of.get(primary), "since": r["since"], "top_pick": r.get("top_pick"),
+        "fit": fit_of.get(primary), "score": (r.get("score_of") or {}).get(primary), "since": r["since"], "top_pick": r.get("top_pick"),
         "details": model_brief(by[primary], fit_of.get(primary)) if primary in by else None,
         "fallbacks": [model_brief(by[m], fit_of.get(m)) for m in rest if m in by],
         "version": ver, "ttl_seconds": TTL, "generated_at": snap["generated_at"],

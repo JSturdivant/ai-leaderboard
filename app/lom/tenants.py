@@ -187,10 +187,26 @@ def clean(data):
 
 
 def effective_defs(data):
-    """Alias definitions with the workspace's weights, caps and floors applied (what scoring uses)."""
+    """Alias definitions with the workspace's weights, caps, floors and priorities applied (what scoring uses).
+    `tradeoff` is the mode's priorities as the Auto-Chooser sees them (None = automatic): best fit ranks by them too."""
     data = clean(data)
-    return {n: W.merge_alias(d, data["weights"].get(n), data["caps"].get(n, W.UNSET), data["floors"].get(n, W.UNSET))
-            for n, d in data["alias_defs"].items()}
+    modes = data["chooser"]["modes"]
+    out = {}
+    for n, d in data["alias_defs"].items():
+        e = W.merge_alias(d, data["weights"].get(n), data["caps"].get(n, W.UNSET), data["floors"].get(n, W.UNSET))
+        out[n] = {**e, "tradeoff": mode_tradeoff(n, d, modes.get(n) or {})}
+    return out
+
+
+def mode_tradeoff(name, d, stored):
+    """A mode's priorities: the saved Chooser setting (None = automatic), else the alias definition's, else its preset's."""
+    tradeoff = d.get("tradeoff") if isinstance(d.get("tradeoff"), dict) else (presets().get(d.get("preset") or name) or {}).get("tradeoff")
+    if "tradeoff" in stored:
+        tradeoff = stored["tradeoff"]
+    try:
+        return W.parse_tradeoff(tradeoff)
+    except ValueError:
+        return None
 
 
 def public_settings(ws, data, ver):
@@ -459,13 +475,7 @@ def _default_model(name, ws, snap, routes, preset_pick=False):
 
 
 def _mode_object(name, d, stored, source, default_name, model):
-    tradeoff = d.get("tradeoff") if isinstance(d.get("tradeoff"), dict) else (presets().get(d.get("preset") or name) or {}).get("tradeoff")
-    if "tradeoff" in stored:
-        tradeoff = stored["tradeoff"]
-    try:
-        tradeoff = W.parse_tradeoff(tradeoff)
-    except ValueError:
-        tradeoff = None
+    tradeoff = mode_tradeoff(name, d, stored)
     req = set(d.get("require") or [])
     cons = {**CONSTRAINT_DEFAULTS, **{k: list(v) for k, v in CONSTRAINT_DEFAULTS.items() if isinstance(v, list)}}
     cons.update(max_blended_cost=d.get("max_cost"), min_context=d.get("min_context"), require_tools=True if "tools" in req else None,
@@ -543,6 +553,8 @@ def set_chooser(ws, raw):
     data["chooser"] = ch
     ver = _put(ws["id"], data)
     db.event("chooser.updated", ws["id"], modes=sorted(parsed), default_mode=ch["default_mode"])
+    if any("tradeoff" in g for g in parsed.values()):
+        recompute(ws)  # the priorities rank best fit too, so the default models can move
     return data, ver
 
 

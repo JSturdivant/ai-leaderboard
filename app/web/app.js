@@ -317,28 +317,56 @@
         if (a.min_context && (m.ctx || 0) < a.min_context) return false;
         return true;
     }
+    // ── best fit (mirrors lom/scoring.py): the price limit filters, the mode's priorities rank ─────────
+    // Automatic priorities score a typical (medium-complexity) request, as the Auto-Chooser would weigh one.
+    const AUTO_PRIORITIES = { performance: 0.55, cost: 0.30, speed: 0.10 }, COST_LO = 0.01, COST_HI = 50, NEUTRAL_PTS = 50;
+    function normPriorities(t) {
+        const v = { performance: +(t && t.performance) || 0, cost: +(t && t.cost) || 0, speed: +(t && t.speed) || 0 };
+        let total = fsum(Object.values(v).filter((x) => x > 0)), src = v;
+        if (total <= 0) { src = AUTO_PRIORITIES; total = fsum(Object.values(AUTO_PRIORITIES)); }
+        return { performance: pyRound(Math.max(src.performance, 0) / total, 4), cost: pyRound(Math.max(src.cost, 0) / total, 4), speed: pyRound(Math.max(src.speed, 0) / total, 4) };
+    }
+    // The priorities a mode ranks by: the card's (live) draft, else the alias definition's; null = automatic.
+    function modeTradeoff(name) {
+        if (modeOf(name)) { const t = chDraft(name).tradeoff; return t ? { performance: t.performance / 100, cost: t.cost / 100, speed: t.speed / 100 } : null; }
+        const t = (DATA.config.aliases[name] || {}).tradeoff;
+        return t && typeof t === "object" ? t : null;
+    }
+    const modePriorities = (name) => normPriorities(modeTradeoff(name));
+    function costPts(cost) {
+        if (cost == null) return null;
+        if (cost <= COST_LO) return 100;
+        return Math.max(0, Math.min(100, 100 * (Math.log(COST_HI) - Math.log(cost)) / (Math.log(COST_HI) - Math.log(COST_LO))));
+    }
+    const speedPts = (m) => (m.latency && typeof m.latency.index === "number" ? m.latency.index : NEUTRAL_PTS);
+    function bestFitScore(fit, cost, m, pri) {
+        if (fit == null || cost == null) return null;
+        return round1(pri.performance * fit + pri.cost * costPts(cost) + pri.speed * speedPts(m));
+    }
+    const rankVal = (c) => (c.score == null ? c.fit : c.score);
+    const byBestFit = (x, y) => rankVal(y) - rankVal(x) || x.cost - y.cost;
     function aliasState(name) {
-        const a = aliasLimits(name);
+        const a = aliasLimits(name), pri = modePriorities(name);
         const all = [], ok = [];
         let unscored = 0;
         for (const m of DATA.models) {
             const f = fitOf(m, name);
             if (m._cost != null && f == null && eligible(m, a)) unscored++;
             if (m._cost == null || f == null) continue;
-            const c = { id: m.id, cost: m._cost, fit: f };
+            const c = { id: m.id, cost: m._cost, fit: f, score: bestFitScore(f, m._cost, m, pri) };
             all.push(c);
             if (eligible(m, a)) ok.push(c);
         }
-        const ranked = [...ok].sort((x, y) => y.fit - x.fit || x.cost - y.cost);
-        const out = { a, n: ok.length, unscored, ranked, top: ranked[0] || null, current: null };
+        const ranked = [...ok].sort(byBestFit);
+        const out = { a, pri, auto: !modeTradeoff(name), n: ok.length, unscored, ranked, top: ranked[0] || null, current: null };
         const curId = P.current[name] !== undefined ? P.current[name] : DATA.config.current_models[name];
         if (curId) {
             const cur = all.find((c) => c.id === curId);
             if (!cur) out.current = { id: curId, status: byId[curId] ? "no_data" : "unknown" };
             else {
                 const inSet = ok.find((c) => c.id === curId);
-                const better = ok.filter((c) => c.id !== curId && c.cost <= cur.cost + 1e-12 && c.fit > cur.fit).sort((x, y) => y.fit - x.fit || x.cost - y.cost);
-                out.current = { id: curId, status: inSet ? "ok" : "ineligible", fit: cur.fit, cost: cur.cost, rank: inSet ? ranked.findIndex((c) => c.id === curId) + 1 : null, better: better.slice(0, 3) };
+                const better = ok.filter((c) => c.id !== curId && c.cost <= cur.cost + 1e-12 && rankVal(c) > rankVal(cur)).sort(byBestFit);
+                out.current = { id: curId, status: inSet ? "ok" : "ineligible", fit: cur.fit, score: cur.score, cost: cur.cost, rank: inSet ? ranked.findIndex((c) => c.id === curId) + 1 : null, better: better.slice(0, 3) };
             }
         }
         return out;
@@ -730,16 +758,23 @@
             aria-label="${label}" aria-valuemin="${lo}" aria-valuemax="${hi}" aria-valuenow="${pos}" aria-valuetext="${triText(t)}" ${auto || ro ? 'aria-disabled="true"' : ""}></span>`;
         const presets = TR_PRESETS.map(([l, p, c, sp]) => `<button type="button" class="chip ${!auto && p === t.performance && c === t.cost ? "on" : ""}" data-chpreset="${esc(name)}|${p}|${c}|${sp}" title="Performance ${p}%, cost ${c}%, latency ${sp}%" ${ro ? "disabled" : ""}>${l}</button>`).join("");
         return `<div class="pri" data-pri="${esc(name)}">
-            <div class="pri-head"><span class="lbl">Priorities ${ptag("ch")}</span><span class="pri-hint" title="A soft preference: among the models that pass the limits, how much the Auto-Chooser weighs quality, price and response time for each call. It never lets a model past the price limit.">soft · how each call weighs the models within the limits</span></div>
+            <div class="pri-head"><span class="lbl">Priorities ${ptag("both")}</span><span class="pri-hint" title="A soft preference: among the models inside the price limit, how much performance (the fit from what matters), price and response time count. It ranks the best fit and the default model, and weighs each Auto-Chooser call. It never lets a model past the price limit.">soft · ranks the models within the limits</span></div>
             <div class="tri ${auto ? "is-auto" : ""} ${ro ? "is-ro" : ""}" data-tri="${esc(name)}">
-                <div class="tri-track">${auto ? `<span class="tri-auto">Automatic: leans to performance on hard requests, to cost and latency on easy ones</span>` : segs}</div>
+                <div class="tri-track">${auto ? `<span class="tri-auto" title="Best fit and the default model are ranked as a typical request: performance 58%, cost 32%, latency 10%">Automatic: leans to performance on hard requests, to cost and latency on easy ones</span>` : segs}</div>
                 ${auto ? "" : handle(0, a, "Performance versus cost", 0, b) + handle(1, b, "Cost versus latency", a, 100)}</div>
             ${auto ? "" : `<div class="tbar-legend" data-trileg>${triParts(t).map(([k, v], i) => `<span><i class="tb-${k[0]}"></i>${TR_KEYS[i][1]} <b data-trilegv="${k}">${v}%</b></span>`).join("")}</div>`}
             <div class="chip-row tri-presets" aria-label="Priority presets">${presets}<button type="button" class="chip ${auto ? "on" : ""}" data-chautobtn="${esc(name)}" title="Let the Auto-Chooser decide per request, by how hard it looks" ${ro ? "disabled" : ""}>Auto</button></div>
         </div>`;
     }
+    // The priorities rank the card's best fit: re-rank it (and an open explanation) as they move.
+    function rerankAlias(name) {
+        const card = aliasCardEl(name), body = card && card.querySelector("[data-body]");
+        if (body) body.innerHTML = aliasBody(name);
+        if (!$("fitModal").hidden && fitState.alias === name) renderFit();
+    }
     // Update the control in place (no re-render), so a drag in progress is not interrupted.
     function updateTri(name) {
+        rerankAlias(name);
         const box = document.querySelector(`#aliasGrid [data-tri="${CSS.escape(name)}"]`);
         if (!box) return;
         const d = chDraft(name);
@@ -930,6 +965,7 @@
         });
         const a = card.querySelector("[data-chauto]"); if (a) a.checked = auto;
         const pr = card.querySelector("[data-modepri]"); if (pr) pr.innerHTML = triControl(name);
+        rerankAlias(name);
     }
     function addChip(box, raw) {
         const name = box.dataset.chname, key = box.dataset.chkey, kind = box.dataset.kind;
@@ -1039,8 +1075,8 @@
     }
 
     // ── alias cards ──────────────────────────────────────────────────────────────────
-    // The three best different models under this alias's limits (equal fits go to the cheaper model; a model sold
-    // two ways, paid and ':free', shows once as its cheaper row).
+    // The three best different models under this alias's limits, by best-fit score (equal scores go to the cheaper
+    // model; a model sold two ways, paid and ':free', shows once as its cheaper row).
     function topPicks(st) {
         const seen = new Set(), picks = [];
         for (const c of st.ranked) {
@@ -1053,16 +1089,22 @@
         const picks = topPicks(st);
         if (!picks.length) return `<div class="pick-empty">No eligible model has enough benchmark data. Try ${effectiveFloor(name) ? "lowering the floor or " : ""}raising the cap.</div>`;
         const [first, ...rest] = picks, m = byId[first.id];
-        const ring = `<button class="fit-ring" style="--p:${first.fit}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="How was this fit calculated?"><b>${num1(first.fit)}</b></button>`;
-        const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit today</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">fit</span></div>
+        const sTip = (c) => `Best-fit score ${num1(rankVal(c))}: fit ${num1(c.fit)}, cost and latency weighted by the priorities. How was it calculated?`;
+        const ring = `<button class="fit-ring" style="--p:${rankVal(first)}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="${esc(sTip(first))}"><b>${num1(rankVal(first))}</b></button>`;
+        const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit today</span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">score</span></div>
             <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
-            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))}</div>${missing(m, name)}</div>${ring}</div></div>`;
+            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))} · fit ${num1(first.fit)}</div>${missing(m, name)}</div>${ring}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
             return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.name)} · ${esc(mm.id)} (click for details)" tabindex="0" role="button">${esc(shortName(mm))}</span>
-                <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="How was this fit calculated?">${num1(c.fit)}</a></div>`;
+                <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="${esc(sTip(c))}">${num1(rankVal(c))}</a></div>`;
         }).join("");
-        return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "");
+        return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "") + rankBasis(st);
+    }
+    // What the picks are ranked by: under the price limit, the priorities over fit, cost and latency.
+    function priText(p) { return `fit ${pct0(p.performance)} · cost ${pct0(p.cost)} · latency ${pct0(p.speed)}`; }
+    function rankBasis(st) {
+        return `<div class="rank-basis" title="Models over the price limit are left out. The rest are ranked by a best-fit score: the fit (from what matters), cost and latency weighted by the priorities${st.auto ? " (Auto: as a typical request)" : ""}.">Ranked by ${st.auto ? "Auto priorities, " : ""}${priText(st.pri)}</div>`;
     }
     function missing(m, name) {
         const w = aliasWeights(name).cats, have = fitInfo(m, name).cats;
@@ -1569,15 +1611,28 @@
         }).join("") || `<tr><td colspan="9" class="muted" style="padding:16px">No model has enough data under the current limits.</td></tr>`;
 
         const tab = (attr, val, label, on) => `<button class="tab ${on ? "active" : ""}" data-${attr}="${val}">${label}</button>`;
+        const p = st.pri, scoreRows = ids.map((id) => {
+            const m = byId[id], f = fitOf(m, alias), rk = ranked.indexOf(id), cp = costPts(m._cost), sp = speedPts(m), sc2 = bestFitScore(f, m._cost, m, p);
+            const lat = m.latency || {}, latTip = lat.ttft_s != null || lat.tokens_per_s ? `${lat.ttft_s != null ? lat.ttft_s + " s to first token" : ""}${lat.ttft_s != null && lat.tokens_per_s ? ", " : ""}${lat.tokens_per_s ? lat.tokens_per_s + " tokens/s" : ""} (${lat.basis || "estimated"})` : "no latency data: counts as 50";
+            return `<tr class="${fitState.model === id ? "hl" : ""}"><td class="num muted">${rk >= 0 ? rk + 1 : "—"}</td><td class="stick"><span class="mname" data-model="${esc(id)}">${esc(shortName(m))}</span></td>
+                <td class="num">${f == null ? "—" : num1(f)}</td><td class="num">${usdM(m._cost)}</td><td class="num">${cp == null ? "—" : num1(cp)}</td><td class="num" title="${esc(latTip)}">${num1(sp)}</td><td class="num fit"><b>${sc2 == null ? "—" : num1(sc2)}</b></td></tr>`;
+        }).join("");
         $("fitBody").innerHTML = `<h2 id="fitTitle">How the “${esc(alias)}” fit is calculated</h2>
             ${P.weights[alias] ? `<p class="custom-note"><b>Using custom weights</b> for ${esc(alias)}${can("custom_weights") ? "" : " (preview: not saved on your plan)"}. <button class="btn btn-sm" data-wreset="${esc(alias)}">Reset to defaults</button></p>` : ""}
-            <p class="lead">Fit is a 0–100 score: the weighted average of the use-case scores, using this alias's weights — <b>${weights}</b>. Ranked among models that meet its limits (${esc(limits)}).</p>
+            <p class="lead">Fit is a 0–100 score: the weighted average of the use-case scores, using this alias's weights — <b>${weights}</b>. Best fit keeps only the models that meet its limits (${esc(limits)}) and ranks them by a best-fit score that also weighs cost and latency, by the priorities (see <i>Best fit: the priorities</i> below).</p>
             <ol class="steps">
               <li><b>Benchmark → 0–100.</b> Each benchmark is rescaled so the ${Math.round(sc.low_quantile * 100)}th percentile of every model you can currently buy ≈ 0 and the ${Math.round(sc.high_quantile * 100)}th ≈ 100 (the “0 → 100” column). That puts Elo, % correct and index scores on one scale.</li>
               <li><b>Benchmarks → use-case score.</b> Weighted average of the benchmarks, with the weights below. ${hasPriors ? "A benchmark the model wasn't tested on counts at the <i>market median</i> for that use case (neither 0 nor skipped), so a model is only credited for what it was actually tested on." : "Benchmarks the model wasn't tested on are skipped."} A use case only counts if the model has ≥ ${pct0(sc.min_coverage)} of its benchmark weight.</li>
               <li><b>Use cases → fit.</b> Weighted average of the use-case scores. ${hasPriors ? "A missing use case counts at its market median (marked *)" : "A missing score is never treated as 0: its weight is spread over the rest"}, and the model needs ≥ ${pct0(a.min_share ?? 0.6)} of this alias's weight (the <i>Data</i> column) to be ranked at all.</li>
             </ol>
             ${ex ? fitExample(ex, alias) : ""}
+            <h3 id="fit-priorities">Best fit: the priorities</h3>
+            <ol class="steps">
+              <li><b>Price limit: in or out.</b> A model over the price limit (or under the floor, or missing a requirement) is never ranked, whatever its score.</li>
+              <li><b>Priorities: the best mix.</b> Each model left gets three 0–100 scores: <i>fit</i> (performance, from what matters, above), <i>cost</i> (blended $/M on a log scale: $${COST_LO}/M or free = 100, $${COST_HI}/M = 0, about 27 points per 10× cheaper) and <i>latency</i> (time to a ~500-token answer, measured where possible, else estimated). The best-fit score weighs them by ${st.auto ? "the automatic priorities, as a typical request" : "this mode's priorities"}: <b>${priText(p)}</b>. The highest score is the best fit and Auto-Alias's default model; equal scores go to the cheaper model.</li>
+            </ol>
+            <div class="tscroll"><table class="plain fit-table"><tr><th class="num">#</th><th class="stick">Model</th><th class="num">Fit</th><th class="num">$/M</th><th class="num" title="Cost points">Cost</th><th class="num" title="Latency points">Latency</th><th class="num">Score</th></tr>
+              <tr class="muted"><td></td><td class="stick">weight</td><td class="num">×${pct0(p.performance)}</td><td></td><td class="num">×${pct0(p.cost)}</td><td class="num">×${pct0(p.speed)}</td><td></td></tr>${scoreRows || `<tr><td colspan="7" class="muted" style="padding:16px">No model has enough data under the current limits.</td></tr>`}</table></div>
             <h3>Benchmarks used</h3>
             <div class="tscroll"><table class="plain"><tr><th>Use case</th><th>Benchmark</th><th class="num" title="Weight inside the use case">Weight</th><th class="num" title="Share of the fit if the model has every benchmark">Share of fit</th><th class="num">Models scored</th><th class="num" title="Raw value that maps to 0 → 100">0 → 100 means</th><th>Source</th></tr>${benchRows}</table></div>
             <h3>How each model scored</h3>
@@ -1585,7 +1640,7 @@
               <div class="tabs">${[12, 25, 50].map((n) => tab("fitrows", n, "Top " + n, fitState.rows === n)).join("")}</div></div>
             <div class="tscroll"><table class="plain fit-table"><tr><th colspan="3"></th>${head1}<th colspan="2"></th></tr>
               <tr><th class="num">#</th><th class="stick">Model</th><th class="num">$/M</th>${head2}<th class="num">Data</th><th class="num">Fit</th></tr>${body}</table></div>
-            <p class="muted foot">Cells are the benchmark rescaled to 0–100 (hover for the raw value); the small percentage under each header is that benchmark's share of the fit when present. In <i>points</i> mode each cell is its contribution to the fit, so a row adds up to Fit (±0.1 from rounding). “—” = not tested; faint numbers = tested but not counted because the use case had too little data overall. Models are those ranked under the current cap, plus the model you clicked and the one set for this alias.</p>`;
+            <p class="muted foot">Cells are the benchmark rescaled to 0–100 (hover for the raw value); the small percentage under each header is that benchmark's share of the fit when present. In <i>points</i> mode each cell is its contribution to the fit, so a row adds up to Fit (±0.1 from rounding). “—” = not tested; faint numbers = tested but not counted because the use case had too little data overall. Models are those ranked under the current cap (# is the best-fit rank), plus the model you clicked and the one set for this alias.</p>`;
         card.scrollTop = keep;
     }
 
@@ -2919,7 +2974,7 @@
         const ctl = `<div class="aa-ctl">
             <div class="seg" role="radiogroup" aria-label="${esc(name)}: how the default model moves">${[["auto", "Follow best fit"], ["pinned", "Pin"]].map(([v, l]) => `<label class="tab ${cfg.mode === v ? "active" : ""}"${v === "pinned" ? lock : ""}><input type="radio" class="sr-only" name="aa-${esc(envName(name))}" value="${v}" data-aamode="${esc(name)}" ${cfg.mode === v ? "checked" : ""} ${dis(v === "pinned" && gated)}>${l}${v === "pinned" && gated ? icon("lock") : ""}</label>`).join("")}</div>
             <div class="aa-ctl-row">${cfg.mode === "pinned" ? `<label class="aa-f"><span>Model</span><input type="text" list="modelList" data-aapin="${esc(name)}" value="${esc(cfg.pinned || "")}" placeholder="vendor/model" ${dis(gated)}></label>`
-                : `<label class="aa-f"${gated ? lock : ` title="Switch only when another model's fit beats the current default by this many points"`}><span>Switch at +</span><input type="number" min="0" max="20" step="0.5" data-aagain="${esc(name)}" value="${cfg.min_gain}" ${dis(gated)} aria-label="${esc(name)}: switch threshold in fit points"><em>fit</em></label>`}
+                : `<label class="aa-f"${gated ? lock : ` title="Switch only when another model's best-fit score beats the current default by this many points"`}><span>Switch at +</span><input type="number" min="0" max="20" step="0.5" data-aagain="${esc(name)}" value="${cfg.min_gain}" ${dis(gated)} aria-label="${esc(name)}: switch threshold in best-fit score points"><em>score</em></label>`}
             <label class="aa-f"><span>Fallbacks</span><select data-aafb="${esc(name)}" ${dis(false)} aria-label="${esc(name)}: number of fallbacks">${Array.from({ length: maxFb + 1 }, (_, i) => `<option value="${i}" ${cfg.fallbacks === i ? "selected" : ""}>${i}</option>`).join("")}</select></label></div></div>`;
         return `<div class="aa-row" data-aarow="${esc(name)}">
             <div class="aa-name"><b>${esc(name)}</b><code title="The alias in the config file">${esc(envName(name))}</code><a class="aa-edit" href="#modes" title="Edit ${esc(name)}'s criteria on Modes">${icon("sliders")}Criteria</a></div>
@@ -3017,7 +3072,7 @@
                 saveAliasRoute(t.dataset.aapin, { mode: "pinned", pinned: v });
             } else if (t.dataset.aagain) {
                 const n = Number(t.value);
-                if (!Number.isFinite(n) || n < 0 || n > 20) { toast("The switch threshold is 0 to 20 fit points"); t.value = aliasCfg(t.dataset.aagain).min_gain; return; }
+                if (!Number.isFinite(n) || n < 0 || n > 20) { toast("The switch threshold is 0 to 20 best-fit score points"); t.value = aliasCfg(t.dataset.aagain).min_gain; return; }
                 saveAliasRoute(t.dataset.aagain, { min_gain: n });
             } else if (t.dataset.aafb) saveAliasRoute(t.dataset.aafb, { fallbacks: Number(t.value) });
             else if (t.id === "aaHistMode") { aliasHistMode = t.value; $("aliasHistory").outerHTML = historyCard(); }
