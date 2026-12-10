@@ -53,9 +53,18 @@ offer, decide stay/switch, pick the reasoning level. A few ms on the full market
   | a greeting | −0.2 |
 
   Starting at 0.2, the score maps to a **context weight** `d`: *independent* (< 0.25) → 0–0.1, *related* → 0.1–0.7,
-  *dependent* (≥ 0.6) → 1 (equal to the ask). Evidence is capped per scope (60 units): the ask at full weight, the
-  earlier conversation × `d`, the current turn's tool loop × 0.6, then renormalised to 60. Signals (code, traces,
-  tools) are scaled by their scope's weight, and the complexity features blend `ask + d·context + 0.3·tool loop`. So
+  *dependent* (≥ 0.6) → 1 (equal to the ask). Evidence is weighed per part of the call: the ask at full weight (at
+  most 60 units), the earlier conversation up to `d · max(ask units, 20)` (so `d = 1` is "as much as the ask", with a
+  floor so that "fix it" can still inherit the session), the current turn's tool loop up to 0.6 × 60, then
+  renormalised to 60. Signals (code, traces, tools) are scaled by their part's weight, and the complexity features
+  blend `ask + d·context + 0.3·tool loop`.
+
+  **Standing instructions.** The system prompt and the tools on offer say what the agent is for, not what this call
+  asks, and they are the same on every call. They never count as conversation: they don't decide the ask's
+  dependence (a first call is `no_context`, `d = 0`) and their words are not evidence for the ask. They are classified
+  on their own (cached by content) into a prior over task types that is mixed into the posterior at a fixed 15 %
+  (`triage.STANDING_WEIGHT`), however short the ask. Without this, an agent's tool-heavy system prompt read every
+  "hi" as an agentic task with confidence 1.0 ([CHOOSER_REVIEW.md](CHOOSER_REVIEW.md) #1). So
   "write a loop that lists every year since 100 AD" in the middle of a hard refactor triages as a *low*-complexity
   code task, and "fix it" inherits the session's difficulty. `triage.scope` in the response shows the ask, `d`, the
   label and the reasons. `/v1/rank` keeps the whole-text classification.
@@ -134,6 +143,14 @@ cost_t   = cached_t·cr + (prompt_t − cached_t)·(in + max(0, cw − in)) + (o
 next:      x_{t+1} = prompt_t + o,  cache_avail_{t+1} = prompt_t,  n_{t+1} = tokens_per_turn
 ```
 
+**Context reset.** When the agent compacts its history the prompt shrinks and every cache except the fixed prefix
+(system prompt and tools) goes cold. The client says so with `metadata.context_reset: true` and `cached_tokens` = that
+fixed prefix; the Chooser also infers a reset when the client measured the conversation (`prefix_tokens`) smaller
+than the cache it reports (`cached_tokens > 1.05 · prefix_tokens`). Then the prefix is not raised to the cached
+size, the incumbent's warm prefix is `cached_tokens` only when it fits in the new prefix (else 0), caches other models
+held of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop.
+(`assumptions.conversation.context_reset`; the reason says "Context was compacted …".)
+
 `cache_avail_1` = the warm prefix for the incumbent (its cache is warm while `seconds_since_last_request < TTL` and
 the prefix ≥ 1024 tokens), and for a model listed in `metadata.model_caches` (a cache the session left there earlier)
 its `cached_tokens`, capped at the prefix, while that entry's age is under the vendor's TTL
@@ -187,7 +204,8 @@ Rank by score (ties: cheaper, then id). **Stay/switch** (hysteresis), with incum
 ```
 i not eligible (fails a filter or unknown)       → switch to the top result
 score_a − score_i ≥ g                            → switch, else stay
-g = options.min_switch_gain (default 2); inside a tool loop (api_call_index > 1): mid_turn_switch_gain (default 8)
+g = options.min_switch_gain (default 2); inside a tool loop (api_call_index > 1): mid_turn_switch_gain (default 8),
+    except right after a context reset (caches are cold anyway): min_switch_gain
 ```
 
 Both scores already include the warm-cache advantage of `i`. No incumbent or default → `choose` the top result.
@@ -225,7 +243,7 @@ unless it prices the same move.
 
 `reasoning_effort: auto`: base = complexity (low → low, medium → medium, high → high); +1 for reasoning/maths-heavy
 requests (reasoning + math ≥ 0.5 of the triage mix, or a math/logic task); −1 for low-complexity conversation,
-extraction, translation, classification; −1 inside a tool loop unless high complexity. A fixed level skips the rules;
+extraction, translation, summarization; −1 inside a tool loop unless high complexity. A fixed level skips the rules;
 `max_reasoning_effort` caps; the level is fitted to the provider's accepted levels (ties round up); `off` = no level
 and θ = 0. The same level prices the incumbent and default baselines.
 
@@ -271,7 +289,8 @@ is built from these fields.
 
 `triage` — the classification behind the decision: `scope` (`mode: "ask_first"`, `ask_preview`, `ask_chars`,
 `context_weight`, `dependence` = `no_context|independent|related|dependent`, `dependence_score`, `reasons`,
-`context_messages`, `turn_messages`, `in_tool_loop`, `turn_weight`), `task_types` (top posteriors), `confidence`,
+`context_messages`, `turn_messages`, `in_tool_loop`, `turn_weight`, `standing` = {`system_chars`, `tools`, `weight`,
+`lean`}, `evidence_share` = how much each part counted: {`ask`, `context`, `tool_loop`, `standing`}), `task_types` (top posteriors), `confidence`,
 `category`, `complexity`, `complexity_score`, `complexity_drivers` (`words`, `cues`, `constraints`, `code`,
 `hard_task_share`), `signals` (each with its `scope` and `weight`), `needs`, `dimensions`, `language`,
 `suggested_output_tokens`, `cached`.

@@ -12,6 +12,8 @@ from tests.test_server import Client, ServerCase
 HARD = [{"role": "system", "content": "You are Hermes, an autonomous coding agent with tools."},
         {"role": "user", "content": "Debug this failing distributed lock implementation: the race condition only appears "
                                     "under load. Prove the invariant, then refactor the retry logic and write property-based tests."}]
+# a fixed bar, so the upgrade's outcome does not hinge on a tenth of a point of the request's mix
+HARD_OPTIONS = {"sufficiency": 0.6}
 
 
 def _row(i, at=None, status=200):
@@ -40,7 +42,7 @@ class FactsTests(unittest.TestCase):
         self.assertTrue(f["baseline_meets_target"])
 
     def test_hard_request_off_a_cheap_default_is_an_upgrade(self):
-        r, f = self.facts({"messages": HARD, "default_model": "chatty/lite"})
+        r, f = self.facts({"messages": HARD, "default_model": "chatty/lite", "options": HARD_OPTIONS})
         self.assertEqual(r["task"]["complexity"], "high")
         self.assertEqual(f["outcome"], "upgraded")
         self.assertLess(f["saved_usd"], 0)                    # it cost more...
@@ -121,7 +123,7 @@ class AggregateTests(unittest.TestCase):
         now = time.time()
         bodies = [{"messages": CHAT, "default_model": "frontier/max"}] * 4 + \
                  [{"messages": CODE, "default_model": "frontier/max"}] * 2 + \
-                 [{"messages": HARD, "default_model": "chatty/lite"}] + \
+                 [{"messages": HARD, "default_model": "chatty/lite", "options": HARD_OPTIONS}] + \
                  [{"messages": CHAT, "default_model": "chatty/lite"}] + [{"messages": CODE}]
         self.fs = []
         for i, b in enumerate(bodies):

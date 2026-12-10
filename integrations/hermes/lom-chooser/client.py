@@ -393,6 +393,20 @@ def token_counts(msgs, tools):
     return prefix, prefix + sum(_msg_tokens(m) for m in msgs[k:])
 
 
+def fixed_prefix_tokens(msgs, tools):
+    """The part of every request that stays the same across a session: the leading system prompt and the tool schemas.
+    After a compaction it is all that can still be read from a prompt cache."""
+    n = 0
+    for m in msgs or []:
+        if not isinstance(m, dict) or m.get("role") not in ("system", "developer"):
+            break
+        n += _msg_tokens(m)
+    return n + (estimate_tokens(json.dumps(tools, default=str)) if tools else 0)
+
+
+SHRINK = 0.95  # a request this much smaller than the last one means the history was compacted
+
+
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
                   agent_version=None, platform=None):
     """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape)."""
@@ -402,6 +416,12 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         msgs = []
     tools = request.get("tools") or None
     prefix, total = token_counts(msgs, tools)
+    # a context reset: Hermes compacted the history, so this request is smaller than the last one (both measured the
+    # same way here). Only the fixed prefix can still be cached, on any model.
+    reset = bool(session.last_input_estimate) and total < session.last_input_estimate * SHRINK
+    session.last_input_estimate = total
+    if reset:
+        session.caches.clear()
     max_out = request.get("max_tokens") or request.get("max_completion_tokens") or request.get("max_output_tokens")
     meta = {"input_tokens": total, "prefix_tokens": prefix, "session_id": session.id[:120] if session.id else None,
             "platform": platform or None, "api_call_index": api_call_index or None,
@@ -410,7 +430,9 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["max_output_tokens"] = max_out
     if session.last_model and session.last_at:
         meta["seconds_since_last_request"] = round(max(0.0, time.time() - session.last_at), 1)
-        if session.last_prompt_tokens:
+        if reset:
+            meta["cached_tokens"] = fixed_prefix_tokens(msgs, tools)
+        elif session.last_prompt_tokens:
             meta["cached_tokens"] = session.last_prompt_tokens
         if session.last_upstream:
             meta["cache_provider"] = session.last_upstream
@@ -419,6 +441,8 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["model_caches"] = caches
     if session.mode_changed:
         meta["mode_changed"] = True
+    if reset:
+        meta["context_reset"] = True
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -621,6 +645,7 @@ class Session:
         self.last_upstream = None
         self.last_at = None
         self.last_prompt_tokens = None
+        self.last_input_estimate = None  # this plugin's own count of the last request, to notice a compaction
         self.last_decision = None
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that

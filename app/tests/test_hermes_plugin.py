@@ -207,6 +207,28 @@ class PluginUnitTests(unittest.TestCase):
         self.assertEqual(caches[0]["provider"], "FastHost")
         self.assertLess(caches[0]["seconds_since_last_request"], 5)
 
+    def test_a_compacted_history_is_sent_as_a_context_reset(self):
+        self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
+        long = dict(REQ, messages=REQ["messages"] + [{"role": "assistant", "content": "x " * 40_000},
+                                                     {"role": "user", "content": "go on"}])
+        short = dict(REQ, messages=REQ["messages"] + [{"role": "assistant", "content": "Summary of the work so far."},
+                                                      {"role": "user", "content": "go on"}])
+        usage = lambda n: {"usage": {"prompt_tokens": n, "output_tokens": 50}}
+        plugin.on_llm_request(request=long, api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response=usage(21_000))
+        plugin.on_llm_request(request=long, api_call_count=1, api_request_id="r2", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r2", response=usage(21_100))
+        self.assertNotIn("context_reset", plugin._state["client"].payloads[1]["metadata"])
+        plugin.on_llm_request(request=short, api_call_count=1, api_request_id="r3", **KW)
+        meta = plugin._state["client"].payloads[2]["metadata"]
+        self.assertTrue(meta["context_reset"])
+        self.assertEqual(meta["cached_tokens"], rc.fixed_prefix_tokens(short["messages"], short["tools"]))
+        self.assertLess(meta["cached_tokens"], meta["prefix_tokens"])  # only the system prompt and tools survive
+        self.assertNotIn("model_caches", meta)
+        from lom import chooser
+        req, ctx = chooser.parse(plugin._state["client"].payloads[2])
+        self.assertEqual(ctx["context_reset"], "reported")
+
     def test_model_caches_are_bounded_and_forgotten(self):
         s, now = rc.Session("x"), 1_000_000.0
         for i in range(rc.MAX_MODEL_CACHES + 4):

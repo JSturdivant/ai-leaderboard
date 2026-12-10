@@ -269,7 +269,7 @@ def parse(body):
     if not isinstance(cache, dict):
         raise RankError("cache", "must be an object")
     allowed_c = {"cached_tokens", "seconds_since_last_request", "ttl_seconds", "expected_turns", "tokens_per_turn", "provider",
-                 "model_caches"}
+                 "model_caches", "context_reset"}
     for k in cache:
         if k not in allowed_c:
             raise RankError(f"cache.{k}", f"unknown field (expected {', '.join(sorted(allowed_c))})")
@@ -287,6 +287,7 @@ def parse(body):
         "tokens_per_turn": _num(cache.get("tokens_per_turn"), "cache.tokens_per_turn", 0, 10_000_000),
         "provider": prov.strip() if prov else None,
         "model_caches": _model_caches(cache.get("model_caches")),
+        "context_reset": _bool(cache.get("context_reset"), "cache.context_reset") is True,
     }
     scale = body.get("cost_scale", "relative")
     if scale not in ("relative", "anchored"):
@@ -461,7 +462,10 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     if not prefix and not new:
         new = 1000
     c = req["cache"]
-    if c["cached_tokens"] is not None:
+    # a context reset (the agent compacted its history): the prompt shrank, so only a cached prefix no longer than the
+    # new one can still match (the system prompt and tools); a larger cached size is the old conversation, gone cold
+    reset = bool(c.get("context_reset"))
+    if c["cached_tokens"] is not None and not reset:
         prefix = max(prefix, int(c["cached_tokens"]))
     users = [_msg_tokens(m) for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
     per_turn = int(c["tokens_per_turn"]) if c["tokens_per_turn"] is not None else max(100, int(sum(users) / len(users)) if users else new)
@@ -475,6 +479,8 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     min_cache = int(cache_cfg.get("min_cacheable_tokens", convcost.MIN_CACHEABLE))
     supports = bool(cur) and convcost.supports_cache(cur["cost"].get("channels"))
     warm_tokens = int(c["cached_tokens"]) if c["cached_tokens"] is not None else prefix
+    if reset:
+        warm_tokens = warm_tokens if c["cached_tokens"] is not None and warm_tokens <= prefix else 0
     warm = bool(cur) and supports and age < ttl and warm_tokens >= min_cache
     # caches on models that served earlier calls of the session (the plugin keeps a ledger): warm while they live
     others = {}
@@ -484,13 +490,16 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
             continue
         m_ttl = (cache_cfg.get("ttl_seconds_by_vendor") or {}).get(m["vendor"], cache_cfg.get("default_ttl_seconds", 300))
         tok = int(e["cached_tokens"])
+        if reset and tok > prefix * 1.05:
+            continue                                     # a cache of the conversation before it was compacted
         live = convcost.supports_cache(m["cost"].get("channels")) and e["seconds_since_last_request"] < m_ttl and tok >= min_cache
         if live and (m["base"] not in others or others[m["base"]]["tokens"] < tok):
             others[m["base"]] = {"tokens": min(tok, prefix), "provider": e["provider"], "age": e["seconds_since_last_request"],
                                  "ttl": m_ttl, "model": m["id"]}
     return {"prefix": prefix, "new": new, "turns": turns, "tokens_per_turn": per_turn, "current": cur, "ttl": ttl, "age": age,
             "warm": warm, "warm_tokens": warm_tokens if warm else 0, "provider": c["provider"], "min_cacheable": min_cache,
-            "current_supports_cache": supports, "conversational": conversational, "other_caches": others}
+            "current_supports_cache": supports, "conversational": conversational, "other_caches": others,
+            "context_reset": reset}
 
 
 def _find_model(snapshot, model_id):
@@ -701,7 +710,8 @@ def rank(snapshot, req, tri=None):
         "assumptions": {"input_tokens": in_tok, "output_tokens": out_tok, "min_context": min_ctx,
                         "conversation": {"prefix_tokens": plan["prefix"], "new_tokens": plan["new"], "horizon_turns": plan["turns"],
                                          "tokens_per_turn": plan["tokens_per_turn"], "cache_ttl_seconds": plan["ttl"],
-                                         "seconds_since_last_request": plan["age"], "current_model_cache_warm": plan["warm"]},
+                                         "seconds_since_last_request": plan["age"], "current_model_cache_warm": plan["warm"],
+                                         "context_reset": plan["context_reset"]},
                         "requires_tools": bool(needs_tools), "requires_vision": bool(needs_vision),
                         "auto_quality_floor": floor,
                         "latency": "estimated from model size, price and reasoning support unless basis is 'measured'"},

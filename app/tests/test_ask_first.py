@@ -119,6 +119,108 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(tri["scope"]["in_tool_loop"])
 
 
+# a realistic agent system prompt: persona, tool rules, skills index, memory. Several KB of words like tool, terminal,
+# browser, execute, agent that say what the agent is for, not what any one call asks (docs/CHOOSER_REVIEW.md, #1)
+AGENT_SYSTEM = (
+    "You are Hermes, an autonomous agent built by Nous Research. You run on the user's machine and act through tools.\n"
+    "## Tools\nYou have access to these tools: terminal (run shell commands and execute code), read_file, write_file, "
+    "patch (apply a diff to a file), search_files, browser_navigate, browser_click, browser_type, browser_screenshot, "
+    "web_search, web_extract, send_message, memory, todo, delegate_task (spawn a sub-agent), cronjob.\n"
+    "Use the terminal tool to run tests and scripts. Prefer patch over write_file for edits. Always verify your work "
+    "by running it. When you need information from the web, use web_search, then browser tools to navigate.\n"
+    "Never run destructive commands (rm -rf, force push, dropping tables) without explicit confirmation.\n"
+    "## Skills\nSkills are reusable procedures: github-pr-workflow, deploy-to-staging, data-analysis-notebook, "
+    "pdf-extraction, spreadsheet-cleanup, debugging-playbook, code-review-checklist, api-integration, docker-build.\n"
+    "Load a skill with skill_view before following it.\n## Memory\nThe user's projects: a Python monorepo with a "
+    "FastAPI service and a React dashboard. Preferred style: type hints, small functions, pytest.\n"
+) * 3
+
+TOOLS = [{"type": "function", "function": {"name": n, "description": d}} for n, d in
+         (("terminal", "Run a shell command"), ("patch", "Apply a diff"), ("web_search", "Search the web"),
+          ("browser_navigate", "Open a URL"), ("delegate_task", "Spawn a sub-agent"))]
+
+
+def first_call(text):
+    return [{"role": "system", "content": AGENT_SYSTEM}, ask(text)]
+
+
+class StandingInstructionsTests(unittest.TestCase):
+    """The system prompt and the tools on offer are standing instructions: a small, fixed prior, never the conversation."""
+
+    def test_chit_chat_and_questions_are_not_agentic(self):
+        for text, want in (("hi", "conversation"), ("thanks!", "conversation"), ("What's the capital of France?", "conversation"),
+                           ("Write a haiku about autumn.", "creative"),
+                           ("Prove that there are infinitely many primes.", "math"),
+                           ("Summarize this:\n" + "The quarterly meeting covered budget, hiring and the roadmap. " * 120,
+                            "summarization")):
+            t = triage.classify_call(None, first_call(text), tools=TOOLS)
+            self.assertEqual(t["task_types"][0]["type"], want, (text[:40], t["task_types"]))
+            self.assertLess(t["confidence"], 0.95, text[:40])
+            self.assertEqual(t["scope"]["dependence"], "no_context")      # the system prompt is not a conversation
+            self.assertEqual(t["scope"]["context_weight"], 0.0)
+            self.assertIn("standing", {s["signal"] for s in t["signals"]})
+            self.assertEqual(t["scope"]["evidence_share"]["standing"], triage.STANDING_WEIGHT)
+        self.assertEqual(triage.classify_call(None, first_call("hi"), tools=TOOLS)["complexity"], "low")
+
+    def test_the_standing_prior_still_nudges_toward_the_agents_job(self):
+        bare = triage.classify_call(None, [ask("Write a haiku about autumn.")])
+        agent = triage.classify_call(None, first_call("Write a haiku about autumn."), tools=TOOLS)
+        self.assertGreater(agent["dimensions"]["agentic"], bare["dimensions"]["agentic"])
+        self.assertLess(agent["dimensions"]["agentic"], 0.2)
+        self.assertEqual(agent["scope"]["standing"]["lean"], "agentic")
+        self.assertEqual(agent["scope"]["standing"]["tools"], len(TOOLS))
+
+    def test_a_short_ask_on_the_first_call_is_not_dependent(self):
+        t = triage.classify_call(None, first_call("Is P = NP?"), tools=TOOLS)
+        self.assertEqual((t["scope"]["dependence"], t["scope"]["context_weight"]), ("no_context", 0.0))
+
+    def test_the_conversation_counts_relative_to_the_ask(self):
+        # a related ask in a long conversation: the conversation's evidence is bounded by the ask's, not by a fixed 60 units
+        msgs = [{"role": "system", "content": AGENT_SYSTEM}] + session(6)[1:] + [ask("What's the capital of France?")]
+        t = triage.classify_call(None, msgs, tools=TOOLS)
+        share = t["scope"]["evidence_share"]
+        self.assertGreater(share["ask"], share["context"])
+        self.assertEqual(t["task_types"][0]["type"], "conversation")
+
+    def test_the_chooser_buys_chit_chat_cheaply_inside_an_agent(self):
+        snap = market()
+        bare = run(snap, {"messages": [ask("What's the capital of France?")], "tools": TOOLS})
+        agent = run(snap, {"messages": first_call("What's the capital of France?"), "tools": TOOLS})
+        self.assertEqual(agent["model"], bare["model"])
+        self.assertEqual(agent["task"]["complexity"], "low")
+        self.assertIn(agent["reasoning"]["effort"], ("minimal", "low"))
+        self.assertLess(agent["cost"]["expected_request_usd"], 2 * bare["cost"]["expected_request_usd"])
+
+
+class SignalTests(unittest.TestCase):
+    def rx(self, name):
+        return next(r for n, r, _, _ in triage.SIGNALS if n == name)
+
+    def test_stack_trace_needs_structure(self):
+        st = self.rx("stack_trace")
+        for text in ("Traceback (most recent call last):\n  File \"a.py\", line 3, in f", "TypeError: cannot read properties of undefined",
+                     "error[E0499]: cannot borrow `x` as mutable", "    at com.acme.Parser.parse(Parser.java:42)",
+                     "thread 'main' panicked at src/main.rs:4:5", "Uncaught ReferenceError: foo is not defined"):
+            self.assertTrue(st.search(text), text)
+        for text in ("src/errors.py  # class ValidationError(Exception)", "Error handling is covered in chapter 3",
+                     "def raise_for_status(self): raise HTTPError(self.status)"):
+            self.assertFalse(st.search(text), text)
+
+    def test_a_listing_in_a_tool_loop_is_not_debugging(self):
+        msgs = [ask("List the files in the repo and tell me what the project does."),
+                {"role": "assistant", "content": "", "tool_calls": [{"type": "function"}]},
+                {"role": "tool", "content": "README.md\nsrc/errors.py  # class ValidationError(Exception)\nsrc/app.py\n"}]
+        t = triage.classify_call(None, msgs, tools=TOOLS)
+        self.assertNotIn("stack_trace", {s["signal"] for s in t["signals"]})
+
+    def test_small_talk(self):
+        sm = self.rx("smalltalk")
+        for text in ("hi", "thanks!", "thank you so much!", "ok", "perfect.", "hey there", "how are you?"):
+            self.assertTrue(sm.search(text), text)
+        for text in ("great, now add tests", "hi, can you refactor the parser", "ok do it", "thanks, now deploy it"):
+            self.assertFalse(sm.search(text), text)
+
+
 class ChooserUsesAskFirstTests(unittest.TestCase):
     def test_reasoning_level_follows_the_ask(self):
         snap = market()

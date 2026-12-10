@@ -62,7 +62,8 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
               "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
-               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed"}
+               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed",
+               "context_reset"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -371,9 +372,21 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     if call_idx is not None and (isinstance(call_idx, bool) or not isinstance(call_idx, int) or call_idx < 1):
         raise ChooseError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
     mid_turn = bool(call_idx and call_idx > 1)
+    # a context reset: the agent compacted its history, so every cache but the fixed prefix is cold. Reported by the
+    # client, or inferred when it measured the conversation (prefix_tokens) smaller than the cache it says it holds.
+    reset = meta.get("context_reset")
+    if reset is not None and not isinstance(reset, bool):
+        raise ChooseError("metadata.context_reset", "must be true or false")
+    for k in ("cached_tokens", "prefix_tokens", "input_tokens"):
+        ranker._num(meta.get(k), f"metadata.{k}", 0, 100_000_000)
+    reset_inferred = not reset and meta.get("prefix_tokens") is not None and meta.get("cached_tokens") is not None \
+        and float(meta["cached_tokens"]) > float(meta["prefix_tokens"]) * 1.05
+    reset = bool(reset) or reset_inferred
     base_gain = ranker._num(opt.get("min_switch_gain"), "options.min_switch_gain", 0, 100)
     mid_gain = ranker._num(opt.get("mid_turn_switch_gain"), "options.mid_turn_switch_gain", 0, 100)
-    gain = (mid_gain if mid_gain is not None else 8.0) if mid_turn else (base_gain if base_gain is not None else 2.0)
+    base = base_gain if base_gain is not None else 2.0
+    # mid tool loop the bar is higher (a switch throws away a cache built seconds ago), unless the cache is gone anyway
+    gain = (mid_gain if mid_gain is not None else 8.0) if mid_turn and not reset else base
     alts = opt.get("alternatives", 3)
     if isinstance(alts, bool) or not isinstance(alts, int) or not 0 <= alts <= 10:
         raise ChooseError("options.alternatives", "must be an integer from 0 to 10")
@@ -415,7 +428,8 @@ def parse(body, profiles=None, modes=None, default_mode=None):
                                     "expected_turns": opt.get("horizon_turns") or meta.get("expected_turns"),
                                     "tokens_per_turn": meta.get("tokens_per_turn"),
                                     "provider": meta.get("cache_provider"),
-                                    "model_caches": meta.get("model_caches")}.items() if v is not None},
+                                    "model_caches": meta.get("model_caches"),
+                                    "context_reset": True if reset else None}.items() if v is not None},
         "min_switch_gain": gain,
         "cost_scale": "anchored", "quality_gate": True,
         "expected_output_tokens": exp_out if exp_out is not None else None,
@@ -446,6 +460,7 @@ def parse(body, profiles=None, modes=None, default_mode=None):
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
            "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
            "weights_basis": weights_basis, "mode_changed": bool(mode_changed),
+           "context_reset": "inferred" if reset_inferred else ("reported" if reset else None),
            "reasoning_effort": effort, "max_reasoning_effort": max_effort,
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
@@ -594,7 +609,7 @@ def auto_effort(tri, mid_turn):
     if d.get("reasoning", 0) + d.get("math", 0) >= 0.5 or top in ("math", "logic"):
         lvl += 1
         why.append("reasoning- or maths-heavy")
-    elif tri["complexity"] == "low" and top in ("conversation", "extraction", "translation", "classification"):
+    elif tri["complexity"] == "low" and top in ("conversation", "extraction", "translation", "summarization"):
         lvl -= 1
         why.append("simple conversational task")
     if mid_turn and tri["complexity"] != "high" and lvl > 1:
@@ -770,7 +785,7 @@ def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, 
         if rival is not None:
             margin = {"over": rival["model"], "points": round(chosen["score"] - rival["score"], 2),
                       "parts": _gap_parts(chosen, rival)}
-    mid = f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)" if ctx.get("mid_turn") and decision == "switch" and cur is not None else ""
+    mid = f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)" if ctx.get("mid_turn") and not ctx.get("context_reset") and decision == "switch" and cur is not None else ""
     if decision == "none":
         ex = ", ".join(f"{k} {v}" for k, v in list(out["excluded"].items())[:4])
         conclusion = "No model passes the constraints" + (f" ({ex})" if ex else "") + ". Keep the current model."
@@ -931,8 +946,11 @@ def choose(snapshot, req, ctx):
     else:
         decision, chosen = "stay", cur
         reason = (sw or {}).get("reason") or "The current model is the best fit."
-    if ctx["mid_turn"] and decision == "switch" and cur is not None and forced is None:
+    if ctx["mid_turn"] and not ctx.get("context_reset") and decision == "switch" and cur is not None and forced is None:
         reason += f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)"
+    if ctx.get("context_reset") and inc_id and decision in ("stay", "switch"):
+        how = "the cached size exceeds the conversation" if ctx["context_reset"] == "inferred" else "reported by the agent"
+        reason += f" (Context was compacted, {how}: earlier caches are cold, so moving costs little.)"
     if forced_note and decision != "none":
         reason += f" (Mode changed, but {forced_note}; chose by the usual rules.)"
 

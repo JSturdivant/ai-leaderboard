@@ -673,3 +673,49 @@ class ChooseSelfhostTests(ServerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextResetTests(unittest.TestCase):
+    """A compacted history (docs/CHOOSER_REVIEW.md, #2): only the fixed prefix can still be cached."""
+
+    def setUp(self):
+        self.snap = market()
+
+    def body(self, **meta):
+        return {"messages": [{"role": "user", "content": "Summarize where we are and propose the next step."}],
+                "incumbent": "coder/pro", "weights": {"performance": 0.5, "cost": 0.5},
+                "metadata": {"prefix_tokens": 20_000, "input_tokens": 20_100, "seconds_since_last_request": 20, **meta}}
+
+    def test_a_stale_cache_size_is_not_priced_as_the_conversation(self):
+        r = run(self.snap, self.body(cached_tokens=150_000))        # the size before the compaction
+        conv = r["assumptions"]["conversation"]
+        self.assertEqual(conv["prefix_tokens"], 20_000)
+        self.assertTrue(conv["context_reset"])
+        self.assertEqual(r["incumbent"]["cache"]["cached_tokens"], 0)
+        self.assertIn("Context was compacted", r["reason"])
+
+    def test_a_reported_reset_keeps_the_fixed_prefix_warm(self):
+        r = run(self.snap, self.body(cached_tokens=3_000, context_reset=True))
+        self.assertEqual(r["assumptions"]["conversation"]["prefix_tokens"], 20_000)
+        self.assertEqual(r["incumbent"]["cache"]["cached_tokens"], 3_000)
+        self.assertTrue(r["assumptions"]["conversation"]["context_reset"])
+
+    def test_a_reset_lowers_the_mid_loop_switch_bar(self):
+        req, ctx = chooser.parse({**self.body(cached_tokens=150_000), "metadata": {
+            **self.body(cached_tokens=150_000)["metadata"], "api_call_index": 3}})
+        self.assertEqual((ctx["context_reset"], ctx["switch_gain"]), ("inferred", 2.0))
+        _, ctx = chooser.parse({**self.body(), "metadata": {**self.body()["metadata"], "api_call_index": 3}})
+        self.assertEqual((ctx["context_reset"], ctx["switch_gain"]), (None, 8.0))
+
+    def test_without_a_measured_prefix_a_larger_cache_still_means_a_trimmed_conversation(self):
+        body = self.body()
+        body["metadata"] = {"cached_tokens": 150_000, "seconds_since_last_request": 20}
+        r = run(self.snap, body)
+        self.assertGreaterEqual(r["assumptions"]["conversation"]["prefix_tokens"], 150_000)
+        self.assertFalse(r["assumptions"]["conversation"]["context_reset"])
+
+    def test_stale_caches_on_other_models_are_ignored(self):
+        caches = [{"model": "mid/general", "cached_tokens": 120_000, "seconds_since_last_request": 30}]
+        req, _ = chooser.parse(self.body(cached_tokens=3_000, context_reset=True, model_caches=caches))
+        plan = ranker.conversation_plan(req, chooser.classify(req)[0], self.snap["config"].get("cache") or {}, self.snap)
+        self.assertEqual(plan["other_caches"], {})          # the conversation it cached is gone

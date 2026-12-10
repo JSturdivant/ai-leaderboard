@@ -46,7 +46,11 @@ SIGNALS = [
     ("code_block", re.compile(r"```|^\s{4,}\S", re.M), {"code_generation": 1.2, "debugging": 1.0, "code_review": 1.2}, "contains code"),
     ("code_syntax", re.compile(r"\b(def|class|import|return|function|const|let|var|public|private|fn|func|struct|#include|=>|console\.log|print\()\b|[{};]\s*$", re.M),
      {"code_generation": 1.0, "debugging": 0.8, "code_review": 0.9}, "code syntax"),
-    ("stack_trace", re.compile(r"Traceback \(most recent call last\)|Exception|Error:|\bat [\w.$]+\(.*:\d+\)|line \d+, in|panicked at|segfault|stack trace", re.I),
+    # structure, not words: an exception class named in a listing or a docstring is not an error
+    ("stack_trace", re.compile(r"Traceback \(most recent call last\)|^\s*at [\w.$<>/]+ ?\(.*:\d+(?::\d+)?\)|\bline \d+, in \S|"
+                               r"panicked at|segmentation fault|segfault|core dumped|stack ?trace|"
+                               r"^\s*(?:[\w.]+\.)?\w*(?:error|exception)(?:\[\w+\])?:\s|\b(?:uncaught|unhandled) \w*(?:error|exception)\b",
+                               re.I | re.M),
      {"debugging": 2.5}, "error output / stack trace"),
     ("file_ext", re.compile(r"\b[\w/-]+\.(py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|cs|cpp|c|h|swift|sql|yaml|yml|toml|json|sh)\b"),
      {"code_generation": 0.6, "debugging": 0.5, "code_review": 0.6, "agentic": 0.3}, "file names"),
@@ -69,6 +73,10 @@ SIGNALS = [
     ("ml_math", re.compile(r"证明|方程|数学|証明|数学|증명|demostr|ecuaci[oó]n|beweis|gleichung|уравнен|доказ", re.I), {"math": 2.0}, "math (non-English)"),
     ("compliance", re.compile(r"\b(complian\w*|gdpr|hipaa|sox|regulat\w*|audit\w*|hallucinat\w*|fact[- ]?check\w*|disclosure|policy violation|pii)\b", re.I),
      {"compliance": 1.8}, "compliance / factual-accuracy language"),
+    ("smalltalk", re.compile(r"^\W*(?:hi|hey|hello|yo|hiya|good (?:morning|afternoon|evening)|thanks?(?: you)?(?: so much| a lot)?|thx|ty|"
+                             r"ok(?:ay)?|cool|great|nice|awesome|perfect|sounds good|got it|cheers|bye|see you|how are you(?: doing)?(?: today)?)"
+                             r"(?:[\s,]+(?:there|again|so much|a lot|man|friend|buddy|mate|everyone|all|claude|hermes|you))*[\s\W]*$", re.I),
+     {"conversation": 2.0}, "small talk"),
     ("question", re.compile(r"^\s*¿?(what|who|when|where|why|how|which|is|are|can|should|do|does|qu[eé]|c[oó]mo|cu[aá]l|pourquoi|comment|warum|wie|was)\b.{0,160}\?\s*$", re.I | re.S),
      {"conversation": 0.8}, "short question"),
 ]
@@ -216,8 +224,10 @@ def _features(text):
             "constraints": float(len(CONSTRAINTS.findall(text))), "code": 1.0 if SIGNALS[0][1].search(text) else 0.0}
 
 
-def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_boost=1.0, lang_text=None):
-    """Shared tail of classify() and classify_call(): probabilities, the dimension mix, complexity, needs, tokens."""
+def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_boost=1.0, lang_text=None, prior=None,
+            prior_weight=0.0):
+    """Shared tail of classify() and classify_call(): probabilities, the dimension mix, complexity, needs, tokens.
+    `prior` (task type -> p) is mixed into the posterior at `prior_weight`: the standing instructions' share."""
     if conv["images"] and image_boost > 0:
         logits["image_understanding"] += 4.5 * image_boost
         fired.append({"signal": "images", "reason": "images in the request"})
@@ -226,6 +236,8 @@ def _finish(logits, fired, feats, full, *, tools, conv, response_format, image_b
         fired.append({"signal": "response_format", "reason": "structured output requested"})
     empty = not full.strip()
     probs = _softmax(logits, temp=1.0 if not empty else 50.0)
+    if prior and prior_weight > 0 and not empty:
+        probs = {k: (1 - prior_weight) * v + prior_weight * prior.get(k, 0.0) for k, v in probs.items()}
     top = sorted(probs.items(), key=lambda kv: -kv[1])
     mix = {d: 0.0 for d in DIMENSIONS}
     for task_type, p in probs.items():
@@ -333,6 +345,8 @@ IDENT = re.compile(r"`([^`\n]{2,80})`|\b([A-Za-z_]\w*_\w+|[a-z]+[A-Z]\w*|[\w-]+\
 DEP_BASE = 0.2
 TURN_WEIGHT = 0.6      # the current turn's tool loop (tool calls and results after the ask): the ask's own work
 TURN_COMPLEXITY = 0.3  # tool output is bulky; it informs complexity only a little
+CONTEXT_FLOOR = 20.0   # evidence units: the earlier conversation counts up to d x max(the ask's evidence, this floor)
+STANDING_WEIGHT = 0.15  # share of the task posterior given to the standing instructions (system prompt, tools on offer)
 
 
 def context_weight(score):
@@ -445,16 +459,60 @@ def _is_tool(m):
     return m.get("role") == "tool" or bool(m.get("tool_calls")) or bool(m.get("function_call"))
 
 
+_standing_cache = {}
+
+
+def standing_prior(system_text, tool_names=()):
+    """The standing instructions (system prompt, tools on offer) read on their own: a prior over task types.
+
+    They are the same on every call of a session and say what the agent is for, not what this call asks, so they never
+    count as conversation (they don't decide the ask's dependence) and they enter the posterior at a fixed share
+    (STANDING_WEIGHT) whatever the length of the ask. Cached by content. None when there is nothing standing."""
+    system_text = (system_text or "")[:20000]
+    key = (system_text, tuple(tool_names))
+    hit = _standing_cache.get(key)
+    if hit is not None or key in _standing_cache:
+        return hit
+    if not system_text.strip() and not tool_names:
+        _standing_cache[key] = None
+        return None
+    ev = _evidence([(system_text, 1.0, "system")]) if system_text.strip() else Counter()
+    logits = MODEL.log_scores(ev) if ev else {k: 0.0 for k in TASKS}
+    for name, rx, boosts, _ in SIGNALS:
+        if rx.search(system_text):
+            for task_type, b in boosts.items():
+                logits[task_type] += b
+    if tool_names:
+        logits["agentic"] += 1.0
+    probs = _softmax(logits)
+    if len(_standing_cache) > 512:
+        _standing_cache.clear()
+    _standing_cache[key] = probs
+    return probs
+
+
+def _tool_names(tools):
+    out = []
+    for t in tools or []:
+        f = t.get("function", t) if isinstance(t, dict) else {}
+        if isinstance(f, dict) and f.get("name"):
+            out.append(str(f["name"])[:80])
+    return tuple(out)
+
+
 def classify_call(prompt=None, messages=None, task=None, tools=None, response_format=None):
     """Ask-first triage of one model call in a conversation (the Chooser's classifier).
 
-    1. Find the ask: `prompt`, else the latest user message(s). An explicit `task` counts as part of the ask.
-    2. Read the ask and decide how much the earlier conversation matters (context_dependence): weight 1 when the ask
-       refers back to it (equal weight), close to 0 when the ask stands on its own.
-    3. Classify with the ask at full weight, the earlier conversation and system prompt at that weight, and the
-       current turn's tool loop (if any) at TURN_WEIGHT. Task-type evidence, structural signals and the complexity
-       inputs are all weighted this way; needs (tools, vision, long context) still come from the whole request.
-    The result has the same shape as classify(), plus `scope` saying what was read and why."""
+    The call is read in four parts, each at its own weight:
+    1. the ask: `prompt`, else the latest user message(s), plus an explicit `task`, at full weight;
+    2. the earlier conversation, at the weight the ask gives it (context_dependence): up to d x max(the ask's
+       evidence, CONTEXT_FLOOR), so d = 1 means "as much as the ask" and a short ask can't be drowned out by a
+       conversation it doesn't refer to;
+    3. the current turn's tool loop (if any), at TURN_WEIGHT;
+    4. the standing instructions (system prompt, tools on offer): classified on their own and mixed into the
+       posterior at STANDING_WEIGHT. They never decide the dependence, so a first call has no context.
+    Task-type evidence, structural signals and the complexity inputs follow these weights; needs (tools, vision, long
+    context) still come from the whole request. The result has the same shape as classify(), plus `scope`."""
     _, conv = gather(prompt, messages, task)
     parts = split_call(prompt, messages)
     ask = parts["ask"]
@@ -464,24 +522,29 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
     turn_text = "\n".join(t for t, _, _ in _texts(parts["turn"], {}))
     full = "\n".join(t for t in (task, prompt, sys_text, before_text, ask if not prompt else "", turn_text) if t)
 
-    dep = context_dependence(ask, before_text if before_text.strip() else sys_text)
+    dep = context_dependence(ask, before_text)
     d = dep["weight"]
     turn_tools = sum(1 for m in parts["turn"] if _is_tool(m))
     ctx_tools = sum(1 for m in parts["before"] if _is_tool(m))
     w_turn = TURN_WEIGHT if parts["turn"] else 0.0
 
     ask_srcs = ([(task, 2.0, "task")] if task else []) + ([(ask, 1.5, "ask")] if ask else [])
-    ctx_srcs = _texts(parts["before"], {"user": 0.6, "assistant": 0.3}) + _texts(parts["system"], {"system": 0.8, "developer": 0.8})
+    ctx_srcs = _texts(parts["before"], {"user": 0.6, "assistant": 0.3})
     turn_srcs = _texts(parts["turn"], {"user": 0.6})
-    weighted = _evidence(ask_srcs) + _evidence(ctx_srcs, EVIDENCE_CAP * d) + _evidence(turn_srcs, EVIDENCE_CAP * w_turn)
+    ask_ev = _evidence(ask_srcs)
+    ask_units = sum(ask_ev.values())
+    ctx_cap = min(EVIDENCE_CAP, d * max(ask_units, CONTEXT_FLOOR))
+    ctx_ev, turn_ev = _evidence(ctx_srcs, ctx_cap), _evidence(turn_srcs, EVIDENCE_CAP * w_turn)
+    units = {"ask": ask_units, "context": sum(ctx_ev.values()), "tool_loop": sum(turn_ev.values())}
+    weighted = ask_ev + ctx_ev + turn_ev
     total = sum(weighted.values())
     if total > EVIDENCE_CAP:
         weighted = Counter({t: v * EVIDENCE_CAP / total for t, v in weighted.items()})
     logits = MODEL.log_scores(weighted) if weighted else {k: 0.0 for k in TASKS}
 
-    # structural signals: full strength in the ask, scaled by the scope's weight elsewhere
+    # structural signals: full strength in the ask, scaled by the scope's weight elsewhere (never the standing part)
     best = {}
-    for scope, text, f in (("ask", ask_text, 1.0), ("turn", turn_text, w_turn), ("context", before_text + "\n" + sys_text, d)):
+    for scope, text, f in (("ask", ask_text, 1.0), ("turn", turn_text, w_turn), ("context", before_text, d)):
         if f <= 0 or not text.strip():
             continue
         for name, rx, boosts, why in SIGNALS:
@@ -498,10 +561,15 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
     elif ctx_tools and d > 0:
         logits["agentic"] += 3.0 * d
         fired.append({"signal": "tools", "reason": "tool calls earlier in the conversation", "scope": "context", "weight": d})
-    elif tools:
-        logits["agentic"] += 1.0
-        fired.append({"signal": "tools", "reason": "tools are available (the ask decides whether they are needed)",
-                      "scope": "request", "weight": 1.0 / 3})
+
+    names = _tool_names(tools)
+    prior = standing_prior(sys_text, names)
+    w_std = STANDING_WEIGHT if prior else 0.0
+    if prior:
+        top = max(prior, key=prior.get)
+        fired.append({"signal": "standing", "reason": f"standing instructions ({'system prompt' if sys_text.strip() else ''}"
+                      f"{' + ' if sys_text.strip() and names else ''}{f'{len(names)} tools on offer' if names else ''}) "
+                      f"lean {TASKS[top][0].lower()}", "scope": "standing", "weight": w_std})
 
     fa, fc, ft = _features(ask_text), _features(before_text), _features(turn_text)
     wt = w_turn * TURN_COMPLEXITY / TURN_WEIGHT if w_turn else 0.0
@@ -509,9 +577,20 @@ def classify_call(prompt=None, messages=None, task=None, tools=None, response_fo
     feats["code"] = max(fa["code"], d * fc["code"], wt * ft["code"])
     ask_images = sum(_content_text(m.get("content"))[1] for m in parts["ask_messages"])
     out = _finish(logits, fired, feats, full, tools=tools, conv=conv, response_format=response_format,
-                  image_boost=1.0 if ask_images or not conv["images"] else d, lang_text=ask_text)
+                  image_boost=1.0 if ask_images or not conv["images"] else d, lang_text=ask_text, prior=prior,
+                  prior_weight=w_std)
+    ev_total = sum(units.values())
+    # how much each part counted: the standing share is fixed; the rest is split by evidence (all to the ask when
+    # it has no words the classifier knows, e.g. "thanks!": its signals and the class priors decide)
+    share = {k: round((1 - w_std) * v / ev_total, 3) if ev_total else 0.0 for k, v in units.items()}
+    if not ev_total:
+        share["ask"] = round(1 - w_std, 3)
+    share["standing"] = round(w_std, 3)
     out["scope"] = {"mode": "ask_first", "ask_preview": ask[:200], "ask_chars": len(ask),
                     "context_weight": d, "dependence": dep["label"], "dependence_score": dep["score"],
                     "reasons": dep["reasons"], "context_messages": len(parts["before"]),
-                    "turn_messages": len(parts["turn"]), "in_tool_loop": bool(turn_tools), "turn_weight": w_turn}
+                    "turn_messages": len(parts["turn"]), "in_tool_loop": bool(turn_tools), "turn_weight": w_turn,
+                    "standing": {"system_chars": len(sys_text), "tools": len(names), "weight": w_std,
+                                 "lean": max(prior, key=prior.get) if prior else None},
+                    "evidence_share": share}
     return out

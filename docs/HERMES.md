@@ -469,6 +469,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `cache_provider` | The upstream that served the last call. Its cache does not transfer to other hosts. |
 | `model_caches` | Caches the session built on *other* models earlier: up to 16 `{"model", "cached_tokens", "seconds_since_last_request", "provider"}`. Each is priced warm while its age is under the vendor's TTL, so returning to a model re-sends only what was added since. The plugin fills it in. |
 | `mode_changed` | `true` on the one call after the user switched modes: the mode's default model is chosen outright if it passes the constraints (no switch bar). The plugin sets it; see [Switching modes](#switching-modes-moves-the-model). |
+| `context_reset` | `true` on the call after the agent compacted its history (the prompt shrank). Send `cached_tokens` = the fixed prefix (system prompt + tool schemas), the only part any cache can still serve. The prefix is then not raised to an older cache size, other models' caches of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop. Inferred when `cached_tokens` exceeds `prefix_tokens` by more than 5 %. The plugin sets it. |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -696,7 +697,7 @@ meanwhile) or a *move* (the horizon there against the horizon on the incumbent),
 [CHOOSER_ALGORITHM.md §4–5](CHOOSER_ALGORITHM.md#4-cost-and-speed)). A switch happens only when the best
 alternative's score beats the incumbent's by `min_switch_gain` (default 2 points of 100). In a tool loop the bar is
 `mid_turn_switch_gain` (default 8), because the cache was built seconds ago and switching models mid-task tends to
-disrupt it. Raise the gains to make the Chooser stickier, or set them to 0 to always take the top score.
+disrupt it, except right after a compaction (`metadata.context_reset`), when every cache is cold anyway. Raise the gains to make the Chooser stickier, or set them to 0 to always take the top score.
 
 **Realized savings (plugin).** After each call, Hermes reports normalized usage: fresh input, cache read, cache
 write and output tokens (thinking tokens are billed as output). The plugin prices those tokens at the chosen model's
