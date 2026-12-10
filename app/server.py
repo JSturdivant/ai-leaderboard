@@ -1437,7 +1437,9 @@ def _choose_profiles(ctx):
 @route("POST", "/v1/select", "rank")  # the original name, kept for clients already deployed
 def v1_choose(h, ctx):
     """The Chooser: one model + provider (and reasoning level) for an agent's next LLM call, with expected cost and
-    savings. It recommends only; the agent makes the call. Every call is written to the workspace's Chooser log."""
+    savings. It recommends only; the agent makes the call. Every call is written to the workspace's Chooser log, with
+    the time it took (`server_ms`; the agent's own time arrives with its next request, see lom/timetax.py)."""
+    t0 = time.perf_counter()
     hdrs = rank_metered(h, ctx)
     body = h.body(GATEWAY_BODY)
     wsid = ctx.ws["id"] if ctx.ws else None
@@ -1449,7 +1451,8 @@ def v1_choose(h, ctx):
         req, sctx = chooser.parse(body, _choose_profiles(ctx), **kw)
     except chooser.ChooseError as e:
         if wsid:
-            chooserlog.record(wsid, body=body, status=400, error=str(e) if str(e).startswith(str(e.field)) else f"{e.field}: {e}", via=ctx.via)
+            chooserlog.record(wsid, body=body, status=400, error=str(e) if str(e).startswith(str(e.field)) else f"{e.field}: {e}",
+                              via=ctx.via, server_ms=round((time.perf_counter() - t0) * 1000, 2))
         raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field=e.field) from None
     snap = tenants.snapshot_for(ctx.ws)  # a workspace key chooses within that workspace's approved providers
     if not snap:
@@ -1468,8 +1471,10 @@ def v1_choose(h, ctx):
              decision=out["decision"], model=out["model"], category=out["task"]["category"],
              expected_usd=(out.get("cost") or {}).get("expected_request_usd"), saved_usd=sv.get("request_usd"),
              mode=(out.get("mode") or {}).get("name") if isinstance(out.get("mode"), dict) else None)
+    out["server_ms"] = round((time.perf_counter() - t0) * 1000, 2)   # also tells the agent it may report its own time
     if wsid:
-        chooserlog.record(wsid, body=body, response=out, via=ctx.via)
+        chooserlog.record(wsid, body=body, response=out, via=ctx.via, server_ms=out["server_ms"],
+                          last_choice=sctx.get("last_choice"))
     return HTTPStatus.OK, out, hdrs
 
 

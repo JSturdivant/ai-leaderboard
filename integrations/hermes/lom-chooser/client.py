@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -471,8 +471,9 @@ def last_call(model, usage, estimate=None, decision=None):
 
 
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
-                  agent_version=None, platform=None):
-    """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape)."""
+                  agent_version=None, platform=None, report_time=False):
+    """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape).
+    report_time: the server takes `metadata.last_choice` (its answers carry `server_ms`); older servers reject it."""
     eff = effective(config, session)
     msgs = request.get("messages") or request.get("input") or []
     if not isinstance(msgs, list):
@@ -517,6 +518,8 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["context_reset"] = True
     if session.last_call:                     # the previous call's usage, sent once
         meta["last_call"], session.last_call = session.last_call, None
+    if report_time and session.last_choice:   # the previous Chooser call's wall time, sent once (the time tax)
+        meta["last_choice"], session.last_choice = session.last_choice, None
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -563,6 +566,8 @@ class ChooserClient:
         self._failures_to_open, self._open_seconds = failures_to_open, open_seconds
         self.last_error = None
         self.last_latency_ms = None
+        self.last_status = None     # the last choose(): its HTTP status, 0 when no answer came, None when not sent
+        self.reports_time = False   # the server takes metadata.last_choice (its answers carry server_ms)
 
     def _conn(self):
         c = getattr(self._local, "conn", None)
@@ -629,8 +634,10 @@ class ChooserClient:
             return None
 
     def choose(self, payload):
+        self.last_status = None
         if time.time() < self._open_until:
             return None
+        self.last_status = 0
         data = json.dumps(payload, separators=(",", ":"), default=str).encode()
         headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json",
                    "User-Agent": CLIENT}
@@ -642,6 +649,7 @@ class ChooserClient:
                 r = c.getresponse()
                 raw = r.read()
                 self.last_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+                self.last_status = r.status
                 if r.status != 200:
                     self.last_error = f"HTTP {r.status}: {raw[:200].decode('utf-8', 'replace')}"
                     if r.status in (401, 403):  # a bad key will not fix itself: back off for longer
@@ -650,7 +658,10 @@ class ChooserClient:
                     return None
                 self._fails = 0
                 self.last_error = None
-                return json.loads(raw)
+                out = json.loads(raw)
+                if isinstance(out, dict) and "server_ms" in out:
+                    self.reports_time = True
+                return out
             except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
                 self._drop()
                 if attempt == 2:
@@ -695,6 +706,8 @@ class Ledger:
         self.baseline = 0.0       # the same tokens at the default model's prices
         self.expected_saved = 0.0
         self.by_model = {}
+        self.chooser_ms = 0.0     # the time tax: wall time spent asking the Chooser (request building and round trip)
+        self.chooser_calls = 0
 
     @property
     def saved(self):
@@ -704,7 +717,8 @@ class Ledger:
         return {"calls": self.calls, "chosen": self.chosen, "switches": self.switches, "spent_usd": round(self.spent, 6),
                 "baseline_usd": round(self.baseline, 6), "saved_usd": round(self.saved, 6),
                 "saved_percent": round(100 * self.saved / self.baseline, 1) if self.baseline > 0 else None,
-                "expected_saved_usd": round(self.expected_saved, 6), "by_model": dict(self.by_model)}
+                "expected_saved_usd": round(self.expected_saved, 6), "by_model": dict(self.by_model),
+                "chooser_ms": round(self.chooser_ms, 1), "chooser_calls": self.chooser_calls}
 
 
 MAX_MODEL_CACHES = 16          # the server accepts at most this many entries in metadata.model_caches
@@ -722,6 +736,7 @@ class Session:
         self.last_input_estimate = None  # this plugin's own count of the last request, to notice a compaction
         self.growth_avg = None           # running average of what each call added to the conversation (tokens)
         self.last_call = None            # the last call's usage against the estimates, for the next request
+        self.last_choice = None          # the last Chooser call's id and wall time, for the next request (the time tax)
         self.last_decision = None
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that

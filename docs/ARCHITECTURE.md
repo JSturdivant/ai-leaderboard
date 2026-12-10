@@ -58,9 +58,9 @@ model is the mode's `default_model` for the Auto-Chooser (`tenants._default_mode
 
 ```
 picks (ranked, re-scored per workspace) ──► router.update ──► route per alias: model + ordered fallbacks + reason
-                                              │  auto: the top pick, switching as soon as the #1 fit changes
-                                              │        (no switch threshold; routes stored with the retired min_gain are
-                                              │        recomputed before they are served: router.needs_update)
+                                              │  auto: the top pick (highest best-fit score), switching as soon as the
+                                              │        #1 changes (no switch threshold; routes stored with the retired
+                                              │        min_gain are recomputed before they are served: router.needs_update)
                                               │  pinned: one model, still scored
                                               └► pick_history(kind='route'), webhook route.changed
 

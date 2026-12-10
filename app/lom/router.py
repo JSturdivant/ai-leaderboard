@@ -6,7 +6,8 @@ with a stored OpenRouter key, has been retired, and no provider keys are stored)
 A route always serves its mode's Best fit model (the #1 fit the Modes card shows), so the alias, the Auto-Chooser's
 default model for the mode and the card never disagree:
 
-* auto   (default) the top pick, switching as soon as the #1 fit changes (there is no switch threshold);
+* auto   (default) the top pick: the best fit (inside the price limit, ranked by the best-fit score that weighs fit,
+         cost and latency by the mode's priorities), switching as soon as the #1 changes (there is no switch threshold);
 * pinned always use one model, an explicit override (it is still scored, so you can see what you are missing).
 
 Each route carries ordered fallbacks: the next-best distinct models, for the caller to try in order; resolving a
@@ -127,6 +128,7 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
         cfg = effective_config(ws, cfgs.get(alias))
         cands = _distinct(p, by)
         old = prev.get(alias) or {}
+        score_of = p.get("score_of") or p.get("fit_of") or {}
         model, reason = _choose(cfg, cands, old, by)
         deal = (((deal_impact or {}).get(alias) or {}).get("driven") or {}).get(model) if cfg["mode"] == "auto" else None
         if deal:
@@ -139,6 +141,7 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
             "since": old.get("since") if old.get("model") == model and old.get("since") else now,
             "fallbacks": fallbacks, "pool": [c for c in cands if c != model][:POOL],
             "fit_of": {c: (p.get("fit_of") or {}).get(c) for c in ([model] if model else []) + cands[:POOL]},
+            "score": score_of.get(model), "score_of": {c: score_of.get(c) for c in ([model] if model else []) + cands[:POOL]},
             "eligible": p.get("n", 0),
             "deal": deal["deal"] if deal else None,
         }
@@ -174,7 +177,7 @@ def resolve(ws, alias, snap, needs=None):
     return {
         "alias": key, "model": primary, "mode": r["mode"], "reason": r["reason"] if primary == r["model"] else
         (f"route {r['model']} cannot serve this request ({needs_text(needs)}); using the next fallback" if r["model"] else r["reason"]),
-        "fit": fit_of.get(primary), "since": r["since"], "top_pick": r.get("top_pick"),
+        "fit": fit_of.get(primary), "score": (r.get("score_of") or {}).get(primary), "since": r["since"], "top_pick": r.get("top_pick"),
         "details": model_brief(by[primary], fit_of.get(primary)) if primary in by else None,
         "fallbacks": [model_brief(by[m], fit_of.get(m)) for m in rest if m in by],
         "version": ver, "ttl_seconds": TTL, "generated_at": snap["generated_at"],

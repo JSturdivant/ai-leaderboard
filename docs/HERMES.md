@@ -195,7 +195,7 @@ cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 ```
-League of Models Chooser v1.7.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.8.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -472,6 +472,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `context_reset` | `true` on the call after the agent compacted its history (the prompt shrank). Send `cached_tokens` = the fixed prefix (system prompt + tool schemas), the only part any cache can still serve. The prefix is then not raised to an older cache size, other models' caches of the longer conversation are ignored, and the switch bar is `min_switch_gain` even mid tool loop. Inferred when `cached_tokens` exceeds 1.5 × `prefix_tokens` (the provider's count against the client's estimate, so the margin is wide). The plugin sets it. |
 | `composition` | What the whole request is made of, measured by the client (the server only sees a trimmed window): `system`, `tools`, `history`, `ask`, `tool_results` (tokens), `tools_count`, `tools_called` (names of the tools called this turn, at most 50; never arguments), `images`, `added_tokens` (what this call added to the last one), `added_tokens_avg` (running average: the growth per call over the horizon). Missing categories are estimated; a total more than 5 % off `input_tokens` is scaled to it. The response's `context` block prices each part. The plugin sends it from 1.7. |
 | `last_call` | The usage of the session's previous call, sent once with the next request: `model` (the id that served it), `estimated_input_tokens` (the client's own estimate of that request), `prompt_tokens`, `output_tokens`, `reasoning_tokens` (as the provider billed them), `predicted_reasoning_tokens` (the decision's `reasoning.expected_tokens_base`, when that decision's model served the call), `reasoning_effort`. Token counts and the model id only. The workspace learns from it how each vendor's tokenizer counts against the estimate and how much each model thinks against the prediction ([CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md) §4, "Calibration"); the public beta key learns nothing. The plugin sends it from 1.7. |
+| `last_choice` | The agent's own time on its previous Chooser call, sent once with the next request: `id` (the answer's `id`; absent when that call got no answer: a timeout, a dropped connection, an HTTP error other than `400`) and `ms` (wall time: building the request and the round trip, 0–600,000). It goes on that call's log row (`client_ms`), or, without an id, on this one (`failed_ms`), and feeds the report's [time tax](CHOOSER_REPORT.md#the-time-tax). Send it only to a server whose answers carry `server_ms`: older servers reject the field. The plugin sends it from 1.8. |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -551,7 +552,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
   "assumptions": {"input_tokens": 3207, "output_tokens": 800, "conversation": {"prefix_tokens": 3190, "…": "…"}},
   "market_data_at": "2026-12-04T09:30:00Z",
   "triage_cached": false,
-  "took_ms": 3.25
+  "took_ms": 3.25,
+  "server_ms": 4.1
 }
 ```
 
@@ -576,6 +578,7 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `context` | What the call is made of, priced on the chosen model: per part (system prompt, tool schemas, history, ask, tool results) its tokens, share, cached tokens and cost; the answer and thinking; the chosen model's window (`utilization` now and at the horizon, `free`, `pressure_points` lost for a window that fills up); `growth_per_call`; and `evidence_share`, how much the ask, the conversation, the tool loop and the standing instructions counted in the triage. `source` says whether the client measured it (`metadata.composition`) or the Chooser estimated it. |
 | `calculation` | What the math came to, for every decision (also `none`): `conclusion` in plain words (why this model won and by how much, or why staying beats switching, or why nothing passed), `ranking` (the models compared: chosen, current, next best, each with its score, quality, cost of this call, cost relative to staying and its weighted points by factor), `margin` (over the runner-up, with the points by factor; for choices), `weights` (and their basis), `quality` (the bar for this ask, the floor, what was chosen) and `filters` (candidates scored, what was excluded and why). |
 | `switching` | `null` without an incumbent. Otherwise the stay-vs-switch decision with its `ledger` in dollars: context cost staying (cache reads) vs porting (`transport_usd`), each call's cost, `return_usd`, `net_usd`, quality vs target and floor, and the weighted score parts against the threshold; `ledger.summary` is the same in words (also in `reason`). |
+| `id`, `took_ms`, `server_ms` | The answer's id (`cho_…`, for `metadata.last_choice`), the decision's own time and the server's whole time on the request, in milliseconds. `server_ms` also tells a client that the server takes `metadata.last_choice`. |
 | `fit` | How the performance mix and the sufficiency bar were set: `mix_basis` (`blend`, `triage` or `request`), `weights_basis` (`tradeoff`, `weights`, `mode` or `auto`), and `sufficiency` (`required_share`, `target`, `chosen_performance`, `meets_target`, `best_performance`, `savings_vs_best_usd`). The formulas are in [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 
 **Errors:** `400` names the bad field, including an unknown `profile` (`{"error": "constraints.providers: …", "field": "constraints.providers"}`). `401`:
@@ -652,7 +655,8 @@ model stays the same. Set `options.reasoning_effort: off` to leave Hermes' own s
 Every `/v1/choose` call made with a workspace key, a signed-in session or on a self-hosted instance is written to
 that workspace's Chooser log. The log stores the request body as received, the full answer, the status (errors
 included), the agent, session id and profile, and summary columns (decision, model, provider, reasoning level, task,
-expected and saved USD, decision time, the triage's task type, confidence, complexity score, context dependence and
+expected and saved USD, decision time, the server's and the agent's time on the call (the agent's arrives with its next
+request, `metadata.last_choice`) and the call's place in its turn, the triage's task type, confidence, complexity score, context dependence and
 weight, and the switch ledger's transport cost and net), plus the mode the call ran under and the constraints that
 were enforced after the mode merge; the table shows both as their own columns. Each expanded row shows the ask that was triaged, its task
 types and complexity drivers, how much the conversation counted and why, and then the conclusions of the calculation
@@ -748,7 +752,8 @@ For each call, the plugin sends:
 * tool names and the first 300 characters of their descriptions, never parameters or schemas;
 * for the assistant's tool calls in that window, the tool's name only (1.7+), never its arguments;
 * token counts, including the composition (tokens per part of the request, the number of tools, the names of the
-  tools called this turn, the image count; 1.7+) and the previous call's billed token counts (`last_call`, 1.7+),
+  tools called this turn, the image count; 1.7+), the previous call's billed token counts (`last_call`, 1.7+) and the
+  previous Chooser call's id and wall time (`last_choice`, 1.8+),
   the session id, the incumbent and default model ids, the cache age, the session spend, and your
   preferences (constraints, weights, profile name, options).
 
