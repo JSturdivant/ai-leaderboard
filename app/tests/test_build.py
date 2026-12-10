@@ -5,10 +5,10 @@ import copy
 import unittest
 from unittest import mock
 
-from modelfit import build as B
-from modelfit import picks
-from modelfit.scoring import median as sc_median
-from modelfit.weights import merge_alias
+from lom import build as B
+from lom import picks
+from lom.scoring import median as sc_median
+from lom.weights import merge_alias
 
 NOW = time.mktime((2026, 11, 16, 12, 0, 0, 0, 0, 0))
 TS = NOW - 20 * 86400

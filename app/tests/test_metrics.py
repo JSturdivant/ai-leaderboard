@@ -1,7 +1,7 @@
 import unittest
 
-from modelfit.metrics import METRICS, SOURCE_LABELS
-from modelfit.sources import arena
+from lom.metrics import METRICS, SOURCE_LABELS
+from lom.sources import arena
 
 
 class MetricCatalogueTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class MetricCatalogueTests(unittest.TestCase):
 
     def test_every_dimension_is_explained(self):
         import json
-        from modelfit import CONFIG_PATH
+        from lom import CONFIG_PATH
         for key, cat in json.loads(CONFIG_PATH.read_text())["categories"].items():
             self.assertTrue(cat.get("explain"), key)
 
@@ -23,7 +23,7 @@ class MetricCatalogueTests(unittest.TestCase):
 
     def test_config_only_references_known_metrics(self):
         import json
-        from modelfit import CONFIG_PATH
+        from lom import CONFIG_PATH
         cfg = json.loads(CONFIG_PATH.read_text())
         for cat in cfg["categories"].values():
             for k in cat["metrics"]:

@@ -7,7 +7,7 @@ today's. Everything is public (no account, no plan gate) and served in both self
 import datetime as dt
 from html import escape as esc
 
-from modelfit.league import BLOG, card, shell
+from lom.league import BLOG, card, shell
 
 MODEL_PREFIX = "spotlight-"
 SPOTLIGHTS = 12          # how many top models get their own page

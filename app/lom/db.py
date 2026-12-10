@@ -135,6 +135,21 @@ MIGRATIONS = [
     ALTER TABLE sessions ADD COLUMN last_seen_at REAL;
     CREATE INDEX sessions_user ON sessions(user_id);
     """,
+    # 6: the Chooser log shows its triage (ask-first: how much the conversation counted) and its switch math in dollars
+    """
+    ALTER TABLE chooser_log ADD COLUMN task_type TEXT;
+    ALTER TABLE chooser_log ADD COLUMN confidence REAL;
+    ALTER TABLE chooser_log ADD COLUMN complexity_score REAL;
+    ALTER TABLE chooser_log ADD COLUMN dependence TEXT;
+    ALTER TABLE chooser_log ADD COLUMN context_weight REAL;
+    ALTER TABLE chooser_log ADD COLUMN transport_usd REAL;
+    ALTER TABLE chooser_log ADD COLUMN switch_net_usd REAL;
+    """,
+    # 7: the Chooser log shows each call's mode and the constraints that were enforced (after the mode merge)
+    """
+    ALTER TABLE chooser_log ADD COLUMN mode_name TEXT;
+    ALTER TABLE chooser_log ADD COLUMN constraints TEXT;
+    """,
 ]
 
 _local = threading.local()

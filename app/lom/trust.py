@@ -1,16 +1,16 @@
 """Public trust pages: Terms, Privacy, Security and a live Status page.
 
 Served at /terms, /privacy, /security and /status in both modes (the status JSON is /api/public/status).
-The legal pages are plain-language drafts: have counsel review them, and set MODELFIT_CONTACT_EMAIL, before relying
+The legal pages are plain-language drafts: have counsel review them, and set LOM_CONTACT_EMAIL, before relying
 on them. Every claim on the Security page is a fact about this codebase; keep it that way when the code changes.
 """
 
 import time
 from html import escape as esc
 
-from modelfit import LATEST, league, settings
-from modelfit.sources import SOURCES
-from modelfit.store import disabled_sources, interval_seconds, load_config, load_status
+from lom import LATEST, league, settings
+from lom.sources import SOURCES
+from lom.store import disabled_sources, interval_seconds, load_config, load_status
 
 UPDATED = "December 6, 2026"
 

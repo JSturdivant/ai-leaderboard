@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from modelfit import db, picks, plans, recommend, tenants
+from lom import db, picks, plans, recommend, tenants
 from tests import helpers
 
 
@@ -106,6 +106,7 @@ class WorkspaceTests(unittest.TestCase):
         tenants.save_tuning(ws, {}, {"Cheap": 0.2})
         self.assertEqual(tenants.get_settings("ws_a")[0]["caps"], {"Cheap": 0.2})
 
+    @helpers.capped_free
     def test_add_remove_aliases_and_the_plan_limit(self):
         tenants.add_alias(self.ws, None, preset="Free")
         tenants.add_alias(self.ws, "Summarizer", {"weights": {"coding": 1}, "max_cost": 0.5})

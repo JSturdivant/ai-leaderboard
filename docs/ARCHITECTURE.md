@@ -1,6 +1,6 @@
 # Architecture
 
-Modelfit is one Python codebase (standard library only) that runs in two modes:
+League of Models is one Python codebase (standard library only) that runs in two modes:
 
 | Mode | Who | Auth | Plans | Storage |
 |---|---|---|---|---|
@@ -66,11 +66,11 @@ GET /v1/routes/{alias}?tools=1&context=N ──► serving_chain(route, needs): 
                                               the request (tool calls, context); the customer calls the model
 GET /v1/aliases/config[?format=env]       ──► every route as one downloadable document (aliasconfig.py), ETag'd
 POST /mcp (JSON-RPC, Bearer key)          ──► MCP tools/resources over the same config (mcp.py); stdio clients use
-                                              web/downloads/modelfit_mcp.py, a stdlib bridge to this endpoint
+                                              web/downloads/lom_mcp.py, a stdlib bridge to this endpoint
 ```
 
 * **No proxying, no provider keys.** League of Models recommends; customers call models with their own keys, pay
-  providers directly, and Modelfit carries no token cost, credit risk or credential. The OpenAI-compatible gateway
+  providers directly, and League of Models carries no token cost, credit risk or credential. The OpenAI-compatible gateway
   that forwarded requests with a stored OpenRouter key is retired: `POST /v1/chat/completions` answers 410
   `gateway_retired`, and migration 3 deletes every stored provider key.
 * **Hot path cost:** one SQLite read of the route row + the snapshot already in memory; no scoring per request.
@@ -78,7 +78,7 @@ POST /mcp (JSON-RPC, Bearer key)          ──► MCP tools/resources over the
 ## The Chooser (`/v1/choose`)
 
 A per-call decision for agents (`chooser.py`; `/v1/select` is the original name). The Hermes plugin
-(`integrations/hermes/modelfit-chooser/`) asks before every LLM call and applies the answer itself.
+(`integrations/hermes/lom-chooser/`) asks before every LLM call and applies the answer itself.
 
 ```
 POST /v1/choose {messages, tools, tokens, incumbent, constraints, weights | profile, options}
@@ -117,8 +117,8 @@ body (prompt? messages? task? weights? limits? filters?)
   OpenRouter only returns measured latency/throughput to authenticated callers, so latency is an estimate today
   (labelled `basis: "estimated"`); the collector already captures the measured fields for when a key is configured.
 * **Auth:** a workspace API key (metered on the plan's API quota), a signed-in session, or the shared public beta key
-  (`MODELFIT_BETA_KEY`, default `mf_beta_public`): 30/min and `MODELFIT_BETA_DAILY` (1,000)/day per IP, counted in
-  `usage` under `beta:<ip>`. `MODELFIT_BETA=0` turns it off. Self-hosted: no key from allowed hosts.
+  (`LOM_BETA_KEY`, default `mf_beta_public`): 30/min and `LOM_BETA_DAILY` (1,000)/day per IP, counted in
+  `usage` under `beta:<ip>`. `LOM_BETA=0` turns it off. Self-hosted: no key from allowed hosts.
 * **Cache-aware switching** (`convcost.py`): every channel now carries cached-read / cache-write prices and long-context
   tiers from the provider's published pricing (OpenRouter endpoints, LiteLLM). With `current_model` + a conversation,
   each candidate is simulated turn by turn over `cache.expected_turns`: the current model reads its warm prefix
@@ -129,7 +129,7 @@ body (prompt? messages? task? weights? limits? filters?)
 * **Cost:** a ranking is a pass over ~350 snapshot rows (1–3 ms; ~90 ms with a 30k-token conversation to tokenise);
   no network, no database writes besides metering.
 
-## Modules (`app/modelfit/`)
+## Modules (`app/lom/`)
 
 | Module | Responsibility |
 |---|---|
@@ -137,7 +137,7 @@ body (prompt? messages? task? weights? limits? filters?)
 | `picks.py` | alias fit and top-3 picks from a snapshot |
 | `recommend.py` | the recommendations payload (`/v1/recommendations`, webhooks) and change detection |
 | `weights.py` | validation of tuning overlays and alias definitions; reads a legacy `weights.json` once |
-| `settings.py` | environment configuration; refuses insecure settings when `MODELFIT_ENV=production` |
+| `settings.py` | environment configuration; refuses insecure settings when `LOM_ENV=production` |
 | `db.py` | SQLite (WAL), append-only migrations, usage metering, audit/events |
 | `auth.py` | scrypt passwords, HMAC'd session tokens and API keys |
 | `plans.py` | **the** source of truth for plans, limits and feature flags |
@@ -177,7 +177,7 @@ Settings are JSON in one row per workspace with a monotonically increasing `vers
 ## Security
 
 * Sessions: 256-bit tokens, HttpOnly + SameSite=Lax (+ Secure behind https); only an HMAC is stored.
-* CSRF: every write needs `X-Requested-With: modelfit` (cross-site forms cannot send it) and an allowed `Origin`.
+* CSRF: every write needs `X-Requested-With: lom` (cross-site forms cannot send it) and an allowed `Origin`.
 * DNS rebinding: requests must carry an allowed `Host`.
 * CSP `default-src 'self'` (no third-party scripts, fonts are self-hosted), `frame-ancestors 'none'`, HSTS on https.
 * Webhooks: HMAC-SHA256 signed with a per-workspace secret; in the cloud only to public https addresses.
@@ -190,10 +190,10 @@ Settings are JSON in one row per workspace with a monotonically increasing `vers
 Today (one instance, fine to thousands of workspaces):
 
 ```
-Internet ─► Caddy / Fly / Render (TLS) ─► docker: python3 server.py (MODELFIT_MODE=cloud) ─► /data volume (SQLite, snapshot)
+Internet ─► Caddy / Fly / Render (TLS) ─► docker: python3 server.py (LOM_MODE=cloud) ─► /data volume (SQLite, snapshot)
 ```
 
-`docker build -t modelfit . && docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit`
+`docker build -t lom . && docker run -p 8787:8787 --env-file .env -v lom-data:/data lom`
 
 The scheduler runs in-process; `/healthz` checks the database and snapshot.
 

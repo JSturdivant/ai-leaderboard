@@ -10,10 +10,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-log = logging.getLogger("modelfit")
+log = logging.getLogger("lom")
 
 # Generic client name on purpose: nothing about the machine or its owner is sent.
-USER_AGENT = "modelfit-collector/1.0"
+USER_AGENT = "lom-collector/1.0"
 
 
 def fetch(url, *, headers=None, timeout=60, retries=3, backoff=1.5):

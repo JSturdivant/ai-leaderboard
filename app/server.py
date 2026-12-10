@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Modelfit web server: marketing pages, the app, its JSON API and the public /v1 API.
+"""LOM web server: marketing pages, the app, its JSON API and the public /v1 API.
 
   python3 server.py                  self-hosted: http://127.0.0.1:8787, no sign-in, data refreshed in the background
   python3 server.py --open           ...and open it in your browser
-  MODELFIT_MODE=cloud python3 server.py   the multi-tenant SaaS (accounts, plans, billing); see .env.example
+  LOM_MODE=cloud python3 server.py   the multi-tenant SaaS (accounts, plans, billing); see .env.example
   python3 server.py --no-schedule    serve whatever is in data/latest.json without refreshing
 
 Standard library only. In production run it behind a TLS-terminating proxy (see docs/ARCHITECTURE.md).
@@ -31,15 +31,15 @@ from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from modelfit import DATA_DIR, LATEST, ROOT
-from modelfit import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
-from modelfit.scheduler import Scheduler
-from modelfit.store import load_config, load_status
+from lom import DATA_DIR, LATEST, ROOT
+from lom import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
+from lom.scheduler import Scheduler
+from lom.store import load_config, load_status
 
 WEB = ROOT / "web"
 MAX_BODY = 64 * 1024
 GATEWAY_BODY = 8 * 1024 * 1024   # ranking and Chooser requests can carry whole conversations
-CSRF_HEADER = "modelfit"
+CSRF_HEADER = "lom"
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("image/svg+xml", ".svg")
@@ -94,7 +94,7 @@ def route(method, pattern, auth_=None):
 class Handler(SimpleHTTPRequestHandler):
     scheduler = None
     allowed_hosts = set()
-    server_version = "Modelfit"
+    server_version = "LOM"
     sys_version = ""
 
     def __init__(self, *a, **kw):
@@ -149,7 +149,7 @@ class Handler(SimpleHTTPRequestHandler):
         return origin is None or urlparse(origin).netloc.lower() in self.allowed_hosts
 
     def base_url(self):
-        """Our public URL for links in email: MODELFIT_BASE_URL, else the request's own host."""
+        """Our public URL for links in email: LOM_BASE_URL, else the request's own host."""
         s = settings.get()
         if s.base_url:
             return s.base_url
@@ -1217,8 +1217,8 @@ def v1_models(h, ctx):
     hdrs = metered(h, ctx)
     snap = _ensure_routes(ctx.ws, _snap_or_503(ctx.ws))
     routes, _ = router.load(ctx.ws["id"])
-    data = [{"id": alias, "object": "model", "created": int(r.get("since") or 0), "owned_by": "modelfit",
-             "modelfit": {"routes_to": r.get("model"), "mode": r.get("mode"), "fallbacks": r.get("fallbacks")}}
+    data = [{"id": alias, "object": "model", "created": int(r.get("since") or 0), "owned_by": "lom",
+             "lom": {"routes_to": r.get("model"), "mode": r.get("mode"), "fallbacks": r.get("fallbacks")}}
             for alias, r in routes.items()]
     return HTTPStatus.OK, {"object": "list", "data": data}, hdrs
 
@@ -1259,9 +1259,9 @@ def v1_alias_config(h, ctx):
     only = [a.strip() for a in (h.query.get("aliases") or "").split(",") if a.strip()] or None
     cfg = aliasconfig.build(ctx.ws, _snap_or_503(), public_base(h), only)
     etag = f'"{cfg["etag"]}-{fmt}"'
-    hdrs.update({"ETag": etag, "Cache-Control": f"private, max-age={min(router.TTL, 60)}", "X-Modelfit-Config-Version": str(cfg["version"])})
+    hdrs.update({"ETag": etag, "Cache-Control": f"private, max-age={min(router.TTL, 60)}", "X-LOM-Config-Version": str(cfg["version"])})
     if h.query.get("download") in ("1", "true", "yes"):
-        hdrs["Content-Disposition"] = f'attachment; filename="modelfit-aliases.{fmt}"'
+        hdrs["Content-Disposition"] = f'attachment; filename="lom-aliases.{fmt}"'
     if etag in [t.strip() for t in (h.headers.get("If-None-Match") or "").split(",")]:
         h.send_response(HTTPStatus.NOT_MODIFIED)
         for k, v in hdrs.items():
@@ -1387,7 +1387,7 @@ def rank_metered(h, ctx):
         if used > s.beta_daily:
             raise ApiError(HTTPStatus.TOO_MANY_REQUESTS, f"beta key: daily limit of {s.beta_daily} requests per address reached; "
                            "create a free account for your own key", signup="/signup")
-        return {"X-RateLimit-Limit": str(s.beta_daily), "X-RateLimit-Remaining": str(max(0, s.beta_daily - used)), "X-Modelfit-Beta": "true"}
+        return {"X-RateLimit-Limit": str(s.beta_daily), "X-RateLimit-Remaining": str(max(0, s.beta_daily - used)), "X-LOM-Beta": "true"}
     if ctx.via == "selfhost":
         return {"X-RateLimit-Limit": "unlimited"}
     return metered(h, ctx)
@@ -1449,7 +1449,7 @@ def v1_choose(h, ctx):
         req, sctx = chooser.parse(body, _choose_profiles(ctx), **kw)
     except chooser.ChooseError as e:
         if wsid:
-            chooserlog.record(wsid, body=body, status=400, error=f"{e.field}: {e}", via=ctx.via)
+            chooserlog.record(wsid, body=body, status=400, error=str(e) if str(e).startswith(str(e.field)) else f"{e.field}: {e}", via=ctx.via)
         raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field=e.field) from None
     snap = tenants.snapshot_for(ctx.ws)  # a workspace key chooses within that workspace's approved providers
     if not snap:
@@ -1483,17 +1483,41 @@ def v1_choose_profiles(h, ctx):
 
 # ── Chooser modes (/v1/choose/modes), the Hermes plugin download and installer ───────────
 MODES_POLL_SECONDS = 900
-PLUGIN_NAME = "modelfit-chooser"
+PLUGIN_NAME = "lom-chooser"
 PLUGIN_MIN_HERMES = "0.19"
 _plugin_cache = {"sig": None, "tar": None, "files": None}
 _plugin_lock = threading.Lock()
 
 
+def plugin_candidates():
+    """Every place the plugin source may live, in the order we try them.
+
+    $LOM_PLUGIN_DIR is a *candidate*, not an override: a deploy that sets it to a path which no longer exists must
+    not hide a plugin that is in fact deployed somewhere else, or every /v1/choose/client answers 404 while the files
+    sit right there.
+    """
+    env = os.environ.get("LOM_PLUGIN_DIR")
+    cands = [Path(env)] if env else []
+    cands += [
+        ROOT.parent / "integrations" / "hermes" / PLUGIN_NAME,   # whole repo deployed, app at <repo>/app
+        ROOT / "integrations" / "hermes" / PLUGIN_NAME,          # integrations shipped inside the app tree
+        ROOT / "plugin" / PLUGIN_NAME,
+        Path("/var/www/lom-plugin") / PLUGIN_NAME,          # EC2 layout: app at /var/www/lom, plugin beside it
+        Path("/srv/integrations/hermes") / PLUGIN_NAME,          # the Docker image's
+    ]
+    return cands
+
+
 def plugin_dir():
-    """The Hermes plugin source: $MODELFIT_PLUGIN_DIR, the repo's integrations/ (development), or the Docker image's."""
-    env = os.environ.get("MODELFIT_PLUGIN_DIR")
-    cands = [Path(env)] if env else [ROOT.parent / "integrations" / "hermes" / PLUGIN_NAME, Path("/srv/integrations/hermes") / PLUGIN_NAME]
-    return next((c for c in cands if c.is_dir()), None)
+    """The Hermes plugin source, or None. A stale $LOM_PLUGIN_DIR never counts as 'not deployed'."""
+    d = next((c for c in plugin_candidates() if c.is_dir()), None)
+    if d is None:
+        log.warning("Hermes plugin source not found; tried: %s", ", ".join(str(c) for c in plugin_candidates()))
+    return d
+
+
+PLUGIN_MISSING = (f"the Hermes plugin is not available on this server: its source is not deployed here "
+                  f"(deploy integrations/hermes/{PLUGIN_NAME} or set LOM_PLUGIN_DIR)")
 
 
 def _plugin_files(d):
@@ -1595,17 +1619,17 @@ def v1_choose_client(h, ctx):
     """Manifest of the Hermes plugin: version, tarball and per-file sha256."""
     bundle = plugin_bundle()
     if bundle is None:
-        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+        raise ApiError(HTTPStatus.NOT_FOUND, PLUGIN_MISSING)
     tar, files, version = bundle
     return {"name": PLUGIN_NAME, "version": version, "min_hermes": PLUGIN_MIN_HERMES,
             "tarball": {"url": f"/downloads/{PLUGIN_NAME}.tar.gz", "sha256": hashlib.sha256(tar).hexdigest()}, "files": files}
 
 
-@route("GET", "/downloads/modelfit-chooser.tar.gz")
+@route("GET", "/downloads/lom-chooser.tar.gz")
 def download_plugin(h, ctx):
     bundle = plugin_bundle()
     if bundle is None:
-        raise ApiError(HTTPStatus.NOT_FOUND, "the Hermes plugin is not available on this server")
+        raise ApiError(HTTPStatus.NOT_FOUND, PLUGIN_MISSING)
     h._bytes(bundle[0], "application/gzip")
     return None
 
@@ -1666,7 +1690,7 @@ def install_hermes(h, ctx):
         msg = "echo 'The Hermes installer is not available on this server yet.' >&2\nexit 1\n"
         h._bytes(msg.encode(), "text/x-shellscript; charset=utf-8", HTTPStatus.NOT_FOUND)
         return None
-    h._bytes(script.replace("__MODELFIT_BASE_URL__", public_base(h)).encode(), "text/x-shellscript; charset=utf-8")
+    h._bytes(script.replace("__LOM_BASE_URL__", public_base(h)).encode(), "text/x-shellscript; charset=utf-8")
     return None
 
 
@@ -1778,7 +1802,7 @@ def main():
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     shown = "localhost" if args.host in ("0.0.0.0", "127.0.0.1") else args.host
     url = f"http://{shown}:{args.port}/"
-    log.info("Modelfit (%s mode%s) on %s", s.mode, ", dev billing" if s.dev_billing else "", url)
+    log.info("LOM (%s mode%s) on %s", s.mode, ", dev billing" if s.dev_billing else "", url)
     if not LATEST.exists() and Handler.scheduler:
         log.info("First run: collecting market data (about 20 seconds); the page fills in when it is ready.")
     if args.open:

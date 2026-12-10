@@ -10,12 +10,15 @@ PLANS = {
     "free": {
         "label": "Free", "tagline": "For individuals exploring models",
         "price": {"month": 0, "year": 0},
-        "limits": {"aliases": 5, "api_keys": 2, "api_requests_per_day": 1_000, "fallbacks": 3,
-                   "members": 1, "history_days": 30},
-        "features": {"routing_controls": False, "custom_weights": True, "custom_aliases": True, "webhooks": False, "csv_export": True,
+        # TEMPORARY: Free is uncapped until billing is enabled. Restore the old caps (aliases 5, api_keys 2,
+        # api_requests_per_day 1_000, fallbacks 3, members 1, history_days 30) when Stripe goes live.
+        "limits": {"aliases": UNLIMITED, "api_keys": UNLIMITED, "api_requests_per_day": UNLIMITED, "fallbacks": UNLIMITED,
+                   "members": UNLIMITED, "history_days": UNLIMITED},
+        # TEMPORARY (with the limits above): routing controls and webhooks are open on Free so nothing blocks saving a mode.
+        "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
                      "pick_history": True, "team": False, "priority_support": False, "audit_export": False},
-        "highlights": ["Live price × benchmark matrix", "Up to 5 model aliases", "Stable routes + 3 fallbacks per alias",
-                       "1,000 API and Chooser requests / day", "Custom weights, CSV export, 30-day history"],
+        "highlights": ["Live price × benchmark matrix", "Unlimited model aliases", "Stable routes + fallbacks per alias",
+                       "Unlimited API and Chooser requests", "Custom weights, CSV export, full history"],
     },
     "pro": {
         "label": "Pro", "tagline": "For builders routing real traffic", "popular": True,

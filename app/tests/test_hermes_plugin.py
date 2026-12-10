@@ -1,4 +1,4 @@
-"""The Hermes Agent plugin (integrations/hermes/modelfit-chooser): payloads, decisions, reasoning, profiles and session
+"""The Hermes Agent plugin (integrations/hermes/lom-chooser): payloads, decisions, reasoning, profiles and session
 preferences, fail-open, savings, end to end."""
 
 import hashlib
@@ -19,11 +19,11 @@ from unittest import mock
 
 from tests.test_server import ServerCase
 
-PLUGIN_DIR = Path(__file__).resolve().parents[2] / "integrations" / "hermes" / "modelfit-chooser"
+PLUGIN_DIR = Path(__file__).resolve().parents[2] / "integrations" / "hermes" / "lom-chooser"
 
 
 def load_plugin():
-    name = "modelfit_chooser_under_test"  # a top-level package, as Hermes imports it under hermes_plugins.*
+    name = "lom_chooser_under_test"  # a top-level package, as Hermes imports it under hermes_plugins.*
     spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -93,7 +93,7 @@ KW = {"model": "anthropic/claude-opus-5.5", "provider": "openrouter", "api_mode"
 
 class PluginUnitTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = plugin.configure(rc.Config({}, env={"MODELFIT_API_KEY": "mf_test"}))
+        self.cfg = plugin.configure(rc.Config({}, env={"LOM_API_KEY": "mf_test"}))
 
     def stub(self, *decisions):
         plugin._state["client"] = StubClient(decisions)
@@ -106,7 +106,7 @@ class PluginUnitTests(unittest.TestCase):
         self.assertTrue({"post_api_request", "on_session_end", "on_session_reset"} <= set(ctx.hooks))
         self.assertIn("chooser", ctx.commands)
         self.assertTrue(Path(ctx.skills["model-chooser"]).exists())
-        self.assertEqual(ctx.tools["chooser_preferences"]["toolset"], "modelfit-chooser")
+        self.assertEqual(ctx.tools["chooser_preferences"]["toolset"], "lom-chooser")
 
     def test_payload_is_compact_and_counts_the_whole_request(self):
         msgs = [{"role": "system", "content": "S" * 50_000}] + [{"role": "user" if i % 2 else "assistant", "content": "w" * 9000}
@@ -163,7 +163,7 @@ class PluginUnitTests(unittest.TestCase):
     def test_no_key_or_off_passes_through(self):
         plugin.configure(rc.Config({}, env={}))
         self.assertIsNone(plugin.on_llm_request(request=dict(REQ), **KW))
-        plugin.configure(rc.Config({"mode": "off"}, env={"MODELFIT_API_KEY": "k"}))
+        plugin.configure(rc.Config({"mode": "off"}, env={"LOM_API_KEY": "k"}))
         self.assertIsNone(plugin.on_llm_request(request=dict(REQ), **KW))
 
     def test_once_per_turn_mode_reuses_the_turn_decision(self):
@@ -191,6 +191,85 @@ class PluginUnitTests(unittest.TestCase):
         plugin.on_session_end(session_id="s1")
         self.assertEqual(plugin._state["sessions"].get("s1").ledger.calls, 0)
 
+    def test_the_session_remembers_each_models_cache_for_a_return_trip(self):
+        self.stub(decision("coder/pro"), decision("small/coder"), decision("coder/pro"))
+        usage = lambda n: {"usage": {"prompt_tokens": n, "output_tokens": 50}}
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r1", response=usage(80_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        plugin.on_post_api_request(session_id="s1", api_request_id="r2", response=usage(81_000))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)
+        p = plugin._state["client"].payloads[2]
+        self.assertEqual(p["incumbent"]["model"], "small/coder")
+        self.assertEqual(p["metadata"]["cached_tokens"], 81_000)
+        caches = p["metadata"]["model_caches"]                       # coder/pro still holds the first 80k
+        self.assertEqual([(c["model"], c["cached_tokens"]) for c in caches], [("coder/pro", 80_000)])
+        self.assertEqual(caches[0]["provider"], "FastHost")
+        self.assertLess(caches[0]["seconds_since_last_request"], 5)
+
+    def test_model_caches_are_bounded_and_forgotten(self):
+        s, now = rc.Session("x"), 1_000_000.0
+        for i in range(rc.MAX_MODEL_CACHES + 4):
+            s.note_cache(f"v/m{i}", 1000 + i, now=now)
+        self.assertEqual(len(s.caches), rc.MAX_MODEL_CACHES)
+        self.assertEqual(s.model_caches(now=now)[0]["model"], f"v/m{rc.MAX_MODEL_CACHES + 3}")   # newest first
+        self.assertEqual(s.model_caches(now=now + rc.CACHE_MEMORY_SECONDS + 1), [])
+        s.note_cache("native-id-without-vendor", 5000, now=now)
+        self.assertNotIn("native-id-without-vendor", [c["model"] for c in s.model_caches(now=now)])
+        s.note_cache("v/after-compression", 300, now=now)            # the prompt shrank: older prefixes are gone
+        self.assertEqual(list(s.caches), ["v/after-compression"])
+
+    def test_trimmed_messages_keep_the_ask_through_a_long_tool_loop(self):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "fix the flaky retry test"}]
+        for i in range(40):
+            msgs += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function",
+                                                                          "function": {"name": "terminal", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": "ok " * 50}]
+        out = rc.trim_messages(msgs)
+        self.assertIn({"role": "user", "content": "fix the flaky retry test"}, [{k: m[k] for k in ("role", "content")} for m in out])
+        self.assertLessEqual(len(out), 1 + rc.TRIAGE_MESSAGES + 1)
+
+    def test_a_call_rewritten_onto_claude_gets_the_cache_breakpoints_hermes_left_off(self):
+        req = dict(REQ, model="z-ai/glm-5", messages=REQ["messages"] + [{"role": "assistant", "content": "ok"},
+                                                                         {"role": "user", "content": "now the tests"}])
+        new = rc.apply_decision(self.cfg, req, decision("anthropic/claude-sonnet-5"), "openrouter")
+        marked = [m for m in new["messages"] if isinstance(m["content"], list) and "cache_control" in m["content"][-1]]
+        self.assertEqual(len(marked), 4)                                   # system + last 3
+        self.assertEqual(new["messages"][0]["content"][0]["text"], "You are Hermes.")
+        self.assertIsInstance(req["messages"][0]["content"], str)          # the original is untouched
+        again = rc.apply_decision(self.cfg, new, decision("anthropic/claude-haiku-5"), "openrouter")
+        self.assertEqual(again["messages"], new["messages"])                # already marked: left alone
+        plain = rc.apply_decision(self.cfg, req, decision("openai/gpt-5.5"), "openrouter")
+        self.assertFalse(rc.has_cache_markers(plain["messages"]))           # caches on its own
+        self.assertTrue(rc.needs_cache_markers("qwen/qwen3.5-max", "nous"))
+        self.assertFalse(rc.needs_cache_markers("qwen/qwen3.5-max", "openrouter"))
+
+    def test_the_switch_goes_through_hermes_when_it_offers_one(self):
+        calls = []
+        plugin._state["ctx"] = type("Ctx", (), {"switch_model": lambda self, **kw: calls.append(kw) or True})()
+        try:
+            cl = self.stub(decision("coder/pro"), decision("coder/pro", kind="stay"))
+            out = plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+            self.assertEqual(out["request"]["model"], "coder/pro")            # this call's request is already built
+            self.assertEqual(calls, [{"session_id": "s1", "model": "coder/pro", "provider": "openrouter", "scope": "session"}])
+            plugin.on_post_api_request(session_id="s1", api_request_id="r1", response={"usage": {"prompt_tokens": 900}})
+            # Hermes now builds the request for coder/pro itself; the savings baseline stays its configured model
+            self.assertIsNone(plugin.on_llm_request(request=dict(REQ, model="coder/pro"), api_call_count=1,
+                                                    api_request_id="r2", **{**KW, "model": "coder/pro"}))
+            self.assertEqual(cl.payloads[1]["default_model"], "anthropic/claude-opus-5.5")
+            self.assertEqual(len(calls), 1)
+        finally:
+            plugin._state["ctx"] = None
+
+    def test_without_a_hermes_switch_api_the_call_is_rewritten_in_place(self):
+        plugin._state["ctx"] = FakeCtx()                                   # Hermes 0.19: no switch_model
+        try:
+            self.stub(decision("coder/pro"))
+            out = plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+            self.assertEqual(out["request"]["model"], "coder/pro")
+        finally:
+            plugin._state["ctx"] = None
+
     def test_pin_upstream_on_openrouter(self):
         self.cfg.pin_upstream = True
         new = rc.apply_decision(self.cfg, dict(REQ), decision("coder/pro"), "openrouter")
@@ -198,9 +277,9 @@ class PluginUnitTests(unittest.TestCase):
 
     def test_env_overrides_config(self):
         c = rc.Config({"mode": "advise", "providers": ["nous"], "constraints": {"max_cost_per_request": 1}},
-                      env={"MODELFIT_API_KEY": "k", "MODELFIT_CHOOSER_MODE": "apply", "MODELFIT_CHOOSER_PROVIDERS": "openrouter,nous",
-                           "MODELFIT_CHOOSER_DENY_MODELS": "a/b", "MODELFIT_ROUTER_SESSION_BUDGET_USD": "3",
-                           "MODELFIT_CHOOSER_REASONING": "low"})
+                      env={"LOM_API_KEY": "k", "LOM_CHOOSER_MODE": "apply", "LOM_CHOOSER_PROVIDERS": "openrouter,nous",
+                           "LOM_CHOOSER_DENY_MODELS": "a/b", "LOM_ROUTER_SESSION_BUDGET_USD": "3",
+                           "LOM_CHOOSER_REASONING": "low"})
         self.assertEqual((c.mode, c.providers), ("apply", ["openrouter", "nous"]))
         self.assertEqual(c.constraints, {"max_cost_per_request": 1, "exclude_models": ["a/b"], "session_budget_usd": 3.0})
         self.assertEqual(c.options["reasoning_effort"], "low")
@@ -212,7 +291,7 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         self.cfg = plugin.configure(rc.Config({"constraints": {"max_cost_per_request": 0.05, "exclude_countries": ["CN"]},
                                                "providers": ["openrouter", "nous"],
                                                "profiles": {"frugal": {"weights": {"cost": 0.8}, "options": {"max_reasoning_effort": "low"}}}},
-                                              env={"MODELFIT_API_KEY": "mf_test"}))
+                                              env={"LOM_API_KEY": "mf_test"}))
 
     def stub(self, *decisions):
         plugin._state["client"] = StubClient(decisions)
@@ -260,7 +339,7 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         shown = plugin.handle_command("show")
         self.assertIn("profile 'frugal'", shown)
         self.assertIn("cost=0.6 *", shown)
-        self.assertIn("cleared weights.cost", plugin.handle_command("unset weights.cost"))
+        self.assertIn("removed weights.cost (back to 0.8)", plugin.handle_command("unset weights.cost"))   # the profile's again
         self.assertIn("back to the 'default' profile", plugin.handle_command("clear"))
         self.assertFalse(plugin._state["sessions"].get("s1").has_prefs())
 
@@ -282,6 +361,126 @@ class ReasoningAndPreferenceTests(unittest.TestCase):
         plugin.handle_command("set weights.cost=0.9")
         plugin.on_session_end(session_id="s9")
         self.assertFalse(plugin._state["sessions"].get("s9").has_prefs())
+
+    def test_session_preferences_survive_hermes_loading_the_plugin_again(self):
+        """Hermes can re-run the plugin module in a running process (forced plugin re-discovery, or a plugin found in
+        two places). A session's countries=US must still reach the Chooser: it once showed in /chooser show while the
+        payloads went out without it, and a CN model was kept."""
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"), decision("coder/pro"))
+        self.call("s1")
+        plugin.on_post_api_request(session_id="s1", api_request_id="s1-1", response={"usage": {"prompt_tokens": 900}})
+        out = json.loads(plugin.chooser_preferences_tool({"action": "set", "settings": {"countries": "US"}}, session_id="s1"))
+        self.assertTrue(out["ok"], out)
+        name = "lom_chooser_reloaded"
+        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
+        again = importlib.util.module_from_spec(spec)
+        sys.modules[name] = again
+        try:
+            spec.loader.exec_module(again)
+            ctx = FakeCtx()
+            with mock.patch.dict(os.environ, {"LOM_API_KEY": "mf_test"}):
+                again.register(ctx)                                        # the re-registration Hermes does
+            self.assertIs(again._state, plugin._state)                    # one state per process
+            again._state["client"] = cl
+            ctx.middleware["llm_request"](request=dict(REQ), api_call_count=2, api_request_id="s1-2", **KW)
+            self.assertEqual(cl.payloads[-1]["constraints"]["countries"], ["US"])
+            self.assertEqual(cl.payloads[-1]["incumbent"]["model"], "coder/pro")   # the ledger and incumbent too
+            # a handler still bound to the old copy edits the same session; the old copy's hooks stand down
+            plugin.chooser_preferences_tool({"action": "set", "settings": {"exclude_models": "coder/pro"}}, session_id="s1")
+            self.assertIsNone(plugin.on_llm_request(request=dict(REQ), api_call_count=3, api_request_id="s1-3", **KW))
+            self.assertEqual(len(cl.payloads), 2)                         # no double call to the Chooser
+            ctx.middleware["llm_request"](request=dict(REQ), api_call_count=3, api_request_id="s1-3", **KW)
+            self.assertEqual(cl.payloads[-1]["constraints"]["exclude_models"], ["coder/pro"])
+            self.assertEqual(cl.payloads[-1]["constraints"]["countries"], ["US"])
+        finally:
+            plugin._state["owner"] = None
+            for k in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+                del sys.modules[k]
+
+    def _sent_countries(self, cl, sid="r1", n=[1]):
+        n[0] += 1
+        self.call(sid, n[0])
+        c = cl.payloads[-1].get("constraints") or {}
+        return {k: v for k, v in c.items() if "countr" in k}
+
+    def test_removing_country_constraints_reaches_the_next_request(self):
+        """'Remove all country constraints' must change what the next request sends, however the agent words it."""
+        tool = plugin.chooser_preferences_tool
+        for removal in ({"action": "unset", "keys": ["constraints.countries", "constraints.exclude_countries"]},
+                        {"action": "unset", "keys": ["countries", "exclude_countries"]},
+                        {"action": "unset", "keys": "countries, exclude_countries"},
+                        {"action": "unset", "keys": ["constraints"]},
+                        {"action": "unset", "settings": {"constraints.countries": None, "constraints.exclude_countries": None}},
+                        {"action": "set", "settings": {"constraints.countries": "none", "exclude_countries": []}},
+                        {"action": "set", "settings": {"countries": "", "exclude_countries": None}},
+                        {"action": "set", "settings": {"countries": "any", "exclude_countries": "none"}},
+                        {"action": "clear"}):
+            with self.subTest(removal):
+                plugin.configure(rc.Config({"providers": ["openrouter"]}, env={"LOM_API_KEY": "mf_test"}))
+                cl = self.stub(*[decision("coder/pro")] * 3)
+                self.call("r1", 1)
+                tool({"action": "set", "settings": {"countries": "us", "constraints.exclude_countries": "CN,ru"}}, session_id="r1")
+                self.assertEqual(self._sent_countries(cl), {"countries": ["US"], "exclude_countries": ["CN", "RU"]})
+                out = json.loads(tool(removal, session_id="r1"))
+                self.assertTrue(out["ok"], out)
+                self.assertEqual(self._sent_countries(cl), {})
+                self.assertIn("next request sends: none", out["result"])
+
+    def test_removing_one_country_constraint_keeps_the_other_and_says_what_is_sent(self):
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("r1", 1)
+        plugin.handle_command("set countries=US exclude_countries=CN")
+        out = plugin.handle_command("unset countries")
+        self.assertIn("removed constraints.countries", out)
+        self.assertIn("exclude_countries=CN", out)                         # the result shows what is still sent
+        self.assertEqual(self._sent_countries(cl), {"exclude_countries": ["CN"]})
+        self.assertIn("nothing changed", plugin.handle_command("unset countries"))   # already gone: said, not silent
+        self.assertIn("nothing to remove", json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": "none"}}, session_id="r1"))["result"])
+
+    def test_a_bad_setting_changes_nothing_and_countries_are_checked(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"]}, env={"LOM_API_KEY": "mf_test"}))
+        cl = self.stub(decision("coder/pro"), decision("coder/pro"))
+        self.call("r1", 1)
+        plugin.handle_command("set countries=US")
+        for bad in ("countries=USA", "countries=United", "countries=US,none", "countries=1"):
+            self.assertIn("country codes" if "none" not in bad else "not mixed", plugin.handle_command("set " + bad))
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        # a refused assignment is refused as a whole: the removal in the same call is not applied either
+        out = json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": None, "exclude_countries": "XYZ"}}, session_id="r1"))
+        self.assertFalse(out["ok"])
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        self.assertEqual(rc.parse_value("constraints", "countries", "us,fr"), ["US", "FR"])
+        self.assertEqual(plugin.handle_command("set country=de").split(" for ")[0].split(": ")[1], "set constraints.countries=DE")
+
+    def test_a_country_limit_from_config_is_lifted_by_the_user_not_the_agent(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"], "constraints": {"countries": ["US"]}},
+                                   env={"LOM_API_KEY": "mf_test"}))
+        cl = self.stub(*[decision("coder/pro")] * 4)
+        self.call("r1", 1)
+        agent = json.loads(plugin.chooser_preferences_tool({"action": "unset", "keys": ["countries"]}, session_id="r1"))
+        self.assertIn("STILL IN EFFECT: constraints.countries=US", agent["result"])     # said plainly, not silent
+        self.assertIn("/chooser unset constraints.countries", agent["result"])
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+        self.assertIn("STILL IN EFFECT", json.loads(plugin.chooser_preferences_tool(
+            {"action": "set", "settings": {"countries": "none"}}, session_id="r1"))["result"])
+        user = plugin.handle_command("unset countries")
+        self.assertIn("was US from config.yaml", user)
+        self.assertEqual(self._sent_countries(cl), {})                                  # lifted for this session
+        self.assertIn("countries removed *", plugin.handle_command("show"))
+        plugin.handle_command("clear")                                                  # the session's end of it
+        self.assertEqual(self._sent_countries(cl), {"countries": ["US"]})
+
+    def test_a_removed_config_limit_stays_removed_when_the_session_is_saved_as_a_mode(self):
+        plugin.configure(rc.Config({"providers": ["openrouter"], "constraints": {"countries": ["US"]}},
+                                   env={"LOM_API_KEY": "mf_test"}))
+        plugin._state["client"] = cl = StubClient([decision("coder/pro")] * 3)
+        cl.save_mode = lambda body: (200, {"name": body["name"]})
+        self.call("r1", 1)
+        plugin.handle_command("unset countries")
+        self.assertIn("saved mode", plugin.handle_command("save Mine"))
+        self.assertEqual(self._sent_countries(cl), {})
 
     def test_the_tool_changes_its_own_session_and_cannot_loosen_config(self):
         self.stub(decision("coder/pro"), decision("coder/pro"))
@@ -322,8 +521,8 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.4.0"', f'version: "{version}"'.encode())
-                ti = tarfile.TarInfo(f"modelfit-chooser/{rel.as_posix()}")
+                    data = data.replace(b'version: "1.6.3"', f'version: "{version}"'.encode())
+                ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
         for name, data in (extra or {}).items():
@@ -387,7 +586,7 @@ class ModeBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.env = {"MODELFIT_API_KEY": "mf_test"}
+        self.env = {"LOM_API_KEY": "mf_test"}
         self.cfg_dict = {"cache_dir": os.path.join(self.tmp, ".cache")}
 
     def make(self, env=None, cfg=None):
@@ -419,8 +618,29 @@ class ModePayloadTests(ModeBase):
         self.assertEqual(plugin._state["client"].payloads[2]["mode"], "default")
         self.assertNotIn("profile", plugin._state["client"].payloads[2])
 
+    def test_switching_mode_describes_it_as_tuning_cost_performance_latency_constraints(self):
+        self.make()
+        self.call()
+        for cmd in ("mode coding", "mode [coding]", "[coding]", "coding"):
+            out = plugin.handle_command(cmd)
+            self.assertIn("set mode=Coding for session s1", out, cmd)
+            lines = out.split("\n")
+            heads = [l for l in lines if l in ("Tuning", "Cost vs. performance vs. latency", "Constraints")]
+            self.assertEqual(heads, ["Tuning", "Cost vs. performance vs. latency", "Constraints"], cmd)
+            self.assertIn("  priorities: performance 70% · cost 20% · latency 10% [from mode Coding]", out)
+            self.assertIn("  price cap: none", out)
+            self.assertIn("  default model: qwen/qwen3-coder", out)
+            self.assertIn("context >= 128k · tool calling required", out)
+        out = plugin.handle_command("mode cheap")
+        self.assertIn("priorities: automatic", out)
+        self.assertIn("price cap: <= $0.5/M tokens (blended); never exceeded", out)
+        self.assertIn("none beyond the price cap", out)
+        plugin.handle_command("tradeoff 10/10/80")                       # a session override shows where it comes from
+        self.assertIn("latency 80% [from this session]", plugin.handle_command("mode coding"))
+        self.assertIn("Mode Default (preset, workspace default)", plugin.handle_command("default"))
+
     def test_default_mode_from_env_or_config(self):
-        self.make(env={"MODELFIT_CHOOSER_DEFAULT_MODE": "Cheap"})
+        self.make(env={"LOM_CHOOSER_DEFAULT_MODE": "Cheap"})
         self.call()
         self.assertEqual(plugin._state["client"].payloads[0]["mode"], "Cheap")
         self.make(cfg={"mode_default": "Coding"})
@@ -446,6 +666,107 @@ class ModePayloadTests(ModeBase):
         p = plugin._state["client"].payloads[1]
         self.assertNotIn("mode", p)
         self.assertEqual(p["weights"], {"cost": 0.8})
+
+
+class ModeSwitchTests(ModeBase):
+    """Switching modes also moves the session to the new mode's default model: the plugin flags the next call
+    (metadata.mode_changed) and the Chooser does the choosing."""
+
+    def flags(self):
+        return [(p.get("metadata") or {}).get("mode_changed") for p in plugin._state["client"].payloads]
+
+    def test_the_next_call_after_a_mode_switch_is_flagged_once(self):
+        self.make()
+        self.call()
+        out = plugin.handle_command("mode coding")
+        self.assertIn("The next call switches to its default model, qwen/qwen3-coder", out)
+        self.call(n=2)
+        self.call(n=3)
+        self.assertEqual(self.flags(), [None, True, None])                   # a one-call event, not a setting
+        self.assertEqual(plugin._state["client"].payloads[2]["mode"], "Coding")
+
+    def test_every_way_of_switching_modes_flags_the_call(self):
+        self.make()
+        self.call()
+        for i, cmd in enumerate(("coding", "mode cheap", "default", "profile coding"), start=2):
+            plugin.handle_command(cmd)
+            self.call(n=i)
+        self.assertEqual(self.flags(), [None, True, True, True, True])
+        out = json.loads(plugin.chooser_preferences_tool({"action": "mode", "mode": "Coding"}, session_id="s1"))
+        self.assertTrue(out["ok"])
+        self.call(n=6)
+        self.assertTrue(self.flags()[-1])
+
+    def test_going_back_to_the_workspace_default_names_its_default_model(self):
+        self.make()
+        self.call()
+        self.assertIn("default model, acme/alpha", plugin.handle_command("default"))
+
+    def test_a_mode_without_a_default_model_is_still_flagged_but_promises_nothing(self):
+        self.make()
+        self.call()
+        out = plugin.handle_command("cheap")
+        self.assertNotIn("default model", out)
+        self.call(n=2)
+        self.assertTrue(self.flags()[1])                                    # the server says whether there is one
+
+    def test_a_local_profile_has_no_default_model_and_is_not_flagged(self):
+        self.make(cfg={"profiles": {"frugal": {"weights": {"cost": 0.8}}}})
+        self.call()
+        plugin.handle_command("mode frugal")
+        self.call(n=2)
+        self.assertEqual(self.flags(), [None, None])
+
+    def test_the_flag_survives_an_unreachable_chooser_until_a_decision_arrives(self):
+        self.make()
+        self.call()
+        plugin.handle_command("coding")
+        plugin._state["client"].decisions[:] = []                            # the API times out
+        self.call(n=2)
+        plugin._state["client"].decisions.append(decision("qwen/qwen3-coder"))
+        self.call(n=3)
+        self.call(n=4)
+        self.assertEqual(self.flags(), [None, True, True, None])
+
+    def test_advise_mode_recommends_it_and_off_says_nothing(self):
+        self.make()
+        self.call()
+        plugin.handle_command("advise")
+        self.assertIn("Advise mode: the Chooser will recommend its default model, qwen/qwen3-coder", plugin.handle_command("coding"))
+        plugin.handle_command("set mode=off")
+        self.assertNotIn("default model", plugin.handle_command("coding"))
+
+    def test_a_mode_picked_before_any_call_applies_to_the_first_call_of_the_next_session(self):
+        self.make()
+        out = plugin.handle_command("coding")
+        self.assertIn("for the next session", out)
+        self.assertIn("default model, qwen/qwen3-coder", out)
+        self.call(sid="fresh")
+        self.assertEqual(self.flags(), [True])
+        self.assertEqual(plugin._state["client"].payloads[0]["mode"], "Coding")
+        self.assertFalse(plugin._state["pending_mode_changed"])
+        plugin.handle_command("clear")                                       # clearing drops it with the other preferences
+        self.assertFalse(plugin._state["pending_mode_changed"])
+
+    def test_switching_inside_a_tool_loop_chooses_again_even_when_it_is_once_per_turn(self):
+        self.make(cfg={"choose_every_call": False})
+        self.call()
+        self.call(n=2)                                                       # reuses the turn's decision: one request so far
+        self.assertEqual(len(plugin._state["client"].payloads), 1)
+        plugin.handle_command("coding")
+        self.call(n=3)
+        self.assertEqual(self.flags(), [None, True])
+
+    def test_the_payload_is_valid_for_the_server(self):
+        from lom import chooser
+        self.make()
+        self.call()
+        plugin.handle_command("coding")
+        self.call(n=2)
+        body = plugin._state["client"].payloads[1]
+        self.assertTrue(body["metadata"]["mode_changed"])
+        req, ctx = chooser.parse(body, modes={"Coding": {"name": "Coding"}}, default_mode=None)
+        self.assertTrue(ctx["mode_changed"])
 
 
 class ModeCommandTests(ModeBase):
@@ -553,7 +874,7 @@ class ModeSaveTests(ModeBase):
         self.srv = FakeServer()
         self.addCleanup(self.srv.close)
         self.srv.modes_route()
-        self.make(env={"MODELFIT_BASE_URL": self.srv.url},
+        self.make(env={"LOM_BASE_URL": self.srv.url},
                   cfg={"constraints": {"exclude_countries": ["CN"]}})
         plugin._state["client"] = rc.ChooserClient(plugin._state["config"])   # the real client against the fake server
         plugin._state["modes"].client = plugin._state["client"]
@@ -616,7 +937,7 @@ class ModesSyncTests(ModeBase):
         srv = FakeServer()
         self.addCleanup(srv.close)
         srv.modes_route()
-        cfg = rc.Config(self.cfg_dict, env={**self.env, "MODELFIT_BASE_URL": srv.url})
+        cfg = rc.Config(self.cfg_dict, env={**self.env, "LOM_BASE_URL": srv.url})
         client = rc.ChooserClient(cfg)
         sync = rc.ModesSync(cfg, client)
         self.assertEqual(sync.modes, [])
@@ -650,9 +971,9 @@ class AutoUpdateTests(ModeBase):
         tar = tar or plugin_tarball(version)
         sha = sha or hashlib.sha256(tar).hexdigest()
         srv.routes["/v1/choose/client"] = (200, {"Content-Type": "application/json"}, json.dumps(
-            {"name": "modelfit-chooser", "version": version, "tarball": {"url": "/downloads/modelfit-chooser.tar.gz", "sha256": sha}}).encode())
-        srv.routes["/downloads/modelfit-chooser.tar.gz"] = (200, {"Content-Type": "application/gzip"}, tar)
-        cfg = rc.Config(self.cfg_dict, env={**self.env, "MODELFIT_BASE_URL": srv.url, "MODELFIT_CHOOSER_AUTO_UPDATE": "1" if auto else "0"})
+            {"name": "lom-chooser", "version": version, "tarball": {"url": "/downloads/lom-chooser.tar.gz", "sha256": sha}}).encode())
+        srv.routes["/downloads/lom-chooser.tar.gz"] = (200, {"Content-Type": "application/gzip"}, tar)
+        cfg = rc.Config(self.cfg_dict, env={**self.env, "LOM_BASE_URL": srv.url, "LOM_CHOOSER_AUTO_UPDATE": "1" if auto else "0"})
         self.plugin_dir = Path(self.tmp) / "installed"
         self.plugin_dir.mkdir()
         (self.plugin_dir / "__init__.py").write_text("old")
@@ -697,13 +1018,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.4.0")
+        srv, up = self.setup_update(version="1.6.3")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_4_0(self):
-        self.assertEqual(rc.VERSION, "1.4.0")
-        self.assertIn('version: "1.4.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_5_0(self):
+        self.assertEqual(rc.VERSION, "1.6.3")
+        self.assertIn('version: "1.6.3"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
@@ -718,20 +1039,20 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(self.srv.close)
         tar = plugin_tarball("1.9.0")
         self.sha = hashlib.sha256(tar).hexdigest()
-        self.srv.routes["/downloads/modelfit-chooser.tar.gz"] = (200, {}, tar)
+        self.srv.routes["/downloads/lom-chooser.tar.gz"] = (200, {}, tar)
         self.set_manifest(self.sha)
         self.hh = Path(self.tmp) / "home"
         self.hh.mkdir()
         self.path = ""
         self.script = Path(self.tmp) / "install.sh"
-        self.script.write_text(SCRIPT.read_text().replace("__MODELFIT_BASE_URL__", self.srv.url))
+        self.script.write_text(SCRIPT.read_text().replace("__LOM_BASE_URL__", self.srv.url))
 
     def set_manifest(self, sha):
-        self.srv.routes["/v1/choose/client"] = (200, {}, json.dumps({"name": "modelfit-chooser", "version": "1.9.0", "min_hermes": "0.19", "tarball": {
-            "url": "/downloads/modelfit-chooser.tar.gz", "sha256": sha}, "files": []}).encode())
+        self.srv.routes["/v1/choose/client"] = (200, {}, json.dumps({"name": "lom-chooser", "version": "1.9.0", "min_hermes": "0.19", "tarball": {
+            "url": "/downloads/lom-chooser.tar.gz", "sha256": sha}, "files": []}).encode())
 
     def run_sh(self, *args, env=None, stdin=None):
-        e = {k: v for k, v in os.environ.items() if k not in ("MODELFIT_API_KEY", "HERMES_HOME")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LOM_API_KEY", "HERMES_HOME")}
         e.update({"HOME": self.tmp, **(env or {})})
         if "PATH_OVERRIDE" in e:
             e["PATH"] = e.pop("PATH_OVERRIDE")
@@ -742,35 +1063,75 @@ class InstallerTests(unittest.TestCase):
         r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh), "--mode", "Coding")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("sha256 verified", r.stdout)
-        dest = self.hh / "plugins" / "modelfit-chooser"
+        dest = self.hh / "plugins" / "lom-chooser"
         for f in ("__init__.py", "client.py", "plugin.yaml", "skills/model-chooser/SKILL.md"):
             self.assertTrue((dest / f).exists(), f)
         (dest / ".cache").mkdir()
         (dest / ".cache" / "modes.json").write_text("{}")
-        (self.hh / ".env").write_text("OTHER=1\nMODELFIT_API_KEY=old\n")
+        (self.hh / ".env").write_text("OTHER=1\nLOM_API_KEY=old\n")
         r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh), "--mode", "Coding")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         r = self.run_sh("--key", "mf_live_new", "--hermes-home", str(self.hh), "--no-auto-update")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         lines = (self.hh / ".env").read_text().splitlines()
         self.assertEqual(sorted(l.split("=")[0] for l in lines),
-                         sorted(["OTHER", "MODELFIT_API_KEY", "MODELFIT_BASE_URL", "MODELFIT_CHOOSER_DEFAULT_MODE", "MODELFIT_CHOOSER_AUTO_UPDATE"]))
-        self.assertIn("MODELFIT_API_KEY=mf_live_new", lines)
-        self.assertIn(f"MODELFIT_BASE_URL={self.srv.url}", lines)
-        self.assertIn("MODELFIT_CHOOSER_AUTO_UPDATE=0", lines)
+                         sorted(["OTHER", "LOM_API_KEY", "LOM_BASE_URL", "LOM_CHOOSER_DEFAULT_MODE", "LOM_CHOOSER_AUTO_UPDATE"]))
+        self.assertIn("LOM_API_KEY=mf_live_new", lines)
+        self.assertIn(f"LOM_BASE_URL={self.srv.url}", lines)
+        self.assertIn("LOM_CHOOSER_AUTO_UPDATE=0", lines)
         self.assertEqual(oct((self.hh / ".env").stat().st_mode & 0o777), "0o600")
         self.assertTrue((dest / ".cache" / "modes.json").exists())         # kept across reinstalls
-        self.assertEqual([p.name for p in (self.hh / "plugins").iterdir()], ["modelfit-chooser"])   # no stage leftovers
+        self.assertEqual([p.name for p in (self.hh / "plugins").iterdir()], ["lom-chooser"])   # no stage leftovers
         cfg = (self.hh / "config.yaml").read_text()                         # no hermes on PATH in this test: config.yaml
-        self.assertEqual(cfg.count("modelfit-chooser"), 1)
+        self.assertEqual(cfg.count("lom-chooser"), 1)
         self.assertIn("enabled:", cfg)
+
+    def test_a_server_without_the_plugin_says_so_and_installs_nothing(self):
+        self.srv.routes["/v1/choose/client"] = (404, {"Content-Type": "application/json"}, json.dumps(
+            {"error": "the Hermes plugin is not available on this server: its source is not deployed here "
+                      "(deploy integrations/hermes/lom-chooser or set LOM_PLUGIN_DIR)"}).encode())
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not ship the Hermes plugin", r.stderr)
+        self.assertIn("not with your key", r.stderr)
+        self.assertFalse((self.hh / "plugins" / "lom-chooser").exists())
+        self.assertFalse((self.hh / ".env").exists())
+
+    def test_a_broken_manifest_fetch_reports_the_http_status(self):
+        self.srv.routes["/v1/choose/client"] = (500, {}, b"boom")
+        r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("HTTP 500", r.stderr)
+        self.assertFalse((self.hh / "plugins" / "lom-chooser").exists())
+
+    def test_key_file_txt_and_csv(self):
+        key = "mf_live_" + "Ab3_-x" * 5
+        txt = Path(self.tmp) / "key.txt"
+        txt.write_text(f"League of Models API key\n\nName:    work\nKey:     {key}\nScopes:  read choose\n")
+        r = self.run_sh("--key-file", str(txt), "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"LOM_API_KEY={key}", (self.hh / ".env").read_text().splitlines())
+        self.assertNotIn(key, r.stdout + r.stderr)                           # only the prefix is echoed
+        key2 = "mf_live_" + "Zz9" * 10
+        csv = Path(self.tmp) / "key.csv"
+        csv.write_text(f'name,key,scopes,expires,server\r\n"work","{key2}","read choose","never","{self.srv.url}"\r\n')
+        r = self.run_sh(f"--key-file={csv}", "--hermes-home", str(self.hh))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"LOM_API_KEY={key2}", (self.hh / ".env").read_text().splitlines())
+        bad = Path(self.tmp) / "bad.txt"
+        bad.write_text("no key here\n")
+        r = self.run_sh("--key-file", str(bad), "--hermes-home", str(self.hh))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no League of Models API key", r.stderr)
+        r = self.run_sh("--key-file", str(Path(self.tmp) / "missing.txt"), "--hermes-home", str(self.hh))
+        self.assertIn("cannot read the key file", r.stderr)
 
     def test_checksum_mismatch_installs_nothing(self):
         self.set_manifest("f" * 64)
         r = self.run_sh("--key", "mf_live_abc", "--hermes-home", str(self.hh))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("sha256 mismatch", r.stderr)
-        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
+        self.assertFalse((self.hh / "plugins" / "lom-chooser").exists())
         self.assertFalse((self.hh / ".env").exists())
 
     def test_key_required_and_profile_must_exist(self):
@@ -783,21 +1144,21 @@ class InstallerTests(unittest.TestCase):
         (Path(self.tmp) / ".hermes" / "profiles" / "work").mkdir(parents=True)
         r = self.run_sh("--key", "mf_x", "--profile", "work")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue((Path(self.tmp) / ".hermes" / "profiles" / "work" / "plugins" / "modelfit-chooser" / "plugin.yaml").exists())
+        self.assertTrue((Path(self.tmp) / ".hermes" / "profiles" / "work" / "plugins" / "lom-chooser" / "plugin.yaml").exists())
 
     def test_existing_plugins_block_is_edited_conservatively_and_uninstall(self):
         (self.hh / "config.yaml").write_text("model: x\nplugins:\n  enabled: [other]\n  entries: {}\n")
         self.assertEqual(self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh)).returncode, 0)
-        self.assertIn("enabled: [other, modelfit-chooser]", (self.hh / "config.yaml").read_text())
+        self.assertIn("enabled: [other, lom-chooser]", (self.hh / "config.yaml").read_text())
         (self.hh / "config.yaml").write_text("plugins:\n  enabled:\n    - other\n")
         r = self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh))
         self.assertIn("cannot edit safely", r.stdout)                       # prints the lines instead
         self.assertEqual((self.hh / "config.yaml").read_text(), "plugins:\n  enabled:\n    - other\n")
-        (self.hh / "config.yaml").write_text("plugins:\n  enabled: [other, modelfit-chooser]\n")
+        (self.hh / "config.yaml").write_text("plugins:\n  enabled: [other, lom-chooser]\n")
         r = self.run_sh("--uninstall", "--hermes-home", str(self.hh))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse((self.hh / "plugins" / "modelfit-chooser").exists())
-        self.assertNotIn("modelfit-chooser", (self.hh / "config.yaml").read_text())
+        self.assertFalse((self.hh / "plugins" / "lom-chooser").exists())
+        self.assertNotIn("lom-chooser", (self.hh / "config.yaml").read_text())
         self.assertIn("other", (self.hh / "config.yaml").read_text())
 
     def test_hermes_on_path_enables_via_the_cli(self):
@@ -807,7 +1168,7 @@ class InstallerTests(unittest.TestCase):
         (bin_dir / "hermes").chmod(0o755)
         r = self.run_sh("--key", "mf_x", "--hermes-home", str(self.hh), env={"PATH_OVERRIDE": f"{bin_dir}:{os.environ['PATH']}"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((Path(self.tmp) / "hermes.args").read_text().strip(), "plugins enable modelfit-chooser")
+        self.assertEqual((Path(self.tmp) / "hermes.args").read_text().strip(), "plugins enable lom-chooser")
         self.assertFalse((self.hh / "config.yaml").exists())
 
 
@@ -818,7 +1179,7 @@ class InstallerTests(unittest.TestCase):
         return d
 
     def installed(self, home):
-        return (home / "plugins" / "modelfit-chooser" / "plugin.yaml").exists()
+        return (home / "plugins" / "lom-chooser" / "plugin.yaml").exists()
 
     def test_sticky_active_profile_is_used_and_default_is_the_root(self):
         root, work, play = self.profile("default"), self.profile("work"), self.profile("play")
@@ -871,9 +1232,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         root = Path(self.tmp) / ".hermes"
         self.assertEqual((Path(self.tmp) / "hermes.args").read_text().splitlines(), [
-            f"{root}/profiles/work -p work plugins enable modelfit-chooser",
-            f"{root}/profiles/work -p work plugins disable modelfit-chooser",
-            f"{root}/profiles/work -p work plugins enable modelfit-chooser"])
+            f"{root}/profiles/work -p work plugins enable lom-chooser",
+            f"{root}/profiles/work -p work plugins disable lom-chooser",
+            f"{root}/profiles/work -p work plugins enable lom-chooser"])
 
     def test_disable_enable_uninstall_and_purge(self):
         work, other = self.profile("work"), self.profile("other")
@@ -884,16 +1245,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((work / "config.yaml").read_text(), "plugins:\n  enabled: []\n")   # [] not null: Hermes refills null
         self.assertTrue(self.installed(work))                                # files and key stay
-        self.assertIn("modelfit-chooser", (other / "config.yaml").read_text())
+        self.assertIn("lom-chooser", (other / "config.yaml").read_text())
         r = self.run_sh("--profile", "work", "--enable")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("modelfit-chooser", (work / "config.yaml").read_text())
+        self.assertIn("lom-chooser", (work / "config.yaml").read_text())
         r = self.run_sh("--profile", "work", "--uninstall", "--purge")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(self.installed(work))
         self.assertEqual((work / ".env").read_text(), "OTHER=1\n")
         self.assertTrue(self.installed(other))
-        self.assertIn("MODELFIT_API_KEY=mf_x", (other / ".env").read_text())
+        self.assertIn("LOM_API_KEY=mf_x", (other / ".env").read_text())
         r = self.run_sh("--profile", "work", "--enable")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not installed", r.stderr)
@@ -906,7 +1267,7 @@ class InstallerTests(unittest.TestCase):
         r = self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(self.hh))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("install code redeemed", r.stdout)
-        self.assertIn("MODELFIT_API_KEY=mf_live_fromcode", (self.hh / ".env").read_text())
+        self.assertIn("LOM_API_KEY=mf_live_fromcode", (self.hh / ".env").read_text())
         post = [x for x in self.srv.log if x[0] == "POST"][-1]
         self.assertEqual(post[1], "/v1/choose/install")
         self.assertEqual(post[3]["code"], "mfi_abcdefgh123")
@@ -914,7 +1275,7 @@ class InstallerTests(unittest.TestCase):
         r = self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(Path(self.tmp) / "h2"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already used or expired", r.stderr)
-        self.assertFalse((Path(self.tmp) / "h2" / "plugins" / "modelfit-chooser").exists())
+        self.assertFalse((Path(self.tmp) / "h2" / "plugins" / "lom-chooser").exists())
         n = len(self.srv.log)
         self.set_manifest("f" * 64)                                          # bad download: the code is not spent
         self.assertNotEqual(self.run_sh("--code", "mfi_abcdefgh123", "--hermes-home", str(self.hh)).returncode, 0)
@@ -929,11 +1290,11 @@ class ChatUninstallTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = self.tmp / "profiles" / "work"
-        self.pdir = self.home / "plugins" / "modelfit-chooser"
+        self.pdir = self.home / "plugins" / "lom-chooser"
         (self.pdir / "skills").mkdir(parents=True)
-        (self.pdir / "plugin.yaml").write_text("name: modelfit-chooser\n")
-        (self.home / ".env").write_text("A=1\nMODELFIT_API_KEY=mf_x\nexport MODELFIT_BASE_URL=http://x\n")
-        plugin.configure(rc.Config({}, env={"MODELFIT_API_KEY": "mf_x", "MODELFIT_CHOOSER_AUTO_UPDATE": "1"}))
+        (self.pdir / "plugin.yaml").write_text("name: lom-chooser\n")
+        (self.home / ".env").write_text("A=1\nLOM_API_KEY=mf_x\nexport LOM_BASE_URL=http://x\n")
+        plugin.configure(rc.Config({}, env={"LOM_API_KEY": "mf_x", "LOM_CHOOSER_AUTO_UPDATE": "1"}))
         self.calls = []
         for name, value in (("_hermes_home", lambda: self.home), ("_plugin_dir", lambda: self.pdir),
                             ("_disable_in_config", lambda: self.calls.append("disable"))):
@@ -955,7 +1316,7 @@ class ChatUninstallTests(unittest.TestCase):
 
     def test_disable_reports_when_config_cannot_be_written(self):
         with mock.patch.object(plugin, "_disable_in_config", lambda: "no hermes_cli"):
-            self.assertIn("hermes plugins disable modelfit-chooser", plugin.handle_command("disable"))
+            self.assertIn("hermes plugins disable lom-chooser", plugin.handle_command("disable"))
 
     def test_uninstall_asks_first_then_removes_this_profile_only(self):
         out = plugin.handle_command("uninstall")
@@ -964,8 +1325,8 @@ class ChatUninstallTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         out = plugin.handle_command("uninstall confirm")
         self.assertFalse(self.pdir.exists())
-        self.assertIn("MODELFIT_* lines stay", out)
-        self.assertIn("MODELFIT_API_KEY", (self.home / ".env").read_text())
+        self.assertIn("LOM_* lines stay", out)
+        self.assertIn("LOM_API_KEY", (self.home / ".env").read_text())
         self.assertTrue(plugin._state["disabled"])
 
     def test_uninstall_purge_removes_the_key_lines(self):
@@ -987,7 +1348,7 @@ class PluginEndToEndTests(ServerCase):
 
     def test_plugin_routes_through_the_api(self):
         cfg = plugin.configure(rc.Config({"options": {"alternatives": 1}},
-                                         env={"MODELFIT_API_KEY": "mf_beta_public", "MODELFIT_BASE_URL": f"http://127.0.0.1:{self.port}"}))
+                                         env={"LOM_API_KEY": "mf_beta_public", "LOM_BASE_URL": f"http://127.0.0.1:{self.port}"}))
         req = {"model": "acme/delta-3", "messages": [{"role": "user", "content": "write a python function to merge sorted lists"}]}
         out = plugin.on_llm_request(request=req, api_call_count=1, api_request_id="e1",
                                     **{**KW, "model": "acme/delta-3", "session_id": "e2e"})

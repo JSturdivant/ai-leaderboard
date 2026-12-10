@@ -5,7 +5,7 @@
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
     const getJSON = (u) => fetch(u, { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : Promise.reject(r)));
-    const post = (u, body) => fetch(u, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: JSON.stringify(body) })
+    const post = (u, body) => fetch(u, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" }, body: JSON.stringify(body) })
         .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status }); return j; });
     const usd = (x) => (x === 0 ? "Free" : x < 0.01 ? "$" + x.toFixed(4) : x < 1 ? "$" + x.toFixed(3) : "$" + x.toFixed(2));
     const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };

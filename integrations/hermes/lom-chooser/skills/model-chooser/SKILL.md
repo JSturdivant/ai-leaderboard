@@ -5,7 +5,7 @@ description: Explains the League of Models Chooser plugin that picks the model a
 
 # League of Models Chooser
 
-A plugin (`modelfit-chooser`) chooses the model for every LLM call this agent makes. Before each call it sends a
+A plugin (`lom-chooser`) chooses the model for every LLM call this agent makes. Before each call it sends a
 compact summary of the request (trimmed conversation, tool names, token counts, the session's current model) to the
 League of Models Chooser API. The API classifies the task locally (no LLM involved) and scores every model the
 current provider sells against benchmarks, live prices and the user's preferences. It returns one model and, for
@@ -25,7 +25,8 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   log in the League of Models app.
 - **Modes:** the workspace defines named Chooser modes (a performance mix, a cost/speed tradeoff, caps and
   exclusions). With nothing chosen, the workspace's default mode applies. `/chooser modes` lists them with their
-  default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back.
+  default model, `/chooser coding` (or `/chooser mode Coding`) switches this session, `/chooser default` goes back. Switching also
+  moves the session to the new mode's default model on the next call (when it fits that request).
   `/chooser save <name> [note]` saves this session's current settings as a new mode (add `--overwrite` to replace one)
   and switches to it.
 - **Priorities:** `/chooser tradeoff` shows how performance, cost and latency are weighed; `/chooser tradeoff 50/30/20`,
@@ -41,6 +42,12 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   `{"action": "save_mode", "name": "Mine", "note": "..."}` (only when the user asks to keep these settings as a mode) or
   `{"action": "set", "settings": {"options.reasoning_effort": "high"}}`. It changes this session only and cannot
   loosen the caps and exclusions in config.yaml. Only use it when the user asks.
+- **Removing a setting** ("drop the country limits", "no more US-only"): `{"action": "unset", "keys": ["constraints.countries",
+  "constraints.exclude_countries"]}` (or `"constraints"` for all of this session's constraints; `{"action": "clear"}` for
+  everything). Then read the reply: it ends with "Constraints the next request sends: …". If it says `STILL IN EFFECT`,
+  that limit comes from config.yaml, an env var or a profile and you cannot lift it: tell the user it is still on and that
+  they can send `/chooser unset <name>` for this session or edit config.yaml. Never tell the user a limit is removed
+  unless the reply's list no longer contains it.
 - **Turn it off or advisory-only:** `/chooser off`, `/chooser advise` (recommend, never switch), `/chooser apply`.
   These last for the running process. For a permanent change, set `mode` in config.
 - **Turn it off for good, or remove it (this Hermes profile only):** tell the user to send `/chooser disable` (stops it now
@@ -49,13 +56,13 @@ higher in the middle of a tool loop. If the API is slow or unreachable, the requ
   can get a chat install message in the League of Models app (Chooser → Connect Hermes).
 - **Updates:** the plugin syncs modes in the background and checks once a day for a newer version; `/chooser status`
   shows "update available" when auto-update is off.
-- **Permanent defaults:** `plugins.entries.modelfit-chooser` in `~/.hermes/config.yaml`:
+- **Permanent defaults:** `plugins.entries.lom-chooser` in `~/.hermes/config.yaml`:
 
 ```yaml
 plugins:
-  enabled: [modelfit-chooser]
+  enabled: [lom-chooser]
   entries:
-    modelfit-chooser:
+    lom-chooser:
       mode: apply                 # apply | advise | off
       mode_default: Coding        # optional: a mode to send when the user picked none (else the workspace default)
       auto_update: true           # fetch newer plugin versions (checked daily)
@@ -71,4 +78,4 @@ plugins:
         frugal: {weights: {cost: 0.8, performance: 0.2}, options: {max_reasoning_effort: low}}
 ```
 
-Do not edit the user's config unless they ask. Never print the value of `MODELFIT_API_KEY`.
+Do not edit the user's config unless they ask. Never print the value of `LOM_API_KEY`.

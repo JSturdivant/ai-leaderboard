@@ -5,7 +5,7 @@ import json
 import time
 import unittest
 
-from modelfit import modelmeta, ranker, triage
+from lom import modelmeta, ranker, triage
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -231,7 +231,7 @@ class RankerTests(unittest.TestCase):
 
 class RankApiTests(ServerCase):
     MODE = "cloud"
-    ENV = {"MODELFIT_BETA_DAILY": "5"}
+    ENV = {"LOM_BETA_DAILY": "5"}
 
     def call(self, path, body=None, key="mf_beta_public", method="POST"):
         hdrs = {"X-Requested-With": "", "Origin": "https://somewhere.example"}  # like a script or SDK: no CSRF header
@@ -241,7 +241,7 @@ class RankApiTests(ServerCase):
 
     def setUp(self):
         super().setUp()
-        from modelfit import db, ratelimit
+        from lom import db, ratelimit
         ratelimit.BETA._b.clear()
         db.run("DELETE FROM usage WHERE workspace_id LIKE 'beta:%'")
 
@@ -249,7 +249,7 @@ class RankApiTests(ServerCase):
         st, out, r = self.call("/v1/rank", {"prompt": "write a sorting function", "limit": 2})
         self.assertEqual((st, out["object"]), (200, "ranking"))
         self.assertLessEqual(len(out["results"]), 2)
-        self.assertEqual((r.getheader("X-Modelfit-Beta"), r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), ("true", "5", "4"))
+        self.assertEqual((r.getheader("X-LOM-Beta"), r.getheader("X-RateLimit-Limit"), r.getheader("X-RateLimit-Remaining")), ("true", "5", "4"))
 
     def test_beta_daily_limit(self):
         codes = [self.call("/v1/triage", {"prompt": "hi"})[0] for _ in range(6)]
@@ -261,14 +261,15 @@ class RankApiTests(ServerCase):
         st, out, _ = self.call("/v1/rank", {"weights": {"speedy": 1}})
         self.assertEqual((st, out["field"]), (400, "weights.speedy"))
 
+    @helpers.capped_free
     def test_workspace_key_counts_against_the_plan(self):
         owner = Client(self.port)
         owner.call("POST", "/api/auth/signup", {"email": f"r{time.time_ns()}@example.com", "password": "correcthorse"},
-                   headers={"X-Requested-With": "modelfit"})
-        key = owner.call("POST", "/api/keys", {"name": "dev"}, headers={"X-Requested-With": "modelfit"})[1]["key"]
+                   headers={"X-Requested-With": "lom"})
+        key = owner.call("POST", "/api/keys", {"name": "dev"}, headers={"X-Requested-With": "lom"})[1]["key"]
         st, out, r = self.call("/v1/rank", {"task": "summarise support tickets"}, key=key)
         self.assertEqual((st, r.getheader("X-RateLimit-Limit")), (200, "1000"))
-        self.assertIsNone(r.getheader("X-Modelfit-Beta"))
+        self.assertIsNone(r.getheader("X-LOM-Beta"))
 
     def test_triage_and_options_endpoints(self):
         st, out, _ = self.call("/v1/triage", {"prompt": "Translate into French: good morning"})
@@ -286,7 +287,7 @@ class RankApiTests(ServerCase):
 
 class RankApiBetaOffTests(ServerCase):
     MODE = "cloud"
-    ENV = {"MODELFIT_BETA": "0"}
+    ENV = {"LOM_BETA": "0"}
 
     def test_beta_key_can_be_disabled(self):
         st, _, _ = Client(self.port).call("POST", "/v1/rank", {}, headers={"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""})

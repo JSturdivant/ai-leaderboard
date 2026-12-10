@@ -5,7 +5,7 @@ import copy
 import time
 import unittest
 
-from modelfit import chooser, ranker
+from lom import chooser, ranker
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -135,6 +135,22 @@ class ChooseTests(unittest.TestCase):
         self.assertNotEqual(r["model"], "chatty/lite")
         r = run(self.snap, {"messages": CHAT, "constraints": {"countries": ["FR"]}})
         self.assertEqual(r["model"], "mid/general")
+        self.assertEqual(r["constraints"]["applied"], {"countries": ["FR"]})
+
+    def test_country_allowlist_moves_a_warm_incumbent_even_mid_tool_loop(self):
+        body = {"messages": CODE, "incumbent": {"model": "chatty/lite", "provider": "openrouter"},
+                "metadata": {"api_call_index": 3, "cached_tokens": 20000, "seconds_since_last_request": 1.5,
+                             "input_tokens": 20000, "prefix_tokens": 20000},
+                "constraints": {"providers": ["openrouter"], "countries": ["us"]}}
+        r = run(self.snap, body)
+        self.assertEqual(r["decision"], "switch")
+        self.assertNotEqual(r["model"], "chatty/lite")
+        self.assertEqual((r["incumbent"]["eligible"], r["incumbent"]["excluded_reason"]), (False, "country_filter"))
+        self.assertEqual(r["constraints"]["applied"], {"countries": ["US"]})    # what the decision enforced, normalized
+        self.assertNotIn("chatty/lite", [a["model"] for a in r["alternatives"]])
+        del body["constraints"]["countries"]                              # not sent: the warm incumbent may stay
+        r = run(self.snap, body)
+        self.assertNotIn("countries", r["constraints"]["applied"])
 
     def test_session_budget_caps_the_request(self):
         big = [{"role": "user", "content": "Refactor this module: " + "x = 1\n" * 20000}]
@@ -540,6 +556,21 @@ class ChooseApiTests(ServerCase):
         self.assertEqual(out["data"][0]["name"], "default")
         self.assertIn("Cheap", [p["name"] for p in out["data"]])
 
+    def test_a_mode_switch_over_http_chooses_the_modes_default_model(self):
+        hdrs = {"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""}
+        agent = Client(self.port)
+        modes = {m["name"]: (m.get("default_model") or {}).get("model") for m in agent.call("GET", "/v1/choose/modes", headers=hdrs)[1]["data"]}
+        self.assertEqual(modes, {"Cheap": "acme/alpha-1", "Free": "acme/beta-free:free"})
+        body = {"prompt": "write a sorting function in python", "metadata": {"mode_changed": True, "seconds_since_last_request": 10}}
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/beta-free:free"}, headers=hdrs)
+        self.assertEqual((st, out["decision"], out["model"]), (200, "switch", "acme/alpha-1"), out)
+        self.assertEqual(out["mode_switch"], {"requested": True, "mode": "Cheap", "default_model": "acme/alpha-1", "applied": True, "note": None})
+        self.assertTrue(out["calculation"]["conclusion"].startswith("Switched to acme/alpha-1: the mode changed to Cheap"))
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/alpha-1"}, headers=hdrs)
+        self.assertEqual((out["decision"], out["model"]), ("stay", "acme/alpha-1"))
+        st, out, _ = agent.call("POST", "/v1/choose", {**body, "metadata": {"mode_changed": "yes"}}, headers=hdrs)
+        self.assertEqual((st, out.get("field")), (400, "metadata.mode_changed"))
+
     def test_every_request_is_logged_for_the_workspace(self):
         self.c.call("POST", "/api/auth/signup", {"email": f"c{time.time_ns()}@example.com", "password": "correcthorse"})
         key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
@@ -563,11 +594,24 @@ class ChooseApiTests(ServerCase):
         self.assertEqual((first["agent"], first["session_id"], first["decision"], first["model"]),
                          ("hermes", "sess-1", out["decision"], out["model"]))
         self.assertEqual(second["profile"], names[1])
+        # the triage is visible in the log: task type, confidence, and how much the conversation counted
+        self.assertEqual((first["task_type"], first["confidence"]), (out["task"]["task_type"], out["task"]["confidence"]))
+        self.assertEqual((first["dependence"], first["context_weight"]), ("no_context", 0.0))
+        self.assertEqual(out["triage"]["scope"]["ask_preview"], body["messages"][0]["content"])
+        self.assertIn("complexity_drivers", out["triage"])
+        # the mode and the constraints it enforced are on every row (None when the call had none)
+        self.assertEqual(first["mode_name"], (out.get("mode") or {}).get("name"))
+        self.assertEqual(first["constraints"], out["constraints"]["applied"] or None)
+        self.assertIsNone(bad["mode_name"])
         self.assertEqual(log["stats"]["last_24h"]["requests"], 3)
         self.assertEqual(log["stats"]["sessions"][0]["session_id"], "sess-1")
         entry = self.c.call("GET", f"/api/chooser/log/{first['id']}")[1]
         self.assertEqual(entry["request"]["messages"], body["messages"])     # the payload as received
         self.assertEqual(entry["response"]["model"], out["model"])           # and the full answer
+        self.assertEqual(entry["constraints"], first["constraints"])         # parsed, not the stored JSON text
+        self.assertEqual(entry["response"]["calculation"]["conclusion"], out["calculation"]["conclusion"])   # and what the math came to
+        self.assertTrue(entry["response"]["calculation"]["ranking"])
+        self.assertTrue(bad["error"].startswith("profile: ") and not bad["error"].startswith("profile: profile"))
         self.assertEqual(self.c.call("GET", "/api/chooser/log?session=nope")[1]["items"], [])
         self.assertEqual(len(self.c.call("GET", "/api/chooser/log?decision=error")[1]["items"]), 1)
         self.assertEqual(self.c.call("GET", "/api/chooser/log/999999")[0], 404)
@@ -608,7 +652,7 @@ class ChooseApiTests(ServerCase):
         self.assertEqual(other.call("GET", "/api/chooser/log/export")[1]["entries"], [])
 
     def test_large_payloads_are_trimmed_for_storage(self):
-        from modelfit import chooserlog
+        from lom import chooserlog
         msgs = [{"role": "user" if i % 2 else "assistant", "content": "x" * 20_000} for i in range(30)]
         text, size, cut = chooserlog._stored_request({"messages": msgs})
         self.assertTrue(cut)

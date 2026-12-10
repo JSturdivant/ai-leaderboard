@@ -1,6 +1,6 @@
 # League of Models (L.O.M.)
 
-> Public brand: **League of Models**. Code, package, env vars, headers and API identifiers keep the internal name `modelfit`.
+> **League of Models** (short name **LOM**). The package, env vars, headers and API identifiers use the short name `lom`.
 
 **The right LLM for every job, at the right price.** League of Models joins live prices from every major provider with
 forty independent benchmarks from nine evaluators, picks the best model for each model slot ("alias") in your product, and tells
@@ -25,7 +25,7 @@ never holds your provider keys.
   a few ms, and every request and answer is kept in the workspace's Chooser log in the app. **Chooser Modes** (the
   Modes tab) are named setups for each alias: a benchmark mix, a performance/cost/speed tradeoff, constraints, and a
   sufficiency bar (how much performance is enough before cost decides). One mode is the workspace default, and it applies
-  when a request names none. The `modelfit-chooser` plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before
+  when a request names none. The `lom-chooser` plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before
   every model call, applies the choice in place on OpenRouter and Nous Portal, and takes per-session preferences
   (`/chooser coding`, `/chooser save`, `/chooser set tradeoff.cost=0.6`). Install it with one line:
   `curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…`. Docs: [docs/HERMES.md](docs/HERMES.md).
@@ -36,7 +36,7 @@ never holds your provider keys.
 * **Blog & Showdown:** `/league`, public and free, both linked from the main nav. **Blog** (`/league/blog`): live-generated posts on current
   rankings, model economics, use-case guides and per-model spotlights. **Showdown** (`/league/showdown`): standard
   prompts given to many models, each with a carousel of results (text, or web apps run in a sandboxed iframe).
-  Results are files under `app/showdown/` (format in `app/showdown/README.md`; check with `python3 -m modelfit.showdown`).
+  Results are files under `app/showdown/` (format in `app/showdown/README.md`; check with `python3 -m lom.showdown`).
 * **Deals:** promotions, discounts and price cuts on models from every approved provider (Nous Portal promo prices,
   OpenRouter endpoint discounts, price cuts found in the price history, and lab offers announced under `deals.offers` in
   `app/config.json`). Picks and routes are priced at the deal, so a new deal that brings a better model under an alias's
@@ -50,7 +50,7 @@ never holds your provider keys.
 * **Alias config & MCP:** `GET /v1/aliases/config` downloads every alias's current model and fallbacks (JSON, or
   dotenv with `?format=env`; ETag for cheap polling). Agents can get the same through MCP: the hosted endpoint
   `POST /mcp` (Streamable HTTP, API key as bearer token) or the stdlib stdio bridge served at
-  `/downloads/modelfit_mcp.py`, with tools `list_aliases`, `get_alias_model` and `get_alias_config`.
+  `/downloads/lom_mcp.py`, with tools `list_aliases`, `get_alias_model` and `get_alias_config`.
 * **API & webhooks:** `GET /v1/recommendations`; HMAC-signed `route.changed` / `picks.changed` events.
 
 Python 3.9+ standard library only: no `pip install`, no Node, no API keys for the data sources.
@@ -68,16 +68,16 @@ python3 server.py --open          # http://localhost:8787 — first data pass ta
 
 ```bash
 cd app
-MODELFIT_MODE=cloud python3 server.py
+LOM_MODE=cloud python3 server.py
 # landing page at /, pricing at /pricing, sign up at /signup, the app at /app
 ```
 
 **Production** (Docker, behind any TLS proxy):
 
 ```bash
-cp .env.example .env      # fill in MODELFIT_SECRET_KEY, MODELFIT_BASE_URL and the Stripe keys
-docker build -t modelfit .
-docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
+cp .env.example .env      # fill in LOM_SECRET_KEY, LOM_BASE_URL and the Stripe keys
+docker build -t lom .
+docker run -p 8787:8787 --env-file .env -v lom-data:/data lom
 ```
 
 ## Repository
@@ -86,40 +86,53 @@ docker run -p 8787:8787 --env-file .env -v modelfit-data:/data modelfit
 |---|---|
 | `app/server.py` | web server: marketing pages, the app, `/api/*`, public `/v1/*` |
 | `app/refresh.py` | CLI: refresh market data, rebuild, print picks (`--report`) |
-| `app/modelfit/` | data pipeline, scoring, and the SaaS layer (auth, plans, billing, tenants) |
+| `app/lom/` | data pipeline, scoring, and the SaaS layer (auth, plans, billing, tenants) |
 | `app/web/` | landing, pricing, sign-in, API docs, and the app (vanilla JS + vendored Chart.js) |
 | `app/config.json` | data sources, approved providers, benchmark weights, alias presets (no secrets) |
-| `app/modelfit/providers.py`, `view.py` | the provider catalogue, and a workspace's slice of the market by approved provider |
-| `app/modelfit/deals.py` | deals: promos, price cuts (price history), announced offers, and the picks they change |
-| `app/modelfit/ranker.py`, `triage.py` | the ranking API and the request classifier |
-| `app/modelfit/chooser.py` | the Chooser API for agents (`POST /v1/choose`, alias `/v1/select`): model, provider, reasoning level |
-| `app/modelfit/chooserlog.py` | the Chooser log (every request and answer, per workspace) |
-| `integrations/hermes/modelfit-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
-| `app/modelfit/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
-| `app/web/downloads/modelfit_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
+| `app/lom/providers.py`, `view.py` | the provider catalogue, and a workspace's slice of the market by approved provider |
+| `app/lom/deals.py` | deals: promos, price cuts (price history), announced offers, and the picks they change |
+| `app/lom/ranker.py`, `triage.py` | the ranking API and the request classifier |
+| `app/lom/chooser.py` | the Chooser API for agents (`POST /v1/choose`, alias `/v1/select`): model, provider, reasoning level |
+| `app/lom/chooserlog.py` | the Chooser log (every request and answer, per workspace) |
+| `integrations/hermes/lom-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
+| `app/lom/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
+| `app/web/downloads/lom_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
 | `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md) |
 
 Public API reference: `/docs` on any running instance.
+
+## Deploying the EC2 host
+
+```sh
+scripts/deploy-lom.sh --key ~/.ssh/<key>.pem --host ec2-user@<host>
+```
+
+It deploys `app/` **and** the plugin source `integrations/hermes/lom-chooser/`, then points
+`LOM_PLUGIN_DIR` at it, restarts `lom.service` and verifies `/healthz` plus the plugin manifest.
+Deploy the app on its own (`git archive <ref>:app`) and `/v1/choose/client`, `/downloads/lom-chooser.tar.gz` and the
+one-line installer all answer 404 — the server serves the plugin from disk, so the plugin tree has to be there too.
+The server looks for it in `$LOM_PLUGIN_DIR`, `<app>/../integrations/hermes/`, `<app>/integrations/hermes/`,
+`/var/www/lom-plugin/` and `/srv/integrations/hermes/`, in that order.
 
 ## Plans
 
 Free (unlimited aliases and API requests during the beta, 5 fallbacks) · Pro $19/mo (25 aliases, 10k API and Chooser
 requests/day, pinning and switch thresholds, 3 fallbacks, custom weights, webhooks, CSV) · Team $79/mo (shared
 workspace, 5 seats, 100 aliases, 100k requests/day, 5 fallbacks). Limits live in
-`app/modelfit/plans.py`. Rationale and funnel: [docs/GTM.md](docs/GTM.md).
+`app/lom/plans.py`. Rationale and funnel: [docs/GTM.md](docs/GTM.md).
 
 ## Upgrading from the single-user leaderboard
 
-* The app moved from `local/` to `app/` and the package from `leaderboard` to `modelfit`.
+* The app moved from `local/` to `app/` and the package from `leaderboard` to `lom`.
 * Your tuning is imported automatically on first run: a `weights.json` in `app/`, `local/` or the repository root is
-  read into the self-hosted workspace (stored in `app/var/modelfit.db`). Recommendations are now served at
+  read into the self-hosted workspace (stored in `app/var/lom.db`). Recommendations are now served at
   `http://localhost:8787/v1/recommendations` (no key needed locally) instead of being written into `weights.json`.
   Self-hosted agents can ask `http://localhost:8787/v1/choose` which model to call. The OpenAI-compatible gateway
   (`/v1/chat/completions` with `OPENROUTER_API_KEY`) has been retired: it answers 410, and stored provider keys are
   deleted on upgrade.
-* The webhook token is no longer stored in `config.json`. Set `MODELFIT_WEBHOOK_URL` and `MODELFIT_WEBHOOK_SECRET`
+* The webhook token is no longer stored in `config.json`. Set `LOM_WEBHOOK_URL` and `LOM_WEBHOOK_SECRET`
   (your old token) before the first run, or set the URL under *Settings → Webhook*. Self-hosted deliveries still
-  send `X-Sync-Token` when seeded from a token, plus the new `X-Modelfit-Signature`.
+  send `X-Sync-Token` when seeded from a token, plus the new `X-LOM-Signature`.
 * `current_models` from `config.json` seed the self-hosted workspace; afterwards set them per alias under *Tune*.
 
 ## Development

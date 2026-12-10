@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from modelfit import showdown
+from lom import showdown
 from tests.test_server import Client, ServerCase
 
 
