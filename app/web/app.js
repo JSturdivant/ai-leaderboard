@@ -272,13 +272,13 @@
         }
         return out;
     }
-    function computeFit(m, name) {
+    function computeFit(m, name, minShare) {
         const w = aliasWeights(name), cats = computeCats(m, w), a = DATA.config.aliases[name];
         const used = activeCats(w).map((c) => [c, w.cats[c]]), total = fsum(used.map(([, x]) => x));
         const have = used.filter(([c]) => cats[c]);
         const share = total > 0 ? fsum(have.map(([, x]) => x)) / total : 0;
         let fit = null;
-        if (have.length && share >= (a.min_share ?? 0.6)) {
+        if (have.length && share >= (minShare ?? a.min_share ?? 0.6)) {
             const vals = used.map(([c, x]) => [cats[c] ? cats[c].s : priorOf(c), x]).filter(([v]) => v != null);
             fit = round1(fsum(vals.map(([v, x]) => v * x)) / fsum(vals.map(([, x]) => x)));
         }
@@ -357,8 +357,21 @@
             all.push(c);
             if (eligible(m, a)) ok.push(c);
         }
+        // Fallback: nothing inside the limits has enough data (typical for a free-only mode), so rank the eligible
+        // models on whatever data they do have rather than showing nothing (mirrors lom/picks.py).
+        let fallback = false;
+        if (!ok.length && unscored) {
+            for (const m of DATA.models) {
+                if (m._cost == null || !eligible(m, a)) continue;
+                const info = computeFit(m, name, 0);
+                if (info.fit == null) continue;
+                const c = { id: m.id, cost: m._cost, fit: info.fit, score: bestFitScore(info.fit, m._cost, m, pri) };
+                all.push(c); ok.push(c); fallback = true;
+            }
+            if (fallback) unscored = 0;
+        }
         const ranked = [...ok].sort(byBestFit);
-        const out = { a, pri, auto: !modeTradeoff(name), n: ok.length, unscored, ranked, top: ranked[0] || null, current: null };
+        const out = { a, pri, auto: !modeTradeoff(name), fallback, n: ok.length, unscored, ranked, top: ranked[0] || null, current: null };
         const curId = P.current[name] !== undefined ? P.current[name] : DATA.config.current_models[name];
         if (curId) {
             const cur = all.find((c) => c.id === curId);
@@ -1108,7 +1121,7 @@
     // What the picks are ranked by: under the price limit, the priorities over fit, cost and latency.
     function priText(p) { return `fit ${pct0(p.performance)} · cost ${pct0(p.cost)} · latency ${pct0(p.speed)}`; }
     function rankBasis(st) {
-        return `<div class="rank-basis" title="Models over the price limit are left out. The rest are ranked by a best-fit score: the fit (from performance tuning), cost and latency weighted by the priorities${st.auto ? " (Auto: as a typical request)" : ""}.">Ranked by ${st.auto ? "Auto priorities, " : ""}${priText(st.pri)}</div>`;
+        return `<div class="rank-basis" title="Models over the price limit are left out. The rest are ranked by a best-fit score: the fit (from performance tuning), cost and latency weighted by the priorities${st.auto ? " (Auto: as a typical request)" : ""}.">Ranked by ${st.auto ? "Auto priorities, " : ""}${priText(st.pri)}</div>${st.fallback ? `<div class="rank-basis" title="No model within this mode's limits had enough benchmark data, so they are ranked on whatever data they do have.">Limited benchmark data: best available</div>` : ""}`;
     }
     function missing(m, name) {
         const w = aliasWeights(name).cats, have = fitInfo(m, name).cats;
