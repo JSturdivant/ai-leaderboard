@@ -704,9 +704,14 @@ input[type="range"]:focus-visible, .chip:focus-visible, .defmode:focus-visible {
 .tri-presets .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text-primary); }
 
 /* Chooser performance report */
-:root { --rp-save: #6246ea; --rp-upgrade: #d9480f; --rp-kept: #b9bfcf; --rp-other: #dfe2ec; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --rp-save: #9b85ff; --rp-upgrade: #e8692a; --rp-kept: #4a5168; --rp-other: #262b3d; } }
-:root[data-theme="dark"] { --rp-save: #9b85ff; --rp-upgrade: #e8692a; --rp-kept: #4a5168; --rp-other: #262b3d; }
+:root { --rp-save: #6246ea; --rp-upgrade: #d9480f; --rp-kept: #b9bfcf; --rp-other: #dfe2ec; --rp-time: #257de0; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --rp-save: #9b85ff; --rp-upgrade: #e8692a; --rp-kept: #4a5168; --rp-other: #262b3d; --rp-time: #338ced; } }
+:root[data-theme="dark"] { --rp-save: #9b85ff; --rp-upgrade: #e8692a; --rp-kept: #4a5168; --rp-other: #262b3d; --rp-time: #338ced; }
+.rp-tax { margin-bottom: 20px; }
+.rp-tax > .lbl { display: block; margin-bottom: 4px; }
+.rp-tax .rp-chart.rp-tax-chart { height: 150px; }
+.rp-tax .cx-ev { margin: 0 0 10px; }
+.rp-tax .rp-tax-meters { margin-bottom: 12px; }
 .rp-ctrl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rp-headline { margin: 10px 0 14px; font-size: 0.92rem; line-height: 1.5; color: var(--text-primary); max-width: 92ch; }
 .rp-meters { margin-bottom: 20px; }

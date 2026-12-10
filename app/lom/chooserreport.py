@@ -20,12 +20,15 @@ Costs are the Chooser's own estimates at decision time (expected tokens, thinkin
 provider), not billed amounts. Performance is the benchmark score (0-100) on the request's blended mix, the same
 number the Chooser ranks by; it is an estimate of capability, not a measured outcome. Rows logged before baselines
 carried a `performance` have it recomputed from today's benchmarks with the logged mix.
+
+The time tax (timetax.py) covers every logged call, rejected ones and `none` included: the wall time agents spent
+asking the Chooser, per call, per user turn and per session, and by day.
 """
 
 import json
 import time
 
-from . import chooserlog, context as context_mod, db, ranker
+from . import chooserlog, context as context_mod, db, ranker, timetax
 
 MAX_DAYS = chooserlog.KEEP_DAYS
 OUTCOMES = ("cheaper", "upgraded", "kept", "other")
@@ -35,7 +38,8 @@ REL_EPS = 1e-4          # relative: a smaller cost difference is "the same cost"
 TOP = 10
 CSV_COLUMNS = ("id", "time_utc", "agent", "session_id", "mode", "category", "complexity", "decision", "baseline_kind",
                "baseline_model", "model", "provider", "reasoning_effort", "baseline_usd", "chooser_usd", "saved_usd",
-               "baseline_performance", "chooser_performance", "performance_delta", "target", "meets_target", "outcome")
+               "baseline_performance", "chooser_performance", "performance_delta", "target", "meets_target", "outcome",
+               "time_ms", "time_source")
 
 
 def _num(v):
@@ -171,10 +175,10 @@ def load(wsid, since, agent=None, session=None, mode=None, snapshot=None):
     if session:
         where.append("session_id=?")
         args.append(session)
-    rows = db.all_(f"SELECT id, at, status, agent, session_id, profile, decision, took_ms, response FROM chooser_log "
-                   f"WHERE {' AND '.join(where)} ORDER BY id", *args)
+    rows = db.all_(f"SELECT id, at, status, agent, session_id, profile, decision, took_ms, server_ms, client_ms, failed_ms, "
+                   f"call_index, response FROM chooser_log WHERE {' AND '.join(where)} ORDER BY id", *args)
     want = mode.strip().lower() if isinstance(mode, str) and mode.strip() else None
-    out, counts, took = [], {"total": 0, "errors": 0, "none": 0}, []
+    out, counts, took, timed = [], {"total": 0, "errors": 0, "none": 0}, [], []
     for r in rows:
         try:
             resp = json.loads(r["response"]) if r["response"] else None
@@ -186,17 +190,21 @@ def load(wsid, since, agent=None, session=None, mode=None, snapshot=None):
             if want not in {str(x).lower() for x in (m.get("name"), p.get("name"), r["profile"]) if x}:
                 continue
         counts["total"] += 1
+        timed.append(r)
         if r["took_ms"] is not None:
             took.append(r["took_ms"])
         if r["status"] >= 400:
             counts["errors"] += 1
             continue
         f = facts(r, resp, snapshot)
+        if f is not None:
+            f["time_ms"], f["time_source"] = timetax.row_ms(r)
         if f is None:
             counts["none"] += 1
             continue
         out.append(f)
     counts["avg_took_ms"] = _avg(took, 2)
+    counts["time_rows"] = timed
     return out, counts
 
 
@@ -282,7 +290,19 @@ def headline(rep):
         s += f" {up['count']:,} were upgraded for harder tasks ({_money(up['cost_usd'])})."
     if p["avg_delta"] is not None:
         s += f" Benchmark performance per request: {p['avg_delta']:+g} points on average."
+    t = rep.get("time_tax") or {}
+    if t.get("avg_ms_per_call") is not None:
+        s += (f" Time tax: {_duration(t['total_ms'])} in all, {_duration(t['avg_ms_per_call'])} per call"
+              + (f", {_duration(t['avg_ms_per_turn'])} per turn" if t.get("avg_ms_per_turn") is not None else "") + ".")
     return s
+
+
+def _duration(ms):
+    if ms >= 3_600_000:
+        return f"{ms / 3_600_000:.1f} h"
+    if ms >= 60_000:
+        return f"{ms / 60_000:.1f} min"
+    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{ms:.0f} ms"
 
 
 def aggregate(fs, counts, *, days, since, until, filters=None):
@@ -413,6 +433,7 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
         "moves": move_rows[:TOP],
         "models": model_rows,
         "tokens": tokens_block(fs),
+        "time_tax": timetax.block(counts.get("time_rows") or [], since, until),
         "examples": {
             "biggest_savings": [_example(f) for f in sorted(by_o["cheaper"], key=lambda f: -f["saved_usd"])[:5]],
             "biggest_upgrades": [_example(f) for f in sorted(by_o["upgraded"], key=lambda f: f["saved_usd"])[:5]],
@@ -427,6 +448,9 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
             "An agent in advise mode may not have applied every recommendation.",
             "Where the tokens go: each call's parts as the client measured them (metadata.composition, Hermes plugin "
             "1.7+) or as the Chooser estimated them from the messages; costs on the chosen model, cache reads included.",
+            "Time tax: the wall time agents spent asking the Chooser, per call as the agent measured it (request "
+            "building and round trip; Hermes plugin 1.8+), else the server's time. A turn starts at api_call_index 1; "
+            "calls that got no answer count on the next call's day.",
             f"The log keeps {chooserlog.KEEP_DAYS} days (newest {chooserlog.KEEP_ROWS:,} requests per workspace).",
         ],
     }
@@ -468,7 +492,8 @@ def csv_rows(wsid, days=30, agent=None, session=None, mode=None, snapshot=None, 
                f["baseline_model"] or "", f["model"], f["provider"] or "", f["reasoning_effort"] or "",
                _fmt(f["baseline_usd"]), _fmt(f["chooser_usd"]), _fmt(f["saved_usd"]), _fmt(f["baseline_performance"]),
                _fmt(f["chooser_performance"]), _fmt(f["performance_delta"]), _fmt(f["target"]),
-               "" if f["meets_target"] is None else str(bool(f["meets_target"])).lower(), f["outcome"] or ""]
+               "" if f["meets_target"] is None else str(bool(f["meets_target"])).lower(), f["outcome"] or "",
+               _fmt(f.get("time_ms")), f.get("time_source") or ""]
 
 
 def _fmt(v):

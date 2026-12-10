@@ -157,6 +157,16 @@ MIGRATIONS = [
         n INTEGER NOT NULL, ratio REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (workspace_id, kind, key)
     );
     """,
+    # 9: the Chooser time tax (timetax.py): the server's and the agent's time per call, calls that got no answer,
+    #    the call's place in its turn, and the answer's id (the agent reports its own time with the next request)
+    """
+    ALTER TABLE chooser_log ADD COLUMN choice_id TEXT;
+    ALTER TABLE chooser_log ADD COLUMN server_ms REAL;
+    ALTER TABLE chooser_log ADD COLUMN client_ms REAL;
+    ALTER TABLE chooser_log ADD COLUMN failed_ms REAL;
+    ALTER TABLE chooser_log ADD COLUMN call_index INTEGER;
+    CREATE INDEX chooser_log_choice ON chooser_log(workspace_id, choice_id);
+    """,
 ]
 
 _local = threading.local()

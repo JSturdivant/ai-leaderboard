@@ -2501,7 +2501,16 @@
             <div class="list"><div class="list-row ms-row ms-th"><span>Mode</span><span>Priorities</span><span>Limits</span></div>${rows}</div></div>`;
     }
     // ── chooser performance report: savings against the agents' default models, upgrades, performance ─────
-    let REPORT = null, reportDays = 30, reportChart = null;
+    let REPORT = null, reportDays = 30, reportChart = null, taxChart = null;
+    // a duration in milliseconds, at a readable unit
+    const msR = (ms) => ms == null ? "—" : ms >= 3600000 ? (ms / 3600000).toFixed(1) + " h" : ms >= 60000 ? (ms / 60000).toFixed(1) + " min" : ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : Math.round(ms) + " ms";
+    // the Chooser log's time column: the agent's own time (round trip) when it reported one, else the server's
+    function tookCell(x) {
+        const ms = x.client_ms != null ? x.client_ms : x.server_ms != null ? x.server_ms : x.took_ms;
+        const tip = [x.client_ms != null ? `agent ${x.client_ms.toFixed(1)} ms (request + round trip)` : null, x.server_ms != null ? `server ${x.server_ms.toFixed(1)} ms` : null,
+            x.took_ms != null ? `decision ${x.took_ms.toFixed(1)} ms` : null, x.failed_ms ? `+ ${msR(x.failed_ms)} lost to the call before (no answer)` : null].filter(Boolean).join(" · ");
+        return `<td class="num nowrap" title="${esc(tip)}">${ms != null ? msR(ms) : "—"}${x.client_ms != null ? "" : ms != null ? ' <small class="muted">server</small>' : ""}</td>`;
+    }
     const REPORT_DAYS = [[1, "24 h"], [7, "7 days"], [30, "30 days"]];
     const usdR = (v) => {
         if (v == null) return "—";
@@ -2526,8 +2535,8 @@
         const head = `<div class="ms-head"><h2>${icon("chart")}Performance report</h2>${ctrl}</div>`;
         if (!rep) return `<div class="card set-card full" id="chooserReport">${head}<div class="pick-empty">Could not load the report.</div></div>`;
         const req = rep.requests, c = rep.cost, o = rep.outcomes, p = rep.performance;
-        const foot = `<p class="muted rp-foot">${req.total.toLocaleString()} request${req.total === 1 ? "" : "s"}${req.errors ? ` (${req.errors} rejected)` : ""} · ${req.sessions} agent session${req.sessions === 1 ? "" : "s"}${req.avg_took_ms != null ? ` · ${req.avg_took_ms.toFixed(1)} ms per decision` : ""} · the log keeps 30 days.</p>`;
-        if (!req.baselined) return `<div class="card set-card full" id="chooserReport">${head}<p class="rp-headline">${esc(rep.headline)}</p>${req.total ? foot : ""}</div>`;
+        const foot = `<p class="muted rp-foot">${req.total.toLocaleString()} request${req.total === 1 ? "" : "s"}${req.errors ? ` (${req.errors} rejected)` : ""} · ${req.sessions} agent session${req.sessions === 1 ? "" : "s"} · the log keeps 30 days.</p>`;
+        if (!req.baselined) return `<div class="card set-card full" id="chooserReport">${head}<p class="rp-headline">${esc(rep.headline)}</p>${timeTaxSection(rep.time_tax)}${req.total ? foot : ""}</div>`;
         const meter = (label, val, sub, tip) => `<div class="meter"${tip ? ` title="${esc(tip)}"` : ""}><span class="lbl">${label}</span><b>${val}</b><span class="rp-sub">${sub}</span></div>`;
         const net = c.net_saved_usd;
         const meters = `<div class="meters rp-meters">
@@ -2553,7 +2562,41 @@
             <div class="rp-grid"><div><div class="lbl">Saved and spent per day</div>${rpLegend(["cheaper", "upgraded"])}<div class="rp-chart"><canvas id="rpChart" role="img" aria-label="${esc(`Per day: money saved by cheaper models (up) and spent on upgrades (down). Total ${usdR(c.gross_saved_usd)} saved, ${usdR(c.upgrade_cost_usd)} on upgrades.`)}"></canvas></div></div>
             <div><div class="lbl">By task difficulty</div>${rpLegend(["cheaper", "kept", "upgraded", "other"])}${diffTable}</div></div>
             <div class="rp-grid"><div><div class="lbl">Top model moves</div>${movesTable}</div><div><div class="lbl">Biggest upgrades</div>${upList}</div></div>
-            ${tokensSection(rep.tokens)}${notes}${foot}</div>`;
+            ${timeTaxSection(rep.time_tax)}${tokensSection(rep.tokens)}${notes}${foot}</div>`;
+    }
+    // the time tax: how long agents spent asking the Auto-Chooser before their model calls
+    function timeTaxSection(t) {
+        if (!t || !(t.calls + t.failed_calls)) return "";
+        const meter = (label, val, sub, tip) => `<div class="meter" title="${esc(tip)}"><span class="lbl">${label}</span><b>${val}</b><span class="rp-sub">${sub}</span></div>`;
+        const n = t.calls + t.failed_calls;
+        const meters = `<div class="meters rp-meters rp-tax-meters">
+            ${meter("Total", msR(t.total_ms), `${n.toLocaleString()} call${n === 1 ? "" : "s"}${t.failed_calls ? ` · ${t.failed_calls.toLocaleString()} without an answer (${msR(t.failed_ms)})` : ""}`, "Wall time agents spent asking the Auto-Chooser in this period, every call included (rejected ones, and calls that got no answer)")}
+            ${meter("Per call", msR(t.avg_ms_per_call), `median ${msR(t.p50_ms)} · p95 ${msR(t.p95_ms)}`, "Average wall time of one Auto-Chooser call")}
+            ${meter("Per turn", msR(t.avg_ms_per_turn), t.turns ? `${t.turns.toLocaleString()} turn${t.turns === 1 ? "" : "s"} · ${t.calls_per_turn} call${t.calls_per_turn === 1 ? "" : "s"} each` : "no turns", "Time per user turn: a turn starts at the first model call after the user's message (api_call_index 1); calls inside the tool loop add to it")}
+            ${meter("Per session", msR(t.avg_ms_per_session), `${t.sessions.toLocaleString()} session${t.sessions === 1 ? "" : "s"} (tasks)`, "Time per agent session (one task, start to finish)")}</div>`;
+        const src = t.measured_by_agent
+            ? `Measured by the agent on ${pctR(t.agent_share)} of calls (building the request and the round trip)${t.avg_network_ms != null ? `: the server's ${msR(t.avg_server_ms)} plus ${msR(t.avg_network_ms)} of network and client time per call` : ""}${t.measured_by_agent < t.calls ? "; the rest is the server's time" : ""}.`
+            : `The server's time per call${t.avg_server_ms != null ? ` (${msR(t.avg_server_ms)} on average)` : ""}; the network round trip is not in it. The Hermes plugin 1.8+ reports the agent's own time.`;
+        return `<div class="rp-tax"><div class="lbl">Time tax</div><p class="muted cx-ev">How long your agents waited on the Auto-Chooser before their model calls. ${src}</p>${meters}
+            <div class="rp-chart rp-tax-chart"><canvas id="rpTaxChart" role="img" aria-label="${esc(`Time spent asking the Auto-Chooser per day. ${msR(t.total_ms)} in total, ${msR(t.avg_ms_per_call)} per call.`)}"></canvas></div></div>`;
+    }
+    function drawTaxChart(rep) {
+        if (taxChart) { taxChart.destroy(); taxChart = null; }
+        const cv = $("rpTaxChart"), t = rep && rep.time_tax;
+        if (!cv || !t || typeof Chart === "undefined") return;
+        const days = t.by_day, text = css("--text-secondary"), grid = css("--chart-grid");
+        const fmtDay = (d) => new Date(d + "T00:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+        taxChart = new Chart(cv.getContext("2d"), {
+            type: "bar",
+            data: { labels: days.map((d) => fmtDay(d.day)), datasets: [{ label: "Time asking the Auto-Chooser", data: days.map((d) => d.total_ms), backgroundColor: css("--rp-time"),
+                borderRadius: 4, borderSkipped: "start", borderWidth: 0, categoryPercentage: 0.8, barPercentage: 0.9, maxBarThickness: 22 }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
+                scales: { x: { grid: { display: false }, ticks: { color: text, maxRotation: 0, autoSkip: true, maxTicksLimit: 8, font: { size: 11 } } },
+                    y: { beginAtZero: true, grid: { color: grid }, border: { display: false }, ticks: { color: text, font: { size: 11 }, maxTicksLimit: 4, callback: (v) => (v ? msR(v) : "0") } } },
+                plugins: { legend: { display: false }, annotation: { annotations: {} },
+                    tooltip: { callbacks: { label: (it) => ` ${msR(it.raw)} in all`,
+                        footer: (items) => { const d = days[items[0].dataIndex], k = d.calls + d.failed_calls; return k ? [`${k} call${k === 1 ? "" : "s"} · ${msR(d.avg_ms_per_call)} per call`, d.turns ? `${d.turns} turn${d.turns === 1 ? "" : "s"} · ${msR(d.avg_ms_per_turn)} per turn` : null].filter(Boolean) : "No calls"; } } } } },
+        });
     }
     // where the tokens go across the period's calls: the parts of a call as a share of tokens and of spend
     function tokensSection(t) {
@@ -2568,6 +2611,7 @@
             <div class="rp-scroll"><table class="plain rp-table"><tr><th>Part of the call</th><th class="num">Tokens</th><th class="num">Share</th><th class="num">From cache</th><th class="num">Spend</th><th class="num">Share</th></tr>${rows}</table></div></div>`;
     }
     function drawReportChart(rep) {
+        drawTaxChart(rep);
         if (reportChart) { reportChart.destroy(); reportChart = null; }
         const cv = $("rpChart");
         if (!cv || !rep || typeof Chart === "undefined") return;
@@ -2733,7 +2777,7 @@
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
-            <td class="num">${x.took_ms != null ? x.took_ms.toFixed(1) + " ms" : "—"}</td></tr>`;
+            ${tookCell(x)}</tr>`;
     }
     function chooserPitch() {
         return `<div class="card set-card full route-pitch"><h2>${icon("sparkle")}The right model for every agent call</h2>

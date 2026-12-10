@@ -143,10 +143,14 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         decision = sess.turn_decision                     # once per user turn: reuse it inside the tool loop
         estimate = rc.request_estimate(request)
     else:
+        cl = _state["client"]
+        t0 = time.perf_counter()
         payload = rc.build_payload(cfg, request, default_model=sess.configured_model or model, provider=provider, session=sess,
                                    api_call_index=api_call_count, agent="hermes",
-                                   agent_version=_state["hermes_version"], platform=platform)
-        decision = _state["client"].choose(payload)
+                                   agent_version=_state["hermes_version"], platform=platform,
+                                   report_time=bool(getattr(cl, "reports_time", False)))
+        decision = cl.choose(payload)
+        _time_tax(sess, cl, decision, (time.perf_counter() - t0) * 1000)
         estimate = sess.last_input_estimate
         if decision is not None:
             sess.mode_changed = False                     # the server has acted on it (or could not: it says so in the log)
@@ -183,6 +187,21 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         _native_switch(sess, session_id, new["model"], provider)
     return {"request": new, "source": PLUGIN_ID, "name": "model-chooser",
             "reason": f"{decision.get('decision')}: {decision.get('reason', '')}"[:500]}
+
+
+def _time_tax(sess, cl, decision, ms):
+    """Count what asking the Chooser cost this call (request building and round trip) and keep it for the next request,
+    which reports it (metadata.last_choice): against the answer's id, or without one when no answer came. A request the
+    server rejected (HTTP 400) is logged with the server's own time, and a call the circuit breaker skipped cost nothing."""
+    status = getattr(cl, "last_status", 0)
+    if status is None:
+        return
+    sess.ledger.chooser_ms += ms
+    sess.ledger.chooser_calls += 1
+    if isinstance(decision, dict) and isinstance(decision.get("id"), str):
+        sess.last_choice = {"id": decision["id"], "ms": round(ms, 1)}
+    elif status != 400:
+        sess.last_choice = {"ms": round(ms, 1)}
 
 
 def _native_switch(sess, session_id, model, provider):
@@ -963,6 +982,11 @@ def _status(explain=False):
     cl = _state["client"]
     if cl and cl.last_latency_ms is not None:
         lines.append(f"last API latency: {cl.last_latency_ms} ms")
+    taxed = [s.ledger for s in _state["sessions"].all() if s.ledger.chooser_calls] if _state.get("sessions") else []
+    if taxed:
+        ms, n = sum(x.chooser_ms for x in taxed), sum(x.chooser_calls for x in taxed)
+        lines.append(f"time tax: {ms / 1000:.1f} s asking the Chooser over {n} call{'s' if n != 1 else ''} "
+                     f"({ms / n:.0f} ms per call)")
     if cl and cl.last_error:
         lines.append(f"last error: {cl.last_error}")
     if sync and sync.modes:

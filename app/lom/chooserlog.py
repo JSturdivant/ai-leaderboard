@@ -20,7 +20,8 @@ PROMPT_CHARS = 20_000
 SUMMARY_COLS = ("id", "at", "status", "via", "agent", "session_id", "profile", "decision", "model", "provider", "incumbent",
                 "default_model", "reasoning_effort", "category", "complexity", "expected_usd", "saved_usd", "took_ms",
                 "error", "request_bytes", "truncated", "task_type", "confidence", "complexity_score", "dependence",
-                "context_weight", "transport_usd", "switch_net_usd", "mode_name", "constraints")
+                "context_weight", "transport_usd", "switch_net_usd", "mode_name", "constraints", "server_ms", "client_ms",
+                "failed_ms", "call_index")
 
 
 def _dump(obj):
@@ -46,11 +47,22 @@ def _stored_request(body):
     return out, size, True
 
 
-def record(wsid, *, body, response=None, status=200, error=None, via=None):
-    """Store one call. Never raises (the answer has already been computed; logging must not break it)."""
+def record(wsid, *, body, response=None, status=200, error=None, via=None, server_ms=None, last_choice=None):
+    """Store one call. Never raises (the answer has already been computed; logging must not break it).
+    server_ms: the handler's wall time. last_choice: the agent's report of its previous call (timetax.parse_last_choice):
+    its time goes on that call's row, or on this one as `failed_ms` when the previous call got no answer."""
     try:
         r = response or {}
         meta = body.get("metadata") if isinstance(body, dict) and isinstance(body.get("metadata"), dict) else {}
+        failed_ms = None
+        if last_choice:
+            if last_choice.get("id"):
+                db.run("UPDATE chooser_log SET client_ms=? WHERE workspace_id=? AND choice_id=? AND client_ms IS NULL",
+                       last_choice["ms"], wsid, last_choice["id"])
+            else:
+                failed_ms = last_choice["ms"]
+        idx = meta.get("api_call_index")
+        idx = idx if isinstance(idx, int) and not isinstance(idx, bool) and 0 < idx < 1_000_000 else None
         agent = body.get("agent") if isinstance(body, dict) else None
         agent = agent.get("name") if isinstance(agent, dict) else agent
         inc = body.get("incumbent") if isinstance(body, dict) else None
@@ -67,8 +79,9 @@ def record(wsid, *, body, response=None, status=200, error=None, via=None):
         db.run("INSERT INTO chooser_log (workspace_id, at, status, via, agent, session_id, profile, decision, model, provider, "
                "incumbent, default_model, reasoning_effort, category, complexity, expected_usd, saved_usd, took_ms, error, "
                "request, response, request_bytes, truncated, task_type, confidence, complexity_score, dependence, "
-               "context_weight, transport_usd, switch_net_usd, mode_name, constraints) "
-               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               "context_weight, transport_usd, switch_net_usd, mode_name, constraints, choice_id, server_ms, "
+               "failed_ms, call_index) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                wsid, time.time(), int(status), via, str(agent)[:60] if agent else None,
                str(meta.get("session_id"))[:120] if meta.get("session_id") else None,
                str(prof)[:60] if isinstance(prof, str) else None, r.get("decision"), r.get("model"), r.get("provider"),
@@ -79,7 +92,8 @@ def record(wsid, *, body, response=None, status=200, error=None, via=None):
                (error or "")[:500] or None, req_text, _dump(response if response is not None else {"error": error}),
                size, int(cut), task.get("task_type"), task.get("confidence"), tri.get("complexity_score"),
                sc.get("dependence"), sc.get("context_weight"), ledger.get("transport_usd"), ledger.get("net_usd"),
-               str(mode.get("name"))[:60] if mode.get("name") else None, _dump(applied) if applied else None)
+               str(mode.get("name"))[:60] if mode.get("name") else None, _dump(applied) if applied else None,
+               str(r.get("id"))[:64] if r.get("id") else None, server_ms, failed_ms, idx)
         if random.random() < 0.02:
             prune(wsid)
     except Exception:  # noqa: BLE001 - an audit write failing must not fail the request
@@ -147,7 +161,9 @@ EXPORT_ABOUT = (
     "recommendation. 'decision' is switch|stay|choose|none; 'status' >= 400 marks a rejected request ('error' says why). "
     "'at' is Unix seconds (UTC) and 'at_iso' the same time as ISO 8601. 'expected_usd' is the expected cost of the "
     "request on the chosen model and 'saved_usd' the expected saving against the default/incumbent model; 'took_ms' "
-    "is the Chooser's decision time.")
+    "is the Chooser's decision time, 'server_ms' the server's whole time on the request, 'client_ms' the agent's own "
+    "time on it (request building and round trip, reported with its next request) and 'failed_ms' the time the agent "
+    "lost to a previous call that got no answer. 'call_index' is the call's place in its user turn (1 = first).")
 
 
 def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
