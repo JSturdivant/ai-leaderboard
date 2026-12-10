@@ -32,6 +32,10 @@ never holds your provider keys.
   every model call, applies the choice in place on OpenRouter and Nous Portal, and takes per-session preferences
   (`/chooser coding`, `/chooser save`, `/chooser set tradeoff.cost=0.6`). Install it with one line:
   `curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…`. Docs: [docs/HERMES.md](docs/HERMES.md).
+  **How the Chooser works** is an animated six-step explainer of one decision (ask, triage, filter, weigh, stay or
+  switch, direct call) on the landing page, the Chooser tab and Methodology. It is `app/web/assets/chooser-flow.js`
+  and `.css`, dependency-free, and mounts into any `<div data-chooser-flow>`; it plays only while on screen and
+  honours reduced motion.
 * **Picks:** for each alias (budget + requirements + what matters), the top three fits, always current. An alias's
   current route is the default model of its Chooser mode.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.

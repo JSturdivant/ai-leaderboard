@@ -12,6 +12,7 @@
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/brand.css">
     <link rel="stylesheet" href="/assets/site.css">
+    <link rel="stylesheet" href="/assets/chooser-flow.css">
     <script src="/assets/theme.js"></script>
 </head>
 <body>
@@ -94,10 +95,21 @@
         </div>
     </section>
 
+    <section class="section" id="chooser" style="padding-top:0">
+        <div class="wrap">
+            <div class="section-head">
+                <span class="eyebrow">The Chooser, step by step</span>
+                <h2>What happens in the milliseconds before each model call</h2>
+                <p>Your agent asks, the Chooser decides locally, and your agent calls the provider itself. Here is one decision, from prompt to answer.</p>
+            </div>
+            <div class="card cf-shell"><div data-chooser-flow></div></div>
+        </div>
+    </section>
+
     <section class="section" style="padding-top:0">
         <div class="wrap split">
             <div>
-                <span class="eyebrow">The Chooser</span>
+                <span class="eyebrow">For agents</span>
                 <h2>Before every model call, ask which model should take it.</h2>
                 <p>Your agent sends a compact summary of the call it is about to make. The Chooser classifies the task locally, weighs your constraints, weights and the prompt cache, and answers with a model, a provider and a reasoning level. It also returns the expected cost and the saving. Your agent then makes the call itself.</p>
                 <ul class="ticks">
@@ -170,5 +182,6 @@
     </div>
 </footer>
 <script src="/assets/site.js"></script>
+<script src="/assets/chooser-flow.js" defer></script>
 </body>
 </html>

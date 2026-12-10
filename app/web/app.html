@@ -10,6 +10,7 @@
     <link rel="preload" href="/assets/fonts/inter-var-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/brand.css">
     <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/assets/chooser-flow.css">
     <script src="/assets/theme.js"></script>
 </head>
 <body class="app">
@@ -109,6 +110,10 @@
                     <p>Before each LLM call, your agent asks the Chooser which model, provider and reasoning level fit that call, within your constraints and budget. The Chooser recommends and the agent makes the call with its own keys. Every request and answer is logged here for audit.</p>
                 </div>
             </div>
+            <details class="card cf-help" id="chooserHow">
+                <summary><svg class="i"><use href="/assets/icons.svg#sparkle"/></svg><b>How the Chooser works</b><span class="muted">One decision, step by step</span></summary>
+                <div data-chooser-flow></div>
+            </details>
             <div id="chooserBody"><div class="spinner" style="margin:60px auto"></div></div>
         </section>
 
@@ -192,6 +197,9 @@
             <div class="view-head"><div><h1>Methodology</h1><p>How every score is built, where the data comes from, and what each benchmark measures.</p></div></div>
             <h2 class="section-title">How scores are built</h2>
             <div class="method" id="methodology"></div>
+            <h2 class="section-title" id="how-chooser">How the Chooser picks a model</h2>
+            <p class="muted" style="margin:-4px 0 12px;max-width:760px;font-size:.85rem">What happens between your agent's prompt and the model that answers it. The arithmetic behind each step is in <a href="https://github.com/JSturdivant/ai-leaderboard/blob/HEAD/docs/CHOOSER_ALGORITHM.md" target="_blank" rel="noopener">the Chooser algorithm</a>.</p>
+            <div class="card cf-shell"><div data-chooser-flow aria-label="How the Chooser picks a model, step by step"></div></div>
             <h2 class="section-title" id="sources">Sources &amp; freshness</h2>
             <p class="muted small" id="attribution"></p>
             <div class="table-wrapper card"><table class="plain" id="sourcesTable"></table></div>
@@ -233,5 +241,6 @@
 <script src="/vendor/chart.umd.js"></script>
 <script src="/vendor/chartjs-plugin-annotation.min.js"></script>
 <script src="/app.js"></script>
+<script src="/assets/chooser-flow.js" defer></script>
 </body>
 </html>
