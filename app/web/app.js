@@ -879,7 +879,7 @@
         const eff = (cur, withAuto, none) => `${none ? `<option value="" ${cur == null ? "selected" : ""}>${none}</option>` : ""}${withAuto ? `<option value="auto" ${cur === "auto" ? "selected" : ""}>Auto</option><option value="off" ${cur === "off" ? "selected" : ""}>Off</option>` : ""}${EFFORTS.map((e) => `<option value="${e}" ${cur === e ? "selected" : ""}>${e}</option>`).join("")}`;
         const suff = o.sufficiency, mode = typeof suff === "number" ? "custom" : suff === "off" ? "off" : "auto", sv = typeof suff === "number" ? suff : 0.5;
         return `<div class="ch-panel" data-chpanel="${esc(name)}">
-            <div class="tune-head"><b>${icon("sparkle")} Per-call limits</b>${ptag("ch")}<span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
+            <div class="tune-head"><b>${icon("sparkle")} Constraints</b>${ptag("ch")}<span class="muted" style="font-size:.74rem">for <code>/chooser ${esc(name.toLowerCase())}</code></span></div>
             ${ro ? `<div class="preview-note">${icon("lock")}<span>Sign up to edit Auto-Chooser settings.</span><a href="/signup">Start free</a></div>` : ""}
             <p class="w-hint">Applied by the Auto-Chooser on every call in this mode, on top of the shared criteria. They don't change the best fit model.</p>
             <fieldset class="ch-set"><legend>Constraints</legend>
