@@ -4,8 +4,8 @@ import copy
 import time
 import unittest
 
-from modelfit import chooserreport as R
-from modelfit import ranker
+from lom import chooserreport as R
+from lom import ranker
 from tests.test_chooser import CHAT, CODE, market, run
 from tests.test_server import Client, ServerCase
 
@@ -104,7 +104,7 @@ class ChooserBaselineTests(unittest.TestCase):
         body = {"messages": long_conv, "incumbent": "mid/general", "default_model": "frontier/max",
                 "metadata": {"seconds_since_last_request": 20, "cached_tokens": 8000}}
         r = run(self.snap, body)
-        from modelfit import chooser
+        from lom import chooser
         req, _ = chooser.parse(body)
         tri, _ = chooser.classify(req)
         cold = ranker.quote(self.snap, req, tri, "frontier/max")

@@ -1,4 +1,4 @@
-/* Modelfit app. Tokens and shared components live in /assets/brand.css. */
+/* League of Models app. Tokens and shared components live in /assets/brand.css. */
 body.app { background: var(--bg-primary); min-height: 100vh; }
 .icon-sun, .icon-moon { display: none; }
 :root[data-theme="dark"] .icon-sun { display: block; }
@@ -419,6 +419,9 @@ td.num { font-variant-numeric: tabular-nums; }
 .cl-table tr.cl-row { cursor: pointer; }
 .cl-table tr.cl-row:hover td, .cl-table tr.cl-row.open td { background: var(--accent-soft); }
 .cl-table td small { display: block; color: var(--text-muted); font-size: 0.72rem; margin-top: 2px; }
+.cl-table td.cl-con { max-width: 260px; }
+.cl-table td.cl-con .tag { display: inline-block; margin: 0 4px 3px 0; white-space: normal; }
+.cl-table td.cl-mode { white-space: nowrap; }
 .cl-table tr.cl-detail td { background: var(--bg-input); padding: 14px; }
 .cl-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
 .cl-pane-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 0.82rem; }
@@ -426,6 +429,10 @@ td.num { font-variant-numeric: tabular-nums; }
 .cl-json { max-height: 460px; overflow: auto; margin: 0; white-space: pre; }
 .cl-why { display: flex; gap: 8px; font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 12px; }
 .cl-why svg.i { flex: none; margin-top: 2px; }
+.cl-calc { margin: 0 0 12px; font-size: 0.8rem; }
+.cl-calc td small { display: block; color: var(--text-muted); font-size: 0.7rem; margin-top: 2px; white-space: normal; }
+.cl-calc th.num, .cl-calc td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.cl-calc .pill { font-size: 0.66rem; padding: 1px 7px; margin-left: 4px; }
 @media (max-width: 960px) { .cl-panes { grid-template-columns: 1fr; } }
 @media (max-width: 680px) { .route-grid { grid-template-columns: 1fr; } }
 

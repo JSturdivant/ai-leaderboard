@@ -19,27 +19,60 @@ How it hooks in (Hermes >= 0.19):
   once a day for a newer plugin version (``auto_update``). Neither runs on the model-call path.
 * ``chooser_preferences`` tool: lets the agent change this session's preferences when the user asks in plain
   words ("use cheaper models for the rest of this chat"); it cannot loosen the caps and exclusions in config.yaml.
-* ``modelfit-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
+* ``lom-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
 
 Fail-open: if the API is slow (timeout, default 1.5 s), down, or returns an error, Hermes proceeds with the model it
 would have used (the session's incumbent if the Chooser already switched it, so the prompt cache is kept).
 
-Configuration: ``MODELFIT_API_KEY`` (required) and, optionally, ``plugins.entries.modelfit-chooser`` in
+Configuration: ``LOM_API_KEY`` (required) and, optionally, ``plugins.entries.lom-chooser`` in
 ``~/.hermes/config.yaml``. See README.md.
 """
 
 import json
 import logging
+import sys
 import time
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
 from . import client as rc
 
 logger = logging.getLogger(__name__)
-PLUGIN_ID = "modelfit-chooser"
-_state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
-          "pending": None, "modes": None, "updater": None, "bg": None, "disabled": None}
+PLUGIN_ID = "lom-chooser"
+_ANCHOR = "_lom_chooser_process_state"
+_OWNER = object()  # this copy of the module; register() makes it the one whose hooks act
+
+
+def _process_state():
+    """The plugin's state, one per process, kept outside this module.
+
+    Hermes can import the plugin again in a running process (a forced plugin re-discovery re-runs the module and
+    register(); a plugin found in two places loads twice). Module globals would then start over, and the session
+    preferences the agent or /chooser had set (e.g. constraints.countries=US) would silently stop reaching the
+    Chooser, while a handler still bound to the old copy kept showing them. Every copy shares this dict instead."""
+    anchor = sys.modules.get(_ANCHOR)
+    if anchor is not None and getattr(anchor, "version", None) == rc.VERSION:
+        return anchor.state
+    if anchor is not None:  # another plugin version ran in this process: stop its background thread, start over
+        bg = (getattr(anchor, "state", None) or {}).get("bg")
+        if bg is not None:
+            bg.set()
+    anchor = types.ModuleType(_ANCHOR)
+    anchor.version = rc.VERSION
+    anchor.state = {"config": None, "client": None, "sessions": rc.Sessions(), "hermes_version": None, "current": None,
+                    "pending": None, "pending_mode_changed": False, "modes": None, "updater": None, "bg": None,
+                    "disabled": None, "ctx": None, "owner": None}
+    sys.modules[_ANCHOR] = anchor
+    return anchor.state
+
+
+_state = _process_state()
+
+
+def _stale():
+    """True in a copy of the module that a later register() superseded: its hooks must not act twice."""
+    return _state["owner"] is not None and _state["owner"] is not _OWNER
 
 
 def _load_config():
@@ -48,9 +81,9 @@ def _load_config():
         from hermes_cli.config import load_config  # Hermes' own config.yaml loader
 
         entries = ((load_config() or {}).get("plugins") or {}).get("entries") or {}
-        cfg = entries.get(PLUGIN_ID) or entries.get("modelfit-router") or {}  # 1.0 used the "router" name
+        cfg = entries.get(PLUGIN_ID) or entries.get("lom-router") or {}  # 1.0 used the "router" name
     except Exception as e:  # running outside Hermes (tests) or an older config layout
-        logger.debug("modelfit-chooser: no Hermes config (%s)", e)
+        logger.debug("lom-chooser: no Hermes config (%s)", e)
     return rc.Config(cfg if isinstance(cfg, dict) else {})
 
 
@@ -63,12 +96,17 @@ def _hermes_version():
         return None
 
 
-def configure(config=None):
-    """(Re)initialise from a Config (tests) or from env + Hermes config."""
+def configure(config=None, keep_sessions=False):
+    """(Re)initialise from a Config (tests) or from env + Hermes config. keep_sessions (register): keep the sessions,
+    their preferences and ledgers, and preferences held for the next session; only config and clients are rebuilt."""
     c = config or _load_config()
     cl = rc.ChooserClient(c)
-    _state.update(config=c, client=cl, sessions=rc.Sessions(), current=None, pending=None,
-                  modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
+    if _state["bg"] is not None:              # its thread holds the old ModesSync/Updater: stop it (register() starts a new one)
+        _state["bg"].set()
+        _state["bg"] = None
+    _state.update(config=c, client=cl, modes=rc.ModesSync(c, cl), updater=rc.Updater(c, cl))
+    if not keep_sessions:
+        _state.update(sessions=rc.Sessions(), current=None, pending=None, pending_mode_changed=False)
     return c
 
 
@@ -81,7 +119,8 @@ def _session(session_id):
     sess = _state["sessions"].get(session_id)
     if _state["pending"] is not None and not sess.ledger.calls and not sess.pending:
         sess.prefs = _state["pending"]
-        _state["pending"] = None
+        sess.mode_changed = _state["pending_mode_changed"]
+        _state["pending"], _state["pending_mode_changed"] = None, False
     _state["current"] = sess.id
     return sess
 
@@ -91,32 +130,35 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
                    api_call_count=None, api_request_id=None, **_):
     """Hermes calls this with the provider kwargs it is about to send. Return {"request": ...} to change them."""
     cfg = _state["config"]
-    if not cfg or not cfg.api_key or not isinstance(request, dict) or _state["disabled"]:
+    if not cfg or not cfg.api_key or not isinstance(request, dict) or _state["disabled"] or _stale():
         return None
     sess = _session(session_id)
     eff = rc.effective(cfg, sess)
     if eff["mode"] == "off":
         return None
+    if model and model != sess.native_model:
+        sess.configured_model = model                     # the baseline for savings, even after a native switch
     decision = None
     if not eff["every_call"] and api_call_count and api_call_count > 1 and sess.turn_decision:
         decision = sess.turn_decision                     # once per user turn: reuse it inside the tool loop
     else:
-        payload = rc.build_payload(cfg, request, default_model=model, provider=provider, session=sess,
+        payload = rc.build_payload(cfg, request, default_model=sess.configured_model or model, provider=provider, session=sess,
                                    api_call_index=api_call_count, agent="hermes",
                                    agent_version=_state["hermes_version"], platform=platform)
         decision = _state["client"].choose(payload)
         if decision is not None:
+            sess.mode_changed = False                     # the server has acted on it (or could not: it says so in the log)
             sess.ledger.chosen += 1
             if not api_call_count or api_call_count <= 1:
                 sess.turn_decision = decision
     host = rc.PROVIDER_MAP.get((provider or "").lower())
     if decision is None:
         if _state["client"].last_error:
-            _log("modelfit-chooser: no decision (%s); request unchanged", _state["client"].last_error)
+            _log("lom-chooser: no decision (%s); request unchanged", _state["client"].last_error)
         # keep the incumbent (and its warm cache) rather than snapping back to the default model
         if eff["mode"] == "apply" and sess.last_model and sess.last_model != request.get("model") \
                 and host in rc.REWRITABLE and sess.last_provider == host:
-            new = dict(request, model=sess.last_model)
+            new = rc.with_model(cfg, request, sess.last_model, host)
             sess.pending[api_request_id or "_"] = {"model": sess.last_model, "provider": sess.last_provider, "fallback": True}
             return {"request": new, "source": PLUGIN_ID, "reason": "Chooser unavailable: kept the session's current model"}
         sess.pending[api_request_id or "_"] = {"model": request.get("model"), "provider": host}
@@ -129,17 +171,42 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     applied_provider = decision.get("provider") if new else host
     sess.pending[api_request_id or "_"] = {"model": sent, "provider": applied_provider, "decision": decision,
                                            "applied": bool(new)}
-    _log("modelfit-chooser: %s -> %s via %s, reasoning %s (%s; expected $%s)", decision.get("decision"),
+    _log("lom-chooser: %s -> %s via %s, reasoning %s (%s; expected $%s)", decision.get("decision"),
          decision.get("model"), decision.get("provider"), (decision.get("reasoning") or {}).get("effort") or "n/a",
          "applied" if new else "advisory", (decision.get("cost") or {}).get("expected_request_usd"))
     if new is None:
         return None
+    if new.get("model") != request.get("model"):
+        _native_switch(sess, session_id, new["model"], provider)
     return {"request": new, "source": PLUGIN_ID, "name": "model-chooser",
             "reason": f"{decision.get('decision')}: {decision.get('reason', '')}"[:500]}
 
 
+def _native_switch(sess, session_id, model, provider):
+    """Move the agent itself, through Hermes's /model path, when Hermes offers that to plugins (ctx.switch_model).
+
+    Then the following requests are built for the new model by Hermes: its cache-marker policy, context window
+    (compression), reasoning config and system prompt follow it. Hermes 0.19 has no such API, so each call is
+    rewritten in place instead (rc.with_model adds the cache breakpoints the new model needs); the conversation goes
+    with it either way, because Hermes re-sends the whole history on every call. The request already built for this
+    call is rewritten regardless. See docs/HERMES.md, "Switching through /model"."""
+    fn = getattr(_state.get("ctx"), "switch_model", None)
+    if not callable(fn):
+        return False
+    try:
+        ok = bool(fn(session_id=session_id, model=model, provider=provider, scope="session"))
+    except Exception as e:  # never break the call over it
+        _log("lom-chooser: native switch to %s failed (%s); rewriting in place", model, e)
+        return False
+    if ok:
+        sess.native_model = model
+    return ok
+
+
 # ── post_api_request hook ───────────────────────────────────────────────────────────
 def on_post_api_request(session_id=None, api_request_id=None, response=None, response_model=None, **_):
+    if _stale():
+        return None
     sess = _state["sessions"].get(session_id)
     p = sess.pending.pop(api_request_id or "_", None) or {}
     usage = (response or {}).get("usage") if isinstance(response, dict) else None
@@ -151,6 +218,7 @@ def on_post_api_request(session_id=None, api_request_id=None, response=None, res
     if usage:
         sess.last_prompt_tokens = usage.get("prompt_tokens") or (
             (usage.get("input_tokens") or 0) + (usage.get("cache_read_tokens") or 0) + (usage.get("cache_write_tokens") or 0))
+        sess.note_cache(model, sess.last_prompt_tokens, sess.last_upstream, now=sess.last_at)
     led = sess.ledger
     led.calls += 1
     if prev and model and prev != model:
@@ -182,16 +250,19 @@ def _prices_for(d, model):
 
 
 def on_session_end(session_id=None, **_):
+    if _stale():
+        return
     s = _state["sessions"].get(session_id)
     if s.ledger.calls:
         led = s.ledger.as_dict()
-        _log("modelfit-chooser: session %s: %s calls, %s switches, spent $%s, saved $%s vs default model",
+        _log("lom-chooser: session %s: %s calls, %s switches, spent $%s, saved $%s vs default model",
              session_id, led["calls"], led["switches"], led["spent_usd"], led["saved_usd"])
     _drop(session_id)
 
 
 def on_session_reset(session_id=None, **_):
-    _drop(session_id)
+    if not _stale():
+        _drop(session_id)
 
 
 def _drop(session_id):
@@ -244,20 +315,102 @@ def _guard(group, field, value):
     return value
 
 
+def _underlying(layer):
+    """What config.yaml, MODELFIT/LOM env vars and the session's local profile set, under the session's own overrides."""
+    return rc.effective(_state["config"], SimpleNamespace(prefs={**rc._empty_layer(), "session": dict(layer["session"])}))
+
+
+def _removal(layer, targets, source):
+    """Plan dropping (group, field) settings from the session. Returns (ops, notes, remaining); changes nothing.
+    Any setting: the session's own override is popped, which falls back to what config.yaml / env / the local profile
+    set. Constraints are hard limits, so beyond that the user can lift a value those set, for this session (a REMOVE
+    marker); the agent cannot, and `remaining` lists what keeps applying."""
+    base, ops, notes, remaining = _underlying(layer), [], [], []
+    for g, f in targets:
+        under = base.get(g, {}).get(f) if g != "session" else None
+        name = f"{g + '.' if g != 'session' else ''}{f}"
+        own = f in layer[g] and layer[g][f] is not rc.REMOVE
+        if g == "constraints" and under is not None:
+            if source == "agent":
+                if own:
+                    ops.append((g, f, "pop"))
+                    notes.append(f"{name} (this session's override)")
+                remaining.append(f"{name}={_fmt_val(under)}")
+            else:
+                ops.append((g, f, "mask"))
+                notes.append(f"{name} (was {_fmt_val(under)} from config.yaml or the profile)")
+        elif f in layer[g]:
+            ops.append((g, f, "pop"))
+            notes.append(name + (f" (back to {_fmt_val(under)})" if under is not None else ""))
+    return ops, notes, remaining
+
+
+def _remaining_note(remaining):
+    if not remaining:
+        return ""
+    return (f" STILL IN EFFECT: {', '.join(remaining)} is set in config.yaml (or a MODELFIT/LOM env var or a local profile); "
+            "an agent cannot lift it. The user can, for this session, with "
+            f"/chooser unset {' '.join(r.split('=')[0] for r in remaining)}, or by editing config.yaml.")
+
+
+def _apply_removal(layer, ops):
+    for g, f, how in ops:
+        if how == "mask":
+            layer[g][f] = rc.REMOVE
+        else:
+            layer[g].pop(f, None)
+
+
+MODE_LISTS = ("countries", "exclude_countries", "vendors", "exclude_vendors", "models", "exclude_models")
+
+
+def _mode_list_note(eff):
+    """The allow/deny lists the active server mode adds on the Chooser's side: a request can tighten them, never drop them."""
+    sync, name = _state["modes"], _active_server_mode(eff)
+    m = (sync.find(name) if sync and name else None) or {}
+    c = {k: v for k, v in (m.get("constraints") or {}).items() if k in MODE_LISTS and v}
+    if not c:
+        return ""
+    return (f" Mode {m.get('name', name)} also enforces {', '.join(f'{k}={_fmt_val(v)}' for k, v in sorted(c.items()))} "
+            "on the Chooser's side; to drop that, edit or leave the mode.")
+
+
+def _in_effect(sess, layer):
+    """One line: the constraints the next request carries, so a change can be checked right away."""
+    eff = rc.effective(_state["config"], sess if sess is not None else SimpleNamespace(prefs=layer))
+    c = eff["constraints"]
+    sent = ", ".join(f"{k}={_fmt_val(v)}" for k, v in sorted(c.items())) or "none"
+    return f" Constraints the next request sends: {sent}." + _mode_list_note(eff)
+
+
 def set_prefs(assignments, session_id=None, source="user"):
     sess, label = _prefs_target(session_id)
-    layer, done = _layer(sess), []
-    for group, field, value in assignments:
+    layer, done, switched, card = _layer(sess), [], "", ""
+    planned, removals = [], []
+    for group, field, value in assignments:       # validate everything first: a refused setting changes nothing
+        if value is rc.REMOVE:
+            if group == "session" and field in ("profile", "chooser_mode"):
+                raise rc.PrefError("to leave a mode, pick another one or 'default'")
+            removals.append((group, field))
+            continue
         if source == "agent":
             value = _guard(group, field, value)
+        planned.append((group, field, value))
+    ops, notes, remaining = _removal(layer, removals, source)
+    _apply_removal(layer, ops)
+    for group, field, value in planned:
         if group == "session" and field in ("profile", "chooser_mode"):
             _pick_mode(layer, value)
             s = layer["session"]
             done.append(f"{'mode' if 'chooser_mode' in s else 'profile'}={s.get('chooser_mode') or s.get('profile')}")
+            switched, card = _mode_switched(sess, layer), _mode_card(layer)
             continue
         layer[group][field] = value
         done.append(f"{group + '.' if group != 'session' else ''}{field}={_fmt_val(value)}")
-    return f"League of Models Chooser: set {', '.join(done)} for {label} (until it ends)."
+    what = ([f"set {', '.join(done)}"] if done else []) + ([f"removed {', '.join(notes)}"] if notes else []) \
+        + ([f"nothing to remove for {', '.join(f for _, f in removals)} in this session"] if removals and not notes else [])
+    return (f"League of Models Chooser: {'; '.join(what)} for {label} (until it ends)." + switched
+            + _remaining_note(remaining) + _in_effect(sess, layer) + card)
 
 
 def _pick_mode(layer, name):
@@ -285,20 +438,136 @@ def _pick_mode(layer, name):
     s["profile"] = name
 
 
+def _mode_switched(sess, layer):
+    """A Chooser mode was just picked (not a local config.yaml profile, which has no default model): the next
+    decision starts from that mode's default model (metadata.mode_changed). Returns what to tell the user."""
+    name = layer["session"].get("chooser_mode")
+    if not name:
+        return ""
+    if sess is not None:
+        sess.mode_changed, sess.turn_decision = True, None    # a tool loop already under way re-chooses
+    else:
+        _state["pending_mode_changed"] = True
+    sync = _state["modes"]
+    shown = (sync.default_mode if sync else None) if name.lower() == "default" else name
+    hit = sync.find(shown) if sync and shown else None
+    dm = ((hit or {}).get("default_model") or {}).get("model")
+    how = rc.effective(_state["config"], SimpleNamespace(prefs=layer))["mode"]
+    if not dm or how == "off":
+        return ""
+    if how == "advise":
+        return f" Advise mode: the Chooser will recommend its default model, {dm}, on the next call, not switch."
+    return f" The next call switches to its default model, {dm}, if it passes that request's constraints."
+
+
+def _pct_mix(d):
+    d = {k: float(v) for k, v in (d or {}).items() if isinstance(v, (int, float)) and v > 0}
+    z = sum(d.values())
+    return " · ".join(f"{k} {round(v / z * 100)}%" for k, v in sorted(d.items(), key=lambda kv: -kv[1])) if z else ""
+
+
+def _price_caps(c):
+    bits = []
+    if c.get("max_blended_cost") is not None:
+        bits.append(f"<= ${c['max_blended_cost']}/M tokens (blended)")
+    if c.get("max_cost_per_request") is not None:
+        bits.append(f"<= ${c['max_cost_per_request']}/request")
+    return " · ".join(bits)
+
+
+def _hard_limits(c):
+    bits = []
+    if c.get("min_context"):
+        bits.append(f"context >= {c['min_context'] // 1000}k")
+    if c.get("require_tools"):
+        bits.append("tool calling required")
+    if c.get("reasoning"):
+        bits.append("reasoning models only")
+    if c.get("free"):
+        bits.append("free models only")
+    for key, label in (("models", "only models"), ("exclude_models", "never models"), ("vendors", "only vendors"),
+                       ("exclude_vendors", "never vendors"), ("countries", "only countries"),
+                       ("exclude_countries", "never countries"), ("providers", "only providers")):
+        if c.get(key):
+            bits.append(f"{label} {_fmt_val(c[key])}")
+    return bits
+
+
+def _tradeoff_in(layer):
+    """(tradeoff {performance, cost, speed} summing to 1, or None = automatic; where it comes from) for a prefs layer."""
+    eff = rc.effective(_state["config"], SimpleNamespace(prefs=layer))
+    own = eff["tradeoff"] or {}
+    if own.get("auto"):
+        return None, "this session (automatic)" if (layer or {}).get("tradeoff") else "config.yaml (automatic)"
+    nums = {k: v for k, v in own.items() if k in _TRI}
+    if nums:
+        return _norm_tri(nums), "this session" if (layer or {}).get("tradeoff") else "config.yaml"
+    name = _active_server_mode(eff)
+    hit = _state["modes"].find(name) if _state["modes"] and name else None
+    if hit:
+        return (_norm_tri(hit["tradeoff"]) if hit.get("tradeoff") else None), f"mode {hit['name']}"
+    return None, "automatic"
+
+
+def _mode_card(layer):
+    """What the user just switched to, in three parts: tuning, cost vs. performance vs. latency, constraints.
+    Empty when the pick is not a synced Chooser mode (a local config.yaml profile) or nothing is synced yet."""
+    name = (layer or {}).get("session", {}).get("chooser_mode")
+    sync = _state["modes"]
+    if not name or not sync:
+        return ""
+    hit = sync.find(sync.default_mode if name.lower() == "default" else name)
+    if not hit:
+        return ""
+    c, o = hit.get("constraints") or {}, hit.get("options") or {}
+    tri, src = _tradeoff_in(layer)
+    dm = (hit.get("default_model") or {}).get("model")
+    if rc.effective(_state["config"], SimpleNamespace(prefs=layer))["mode"] == "off":
+        dm = None                                  # the Chooser is off: no model is promised
+    caps, hard = _price_caps(c), _hard_limits(c)
+    opts = [f"reasoning effort {o.get('reasoning_effort') or 'auto'}", f"sufficiency {o.get('sufficiency') if o.get('sufficiency') is not None else 'auto'}"]
+    opts += [f"{k.replace('_', ' ')} {o[k]}" for k in ("max_reasoning_effort", "min_switch_gain") if o.get(k) is not None]
+    out = [f"Mode {hit['name']} ({hit.get('source') or 'n/a'}{', workspace default' if hit.get('is_default') else ''})"
+           + (f": {hit['note']}" if hit.get("note") else ""),
+           "Tuning",
+           f"  benchmark mix: {_pct_mix(hit.get('performance')) or 'automatic (by task)'}",
+           f"  options: {' · '.join(opts)}",
+           "Cost vs. performance vs. latency",
+           f"  priorities: {_fmt_tri(tri)} [from {src}]; soft, they weigh the models that pass the hard limits",
+           f"  price cap: {caps or 'none'}" + ("; never exceeded" if caps else ""),
+           *([f"  default model: {dm}"] if dm else []),
+           "Constraints",
+           f"  {' · '.join(hard) if hard else 'none beyond the price cap'}"]
+    return "\n" + "\n".join(out)
+
+
 def _mode_names():
     sync = _state["modes"]
     names = ["default"] + [m["name"] for m in (sync.modes if sync else [])]
     return ", ".join(names + list(_state["config"].profiles))
 
 
-def unset_prefs(keys, session_id=None):
+def unset_prefs(keys, session_id=None, source="user"):
+    """Drop settings: a setting name, or a group name (constraints, weights...) for all of the session's own overrides
+    in it. All names are checked before anything changes."""
     sess, label = _prefs_target(session_id)
-    layer, gone = _layer(sess), []
+    layer, targets = _layer(sess), []
+    keys = [str(k).strip() for k in keys or [] if str(k).strip()]
+    if not keys:
+        raise rc.PrefError("name the settings to drop, e.g. keys=['constraints.countries', 'constraints.exclude_countries']")
     for k in keys:
-        g, f = rc.resolve_key(k)
-        if layer[g].pop(f, None) is not None:
-            gone.append(k)
-    return f"League of Models Chooser: cleared {', '.join(gone) or 'nothing'} for {label}."
+        g = {"constraint": "constraints", "option": "options", "weight": "weights"}.get(k.lower(), k.lower())
+        if g in ("constraints", "options", "weights", "performance", "tradeoff"):
+            targets += [(g, f) for f in layer[g]]
+        else:
+            targets.append(rc.resolve_key(k))
+    targets = list(dict.fromkeys(targets))
+    ops, notes, remaining = _removal(layer, targets, source)
+    _apply_removal(layer, ops)
+    head = (f"League of Models Chooser: removed {', '.join(notes)} for {label}." if notes else
+            f"League of Models Chooser: {', '.join(keys)} {'was' if len(keys) == 1 else 'were'} not set for {label}; "
+            "nothing changed.")
+    return head + _remaining_note(remaining) + _in_effect(sess, layer)
 
 
 def clear_prefs(session_id=None):
@@ -306,8 +575,9 @@ def clear_prefs(session_id=None):
     if sess is not None:
         sess.clear_prefs()
     else:
-        _state["pending"] = None
-    return f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
+        _state["pending"], _state["pending_mode_changed"] = None, False
+    return (f"League of Models Chooser: {label} is back to the '{_state['config'].profile}' profile and config defaults."
+            + _in_effect(sess, _layer(sess) or rc._empty_layer()))
 
 
 def _fmt_tradeoff(t):
@@ -356,9 +626,11 @@ def set_mode(name, session_id=None, source="user"):
     layer = _layer(sess)
     _pick_mode(layer, name)
     picked = layer["session"].get("chooser_mode") or layer["session"].get("profile")
+    switched, card = _mode_switched(sess, layer), _mode_card(layer)
     if picked == "default":
-        return f"League of Models Chooser: {label} uses the workspace's default mode ({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})."
-    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)."
+        return (f"League of Models Chooser: {label} uses the workspace's default mode "
+                f"({(_state['modes'].default_mode if _state['modes'] else None) or 'set by the server'})." + switched + card)
+    return f"League of Models Chooser: set mode={picked} for {label} (until it ends)." + switched + card
 
 
 _TRADEOFF_OF = {"performance": "performance", "quality": "performance", "cost": "cost", "savings": "cost", "price": "cost",
@@ -408,7 +680,9 @@ def save_mode(name, note="", overwrite=False, session_id=None):
         sync.refresh(force=True)
     layer = _layer(sess)
     for g in ("constraints", "options", "weights", "performance", "tradeoff"):
+        masked = [f for f, v in layer[g].items() if v is rc.REMOVE]
         layer[g].clear()          # now part of the mode itself
+        layer[g].update({f: rc.REMOVE for f in masked})   # but a config.yaml value the user lifted stays lifted
     layer["session"].pop("profile", None)
     layer["session"]["chooser_mode"] = saved
     return f"League of Models Chooser: saved mode '{saved}' (based on {base or 'nothing'}) and switched {label} to it."
@@ -440,18 +714,7 @@ def _active_server_mode(eff):
 def current_tradeoff(session_id=None):
     """(tradeoff {performance, cost, speed} summing to 1, or None = automatic; where it comes from)."""
     sess, _ = _prefs_target(session_id)
-    eff = rc.effective(_state["config"], SimpleNamespace(prefs=_layer(sess)))
-    own = eff["tradeoff"] or {}
-    if own.get("auto"):
-        return None, "this session (automatic)" if (_layer(sess) or {}).get("tradeoff") else "config.yaml (automatic)"
-    nums = {k: v for k, v in own.items() if k in _TRI}
-    if nums:
-        return _norm_tri(nums), "this session" if (_layer(sess) or {}).get("tradeoff") else "config.yaml"
-    name = _active_server_mode(eff)
-    hit = _state["modes"].find(name) if _state["modes"] and name else None
-    if hit:
-        return (_norm_tri(hit["tradeoff"]) if hit.get("tradeoff") else None), f"mode {hit['name']}"
-    return None, "automatic"
+    return _tradeoff_in(_layer(sess))
 
 
 def _fmt_tri(t):
@@ -595,9 +858,13 @@ def describe(session_id=None):
     lines = [f"Chooser preferences for {label}: profile '{eff['profile']}' ({shown})"
              + f", mode {eff['mode']}, {'every call' if eff['every_call'] else 'once per user turn'}"]
     for g in ("constraints", "weights", "tradeoff", "performance", "options"):
-        if eff[g]:
-            lines.append(f"  {g}: " + ", ".join(f"{k}={_fmt_val(v)}{' *' if k in layer.get(g, {}) else ''}"
-                                                for k, v in sorted(eff[g].items())))
+        shown = [f"{k}={_fmt_val(v)}{' *' if k in layer.get(g, {}) else ''}" for k, v in sorted(eff[g].items())]
+        shown += [f"{k} removed *" for k, v in sorted(layer.get(g, {}).items()) if v is rc.REMOVE]
+        if shown:
+            lines.append(f"  {g}: " + ", ".join(shown))
+    note = _mode_list_note(eff)
+    if note:
+        lines.append("  " + note.strip())
     if eff["task"]:
         lines.append(f"  task: {eff['task']}")
     if any(layer[g] for g in layer):
@@ -620,6 +887,10 @@ def handle_command(raw_args=""):
     args = (raw_args or "").strip()
     verb, _, rest = args.partition(" ")
     verb, rest = verb.lower(), rest.strip()
+    if len(verb) > 2 and verb[0] == "[" and verb[-1] == "]" and not rest:      # "/chooser [coding]"
+        verb, args = verb[1:-1], verb[1:-1]
+    if verb in ("mode", "profile") and len(rest) > 2 and rest[0] == "[" and rest[-1] == "]":
+        rest = rest[1:-1].strip()                                             # "/chooser mode [coding]"
     if _state["modes"] and not _state["modes"].modes and verb not in RESERVED and args:
         _state["modes"].refresh()                         # first use before the background sync finished
     try:
@@ -634,6 +905,7 @@ def handle_command(raw_args=""):
         if verb == "reset":
             _state["sessions"] = rc.Sessions()
             _state["current"] = _state["pending"] = None
+            _state["pending_mode_changed"] = False
             return "League of Models Chooser: session stats and session preferences cleared."
         if verb == "show":
             return describe()
@@ -681,7 +953,7 @@ def _status(explain=False):
     cfg = _state["config"]
     sync, up = _state["modes"], _state["updater"]
     lines = [f"League of Models Chooser v{rc.VERSION}  mode={cfg.mode}  profile={cfg.profile}  api={cfg.base_url}"
-             + ("" if cfg.api_key else "  (MODELFIT_API_KEY not set: the Chooser is off)")]
+             + ("" if cfg.api_key else "  (LOM_API_KEY not set: the Chooser is off)")]
     cl = _state["client"]
     if cl and cl.last_latency_ms is not None:
         lines.append(f"last API latency: {cl.last_latency_ms} ms")
@@ -814,7 +1086,7 @@ def uninstall(confirm=False, purge=False):
     if not confirm:
         return (f"League of Models Chooser: this removes the plugin from Hermes profile {_profile_label()} only: it disables "
                 f"it and deletes {pdir}. Other profiles are not touched. To go ahead: /chooser uninstall confirm "
-                "(add `purge` to also remove the MODELFIT_* lines, the API key, from this profile's .env). "
+                "(add `purge` to also remove the LOM_* lines, the API key, from this profile's .env). "
                 "To only turn it off: /chooser disable")
     _stop_now()
     lines = [f"League of Models Chooser: uninstalling from Hermes profile {_profile_label()}."]
@@ -833,13 +1105,13 @@ def uninstall(confirm=False, purge=False):
     env = _hermes_home() / ".env"
     if purge and env.exists():
         try:
-            kept = [ln for ln in env.read_text().splitlines(True) if not ln.lstrip().removeprefix("export ").startswith("MODELFIT_")]
+            kept = [ln for ln in env.read_text().splitlines(True) if not ln.lstrip().removeprefix("export ").startswith("LOM_")]
             env.write_text("".join(kept))
-            lines.append(f"  removed the MODELFIT_* lines from {env} (revoke the key in the app too: Settings -> API keys)")
+            lines.append(f"  removed the LOM_* lines from {env} (revoke the key in the app too: Settings -> API keys)")
         except OSError as e:
             lines.append(f"  could not edit {env}: {e}")
     elif not purge:
-        lines.append(f"  the MODELFIT_* lines stay in {env} (/chooser uninstall confirm purge removes them)")
+        lines.append(f"  the LOM_* lines stay in {env} (/chooser uninstall confirm purge removes them)")
     lines.append("Done. It stopped choosing now; restart Hermes (/restart in a gateway chat) to unload it.")
     return "\n".join(lines)
 
@@ -850,14 +1122,18 @@ TOOL_SCHEMA = {
     "description": ("Show or change how the League of Models Chooser picks the model for the rest of THIS session "
                     "(not saved). Use only when the user asks, e.g. 'use cheaper models', 'only European models', "
                     "'switch to the Coding mode', 'think harder'. action=mode takes a Chooser mode name (list them with "
-                    "action=modes) or 'default'; action=save_mode saves this session's settings as a new named mode "
+                    "action=modes) or 'default', and moves the session to that mode's default model on the next call; action=save_mode saves this session's settings as a new named mode "
                     "for the workspace (only when the user asks). action=set takes settings like "
                     "{\"weights.cost\": 0.7} or {\"constraints.exclude_countries\": \"CN\"} or "
                     "{\"options.reasoning_effort\": \"high\"}; action=profile is an alias of mode. action=tradeoff sets the soft "
                     "performance/cost/latency priorities, e.g. tradeoff='50/30/20', 'cost=60', 'quality', 'thrifty', "
                     "'auto' or 'reset' (different from the hard price cap, which is constraints.max_blended_cost); "
-                    "save=true stores it in the active mode (only when the user asks). Caps and exclusions from "
-                    "config.yaml cannot be loosened."),
+                    "save=true stores it in the active mode (only when the user asks). To REMOVE a setting the user "
+                    "set earlier (e.g. 'drop the country limits'), use action=unset with keys such as "
+                    "[\"constraints.countries\", \"constraints.exclude_countries\"] (or the group name \"constraints\" for all "
+                    "of this session's constraints), or action=clear for everything; action=set with the value none does "
+                    "the same. Then read the result: it lists the constraints the next request sends. Caps and "
+                    "exclusions from config.yaml cannot be loosened."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -869,8 +1145,8 @@ TOOL_SCHEMA = {
             "name": {"type": "string", "description": "For action=save_mode: the new mode's name."},
             "note": {"type": "string", "description": "For action=save_mode: what the mode is for."},
             "overwrite": {"type": "boolean", "description": "For action=save_mode: replace an existing mode of that name."},
-            "settings": {"type": "object", "description": "For action=set: setting -> value, e.g. {\"weights.cost\": 0.7}."},
-            "keys": {"type": "array", "items": {"type": "string"}, "description": "For action=unset: settings to drop."},
+            "settings": {"type": "object", "description": "For action=set: setting -> value, e.g. {\"weights.cost\": 0.7}. A value of none/null/[] removes the setting."},
+            "keys": {"type": "array", "items": {"type": "string"}, "description": "For action=unset: settings to drop, e.g. constraints.countries, or a group name (constraints, weights, options) for all of this session's overrides in it."},
         },
         "required": ["action"],
     },
@@ -906,7 +1182,12 @@ def chooser_preferences_tool(args, **kw):
                 pairs.append((g, f, rc.parse_value(g, f, v)))
             text = set_prefs(pairs, sid, "agent")
         elif action == "unset":
-            text = unset_prefs([str(k) for k in (args.get("keys") or [])], sid)
+            keys = args.get("keys") or args.get("settings") or []
+            if isinstance(keys, str):
+                keys = keys.replace(",", " ").split()
+            elif isinstance(keys, dict):                  # {"constraints.countries": null}: the names to drop
+                keys = list(keys)
+            text = unset_prefs([str(k) for k in keys], sid, "agent")
         elif action == "clear":
             text = clear_prefs(sid)
         else:
@@ -922,12 +1203,13 @@ def _start_background():
         if _state["config"].api_key and _state["bg"] is None and _state["modes"]:
             _state["bg"] = rc.start_background(_state["modes"], _state["updater"])
     except Exception as e:  # noqa: BLE001
-        logger.debug("modelfit-chooser: background sync not started (%s)", e)
+        logger.debug("lom-chooser: background sync not started (%s)", e)
 
 
 # ── registration ────────────────────────────────────────────────────────────────────
 def register(ctx):
-    configure()
+    configure(keep_sessions=True)             # a re-registration in a running process keeps session preferences
+    _state["ctx"], _state["owner"] = ctx, _OWNER
     _state["hermes_version"] = _hermes_version()
     ctx.register_middleware("llm_request", on_llm_request)
     ctx.register_hook("post_api_request", on_post_api_request)
@@ -940,15 +1222,15 @@ def register(ctx):
         try:
             ctx.register_tool(name="chooser_preferences", toolset=PLUGIN_ID, schema=TOOL_SCHEMA,
                               handler=chooser_preferences_tool, check_fn=lambda: bool(_state["config"] and _state["config"].api_key),
-                              requires_env=["MODELFIT_API_KEY"], description=TOOL_SCHEMA["description"], emoji="🎯")
+                              requires_env=["LOM_API_KEY"], description=TOOL_SCHEMA["description"], emoji="🎯")
         except Exception as e:  # older Hermes, or the name is taken
-            logger.debug("modelfit-chooser: tool not registered (%s)", e)
+            logger.debug("lom-chooser: tool not registered (%s)", e)
     skill = Path(__file__).parent / "skills" / "model-chooser" / "SKILL.md"
     if skill.exists() and hasattr(ctx, "register_skill"):
         try:
             ctx.register_skill("model-chooser", skill, description="How the League of Models Chooser picks models per call.")
         except Exception as e:  # older Hermes without plugin skills
-            logger.debug("modelfit-chooser: skill not registered (%s)", e)
+            logger.debug("lom-chooser: skill not registered (%s)", e)
     _start_background()
     if not _state["config"].api_key:
-        logger.warning("modelfit-chooser: MODELFIT_API_KEY is not set; requests pass through unchanged")
+        logger.warning("lom-chooser: LOM_API_KEY is not set; requests pass through unchanged")

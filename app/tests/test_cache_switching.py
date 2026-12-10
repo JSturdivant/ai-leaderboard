@@ -3,7 +3,7 @@
 import copy
 import unittest
 
-from modelfit import convcost, ranker
+from lom import convcost, ranker
 from tests.test_ranking_api import snapshot
 
 

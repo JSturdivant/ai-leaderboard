@@ -2,7 +2,7 @@
 
 ## Positioning
 
-**Modelfit tells every model slot in your product which LLM to use, keeps that answer current, and tells
+**League of Models tells every model slot in your product which LLM to use, keeps that answer current, and tells
 your agents which model to call for every request, without touching their traffic or keys.**
 
 * **For:** engineers and AI platform teams running LLMs in production (routers, gateways, agent frameworks) who
@@ -41,10 +41,10 @@ your agents which model to call for every request, without touching their traffi
 | Pick history | 7 days | 90 days | 1 year | custom |
 | Shared workspace, roles | — | — | ✓ | ✓ + SSO, audit |
 
-Limits live in `app/modelfit/plans.py`; prices map to Stripe price ids in the environment.
+Limits live in `app/lom/plans.py`; prices map to Stripe price ids in the environment.
 
 **The Chooser is the retention engine.** Once agents ask `/v1/choose` before every call (or resolve aliases instead
-of model ids), Modelfit is in the decision path: switching away means re-pinning every service. Chooser volume is
+of model ids), League of Models is in the decision path: switching away means re-pinning every service. Chooser volume is
 also the clearest value metric, so it is what the plans meter, and the Chooser log shows the savings behind it. We
 never proxy traffic or hold provider keys: no token resale, no COGS, no credit risk, no credentials to leak.
 
@@ -106,4 +106,4 @@ per paid workspace, logo churn, NRR. Track via `events` (`signup`, `login`, `ali
   commercial use needs a licence from BenchLM** (until then, add `benchlm` to `refresh.disabled_sources` in the
   cloud deployment). Artificial Analysis's free API has its own terms; Vellum permits commercial reuse of its
   compilation. Confirm commercial terms for each source before launch, and add an "about our data" page.
-* Domain and trademark search for the name "Modelfit".
+* Domain and trademark search for the name "League of Models".

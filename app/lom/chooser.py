@@ -10,7 +10,8 @@ allow/deny lists, cost caps, a session budget) and weights. The answer is one mo
 the request, and the savings against staying on the incumbent and against the agent's configured default model.
 
 Fast and local: no LLM is called. The request is classified by the stdlib naive-Bayes triage (triage.py) over a
-bounded window of the conversation (system prompt head + the last few messages), cached by content hash, and every
+bounded window of the conversation (system prompt head + the last few messages + the user's ask), ask first: the ask
+decides how much the conversation counts (triage.classify_call). Cached by content hash, and every
 purchasable model is scored by the ranker (ranker.py) with cache-aware costs (convcost.py). Typical: a few ms.
 
 Decision rules:
@@ -18,7 +19,9 @@ Decision rules:
 * the ranker's switching block decides stay / switch: switch only when the best alternative beats the incumbent by
   `options.min_switch_gain` points (default 2) with cache costs priced in; inside a tool loop (api_call_index > 1)
   the bar is `options.mid_turn_switch_gain` (default 8), since a switch there throws away a cache built seconds ago;
-* an incumbent that fails a constraint (excluded model, over budget, context too small...) is always switched away from.
+* an incumbent that fails a constraint (excluded model, over budget, context too small...) is always switched away from;
+* `metadata.mode_changed` (the user just switched modes): the mode's default model, when it passes this request's
+  constraints, is chosen outright, without the switch bar (mode_default_pick). After that call the usual rules apply.
 
 Chooser Modes (docs/CHOOSER_MODES.md): `mode` names a mode (an alias plus Chooser settings); with neither `mode` nor
 `profile`, the workspace's default mode applies. A mode supplies its performance mix as the prior of the request fit,
@@ -59,7 +62,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
               "constraints", "weights", "performance", "options", "agent", "profile", "mode", "tradeoff"}
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
-               "session_spend_usd", "session_id", "platform", "cache_provider"}
+               "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -361,6 +364,9 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         remaining = max(0.0, float(budget) - float(spent or 0))
         max_req = remaining if max_req is None else min(float(max_req), remaining)
 
+    mode_changed = meta.get("mode_changed")
+    if mode_changed is not None and not isinstance(mode_changed, bool):
+        raise ChooseError("metadata.mode_changed", "must be true or false")
     call_idx = meta.get("api_call_index")
     if call_idx is not None and (isinstance(call_idx, bool) or not isinstance(call_idx, int) or call_idx < 1):
         raise ChooseError("metadata.api_call_index", "must be an integer >= 1 (1 = first model call of the user turn)")
@@ -408,8 +414,10 @@ def parse(body, profiles=None, modes=None, default_mode=None):
                                     "seconds_since_last_request": meta.get("seconds_since_last_request"),
                                     "expected_turns": opt.get("horizon_turns") or meta.get("expected_turns"),
                                     "tokens_per_turn": meta.get("tokens_per_turn"),
-                                    "provider": meta.get("cache_provider")}.items() if v is not None},
+                                    "provider": meta.get("cache_provider"),
+                                    "model_caches": meta.get("model_caches")}.items() if v is not None},
         "min_switch_gain": gain,
+        "cost_scale": "anchored", "quality_gate": True,
         "expected_output_tokens": exp_out if exp_out is not None else None,
         "limit": ranker.MAX_LIMIT, "dedupe": True, "explain": explain,
     }
@@ -426,13 +434,18 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     if max_out is not None and exp_out is None:
         ranker._num(max_out, "metadata.max_output_tokens", 1, 2_000_000)
     rank_body = {k: v for k, v in rank_body.items() if v is not None}
-    req = ranker.parse(rank_body)
+    try:
+        req = ranker.parse(rank_body)
+    except ranker.RankError as e:
+        if e.field.startswith("cache.model_caches"):
+            raise ChooseError("metadata." + e.field.split(".", 1)[1], str(e).split(": ", 1)[-1]) from None
+        raise
     if max_out is not None and req["expected_output_tokens"] is None:
         req["_max_output_tokens"] = float(max_out)
     ctx = {"incumbent": incumbent, "incumbent_provider": norm_provider(inc_provider) if inc_provider else None,
            "default": default, "providers": providers, "alternatives": alts, "explain": explain, "mid_turn": mid_turn,
            "switch_gain": gain, "budget_remaining": remaining, "agent": agent, "profile": profile, "mode": mode_summary,
-           "weights_basis": weights_basis,
+           "weights_basis": weights_basis, "mode_changed": bool(mode_changed),
            "reasoning_effort": effort, "max_reasoning_effort": max_effort,
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
@@ -456,14 +469,21 @@ def _clip_content(c, n):
 
 
 def _window(msgs):
-    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded."""
+    """System prompt head + the last TRIAGE_MESSAGES messages, each clipped: what the classifier needs, bounded. The
+    latest user message (the ask) is always kept, even in a tool loop longer than the window."""
     if not isinstance(msgs, list):
         return msgs
     head = 0
     while head < min(2, len(msgs)) and isinstance(msgs[head], dict) and msgs[head].get("role") in ("system", "developer"):
         head += 1
-    tail = msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]
+    start = max(head, len(msgs) - TRIAGE_MESSAGES)
+    tail = msgs[start:]
     out = [{**m, "content": _clip_content(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
+    if not any(isinstance(m, dict) and m.get("role") == "user" for m in tail):
+        # a long tool loop: keep the user's ask, which decides the triage, even when it is older than the tail
+        ask = next((m for m in reversed(msgs[head:start]) if isinstance(m, dict) and m.get("role") == "user"), None)
+        if ask is not None:
+            tail = [ask] + tail
     for m in tail:
         if isinstance(m, dict):
             keep = {k: m[k] for k in ("role", "tool_calls", "function_call", "name") if k in m}
@@ -500,7 +520,8 @@ def _tool_digest(tools):
 
 
 def classify(req):
-    """Triage, cached by the content of the window it reads (agents resend the same turn many times in a tool loop)."""
+    """Ask-first triage (triage.classify_call), cached by the content of the window it reads (agents resend the same
+    turn many times in a tool loop)."""
     key = hashlib.sha1(json.dumps([req["prompt"], req["messages"], req["task"], _tool_digest(req["tools"]),
                                    bool(req["response_format"])], sort_keys=True, default=str).encode()).hexdigest()
     with _lock:
@@ -508,7 +529,7 @@ def classify(req):
         if hit is not None:
             _triage_cache.move_to_end(key)
             return hit, True
-    tri = triage_mod.classify(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
+    tri = triage_mod.classify_call(req["prompt"], req["messages"], req["task"], req["tools"], req["response_format"])
     with _lock:
         _triage_cache[key] = tri
         while len(_triage_cache) > TRIAGE_CACHE:
@@ -679,6 +700,176 @@ def _fit(out, chosen, ctx):
             "weights_basis": ctx.get("weights_basis", "auto"), "sufficiency": suff}
 
 
+def switching_view(sw, decision):
+    """The stay/switch comparison against the current model, in dollars (ranker._ledger), or None without one."""
+    if not sw or not sw.get("ledger"):
+        return None
+    return {"recommendation": sw["recommendation"], "decision": decision, "best_alternative": sw.get("best_alternative"),
+            "score_gain": sw.get("score_gain"), "threshold": sw.get("min_switch_gain"), "ledger": sw["ledger"],
+            "breakeven_turn": sw.get("breakeven_turn"), "cheaper_equivalent": sw.get("cheaper_equivalent"),
+            "cache": sw.get("cache")}
+
+
+def _gap_parts(a, b):
+    """What a's score has over b's, by factor, in weighted points: {quality: -3.2, cost: +6.1, ...}."""
+    ca, cb = a.get("contributions") or {}, b.get("contributions") or {}
+    parts = {ranker.FACTOR_LABELS.get(k, k): round(ca.get(k, 0.0) - cb.get(k, 0.0), 2) for k in {**ca, **cb}}
+    return {k: v for k, v in parts.items() if abs(v) >= 0.05}
+
+
+def _terms(parts):
+    shown = sorted(((k, v) for k, v in parts.items() if abs(v) >= 0.05), key=lambda kv: -abs(kv[1]))
+    return ", ".join(f"{k} {v:+.1f}" for k, v in shown) or "no difference"
+
+
+def _quality_clause(q):
+    """'Quality 72.8 vs the 77.1 this ask needs (floor 57.5).' from the calculation's quality block."""
+    if q.get("chosen") is None:
+        return ""
+    s = f" Quality {q['chosen']:.1f}"
+    if q.get("target") is not None:
+        s += f" vs the {q['target']:.1f} this ask needs" + (" (met)" if q.get("meets_target") else " (below it)")
+    if q.get("floor") is not None:
+        s += f"; floor {q['floor']:.1f}"
+    return s + "."
+
+
+def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason, forced=None):
+    """The conclusions of the calculation behind a decision, for every decision type: a plain-words conclusion,
+    the models compared (score and its weighted parts), the weights and quality bar that were applied, and what the
+    filters removed. The stay/switch dollars are in `switching.ledger`; this block says what they came to."""
+    weights = {k: v for k, v in (out.get("weights") or {}).items() if v}
+    suff = (fit or {}).get("sufficiency") or {}
+    quality = {"target": suff.get("target"), "required_share": suff.get("required_share"),
+               "floor": out["assumptions"].get("auto_quality_floor"), "chosen": suff.get("chosen_performance"),
+               "meets_target": suff.get("meets_target"), "best": suff.get("best_performance"),
+               "best_model": suff.get("best_performance_model")}
+    filters = {"candidates": out["candidates"], "excluded": out["excluded"]}
+    ranking, seen = [], set()
+
+    def add(r, role):
+        if r is None or r["model"] in seen:
+            return
+        seen.add(r["model"])
+        c = r["cost"]
+        ranking.append({"model": r["model"], "role": role, "rank": r["rank"], "score": r["score"],
+                        "quality": r["performance"]["score"], "meets_target": r["performance"].get("meets_target"),
+                        "call_usd": c["estimated_request_usd"], "horizon_usd": c["horizon_usd"],
+                        "cost_basis": c.get("basis"), "vs_stay": c.get("vs_stay"), "speed": r["factors"].get("latency"),
+                        "parts": {ranker.FACTOR_LABELS.get(k, k): v for k, v in (r.get("contributions") or {}).items()}})
+    add(chosen, "stay" if decision == "stay" else "chosen")
+    add(cur, "incumbent")
+    for r in results:
+        if len(ranking) >= 4:
+            break
+        add(r, "alternative")
+    ledger = (sw or {}).get("ledger")
+    margin = None
+    if chosen is not None and forced is None and decision in ("choose", "switch") and not (ledger and cur is not None):
+        rival = next((r for r in results if r["model"] != chosen["model"] and (cur is None or r["model"] != cur["model"])), None)
+        if rival is not None:
+            margin = {"over": rival["model"], "points": round(chosen["score"] - rival["score"], 2),
+                      "parts": _gap_parts(chosen, rival)}
+    mid = f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)" if ctx.get("mid_turn") and decision == "switch" and cur is not None else ""
+    if decision == "none":
+        ex = ", ".join(f"{k} {v}" for k, v in list(out["excluded"].items())[:4])
+        conclusion = "No model passes the constraints" + (f" ({ex})" if ex else "") + ". Keep the current model."
+    elif forced is not None:
+        name = ctx["mode"]["name"]
+        usd = ranker._usd(chosen["cost"]["estimated_request_usd"])
+        if decision == "stay":
+            conclusion = f"Stay on {chosen['model']}: the mode changed to {name} and this is already its default model."
+        else:
+            left = ""
+            if cur is None and inc_id:
+                left = (f"{inc_id} is not in today's market data. " if excluded_reason == "unknown_model"
+                        else f"{inc_id} fails this request's constraints ({excluded_reason}). ")
+            vs = ""
+            if cur is not None:
+                was = ranker._usd(cur["cost"]["estimated_request_usd"])
+                vs = f" {cur['model']} scored {cur['score']:.1f} and would cost {was}."
+            math = ""
+            if ledger and cur is not None and ledger["switch"]["model"] == chosen["model"] and (sw or {}).get("recommendation") == "stay":
+                net, sc = ledger["net_usd"], ledger["score"]
+                math = (f" The usual math alone would have stayed: switching {'saves' if net >= 0 else 'costs'} {ranker._usd(abs(net))}"
+                        f"{'' if net >= 0 else ' more'} per call, {sc['total']:+.1f} against the {sc['threshold']:g} a switch needs.")
+            conclusion = (f"{left}Switched to {chosen['model']}: the mode changed to {name} and this is its default model "
+                          f"(score {chosen['score']:.1f}, rank {chosen['rank']} of {len(results)}). Expected cost {usd} for this call."
+                          + vs + math)
+        conclusion += _quality_clause(quality)
+    elif decision in ("stay", "switch") and ledger and cur is not None:
+        L, sc = ledger, ledger["score"]
+        alt, net = L["switch"]["model"], L["net_usd"]
+        how = "one call there and back" if L["basis"] == "hop" else "the session moves"
+        verb = "saves" if net >= 0 else "costs"
+        more = "" if net >= 0 else " more"
+        if decision == "stay":
+            money = f"switching to {alt} would {verb[:-1]} {ranker._usd(abs(net))}{more} per call ({how})"
+            lead = f"Stay on {cur['model']}"
+        else:
+            money = f"it {verb} {ranker._usd(abs(net))}{more} per call ({how})"
+            lead = f"Switch to {alt}"
+        conclusion = (f"{lead}: {money}; weighted by the mode, {_terms({k: v for k, v in sc.items() if k not in ('total', 'threshold')})} "
+                      f"= {sc['total']:+.1f} against the {sc['threshold']:g} a switch needs." + _quality_clause(
+                          {**quality, "chosen": L["quality"]["alternative"] if decision == "switch" else L["quality"]["current"],
+                           "meets_target": L["quality"]["alternative_meets_target"] if decision == "switch" else (
+                               None if quality["target"] is None or L["quality"]["current"] is None
+                               else L["quality"]["current"] >= quality["target"])}) + mid)
+    elif decision == "stay":
+        conclusion = f"Stay on {inc_id}: no other model passes the constraints." + _quality_clause(quality)
+    else:
+        left = ""
+        if decision == "switch" and cur is None:
+            left = (f"Left {inc_id}: it is not in today's market data. " if excluded_reason == "unknown_model"
+                    else f"Left {inc_id}: it fails this request's constraints ({excluded_reason}). ")
+        if margin:
+            conclusion = (f"{left}Chose {chosen['model']}: score {chosen['score']:.1f}, {margin['points']:.1f} ahead of "
+                          f"{margin['over']} ({chosen['score'] - margin['points']:.1f}): {_terms(margin['parts'])}.")
+        else:
+            conclusion = f"{left}Chose {chosen['model']}: score {chosen['score']:.1f}, the only model that passes the constraints."
+        conclusion += _quality_clause(quality) + (f" Expected cost {ranker._usd(chosen['cost']['estimated_request_usd'])} for this call." if chosen else "")
+    return {"decision": decision, "conclusion": conclusion, "ranking": ranking, "margin": margin,
+            "weights": {"basis": (fit or {}).get("weights_basis"), **weights}, "quality": quality, "filters": filters}
+
+
+def triage_view(tri, cached=False):
+    """The triage, as the response and the Chooser log show it: what was read (the ask, how much the conversation
+    counted and why), what the classifier concluded, and what drove the complexity."""
+    scope = tri.get("scope") or {"mode": "whole_request", "context_weight": None, "dependence": None, "reasons": []}
+    return {"scope": scope, "task_types": tri["task_types"], "confidence": tri["confidence"],
+            "category": tri["category"], "complexity": tri["complexity"], "complexity_score": tri.get("complexity_score"),
+            "complexity_drivers": tri.get("complexity_drivers"), "signals": tri.get("signals", []), "needs": tri["needs"],
+            "dimensions": tri["dimensions"], "language": tri["language"]["code"],
+            "suggested_output_tokens": tri["suggested_output_tokens"], "cached": cached}
+
+
+FILTER_NAMES = {"tools": "require_tools", "vision": "require_vision"}  # ranker filter -> request constraint
+
+
+def applied_constraints(req):
+    """The constraints this decision enforced, after the mode merge, in the request's own names: what reached the ranker,
+    so a log shows whether a constraint arrived (an allow list the client dropped is absent here, not just unmet)."""
+    out = {FILTER_NAMES.get(k, k): v for k, v in req["filters"].items() if v not in (None, False, [])}
+    out.update({k: v for k, v in req["limits"].items() if v is not None})
+    return dict(sorted(out.items()))
+
+
+def mode_default_pick(ctx, results):
+    """The user has just switched modes (`metadata.mode_changed`): the mode's default model as a ranked result, when it
+    passes this request's constraints. Returns (result or None, why not or None); (None, None) when the call does not
+    carry the flag or no mode applies."""
+    mode = ctx.get("mode") or {}
+    if not ctx.get("mode_changed") or not mode.get("name"):
+        return None, None
+    dm = ((mode.get("default_model") or {}).get("model") or "").lower()
+    if not dm:
+        return None, f"{mode['name']} has no default model"
+    hit = next((r for r in results if r["model"].lower() == dm), None)
+    if hit is None:
+        return None, f"{mode['name']}'s default model {dm} does not pass this request's constraints"
+    return hit, None
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
@@ -691,9 +882,11 @@ def choose(snapshot, req, ctx):
     results, sw, cur = out["results"], out["switching"], out["current"]
     inc_id = req["current_model"]
     top_task = tri["task_types"][0] if tri["task_types"] else {}
+    scope = tri.get("scope") or {}
     task = {"category": tri["category"], "task_type": top_task.get("type"), "label": top_task.get("label"),
             "confidence": tri["confidence"], "complexity": tri["complexity"], "language": tri["language"]["code"],
-            "needs": tri["needs"], "dimensions": tri["dimensions"]}
+            "needs": tri["needs"], "dimensions": tri["dimensions"],
+            "dependence": scope.get("dependence"), "context_weight": scope.get("context_weight")}
 
     # the incumbent, priced whether or not it passes the constraints (its cost is the baseline for savings)
     inc_quote = None
@@ -707,6 +900,7 @@ def choose(snapshot, req, ctx):
     if inc_id and inc_quote is None:
         excluded_reason = "unknown_model"
 
+    forced, forced_note = mode_default_pick(ctx, results)
     if not results:
         decision, chosen = "none", None
         if ctx["providers"] == []:
@@ -714,6 +908,14 @@ def choose(snapshot, req, ctx):
         else:
             reason = ("No model passes the constraints for this request (" +
                       ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
+    elif forced is not None:
+        chosen, name = forced, ctx["mode"]["name"]
+        if not inc_id:
+            decision, reason = "choose", f"Mode {name}: starting on its default model {chosen['model']}."
+        elif cur is not None and chosen["model"] == cur["model"]:
+            decision, reason = "stay", f"Mode changed to {name}: already on its default model {chosen['model']}."
+        else:
+            decision, reason = "switch", f"Mode changed to {name}: switching to its default model {chosen['model']}."
     elif not inc_id:
         decision, chosen = "choose", results[0]
         reason = f"Best fit for this {task['label'] or task['category']} request."
@@ -729,8 +931,10 @@ def choose(snapshot, req, ctx):
     else:
         decision, chosen = "stay", cur
         reason = (sw or {}).get("reason") or "The current model is the best fit."
-    if ctx["mid_turn"] and decision == "switch" and cur is not None:
+    if ctx["mid_turn"] and decision == "switch" and cur is not None and forced is None:
         reason += f" (Mid tool loop: switch bar raised to {ctx['switch_gain']:g} points.)"
+    if forced_note and decision != "none":
+        reason += f" (Mode changed, but {forced_note}; chose by the usual rules.)"
 
     resp = {"object": "model.choice", "id": "cho_" + secrets.token_hex(8), "decision": decision,
             "model": chosen["model"] if chosen else (inc_id or None),
@@ -779,7 +983,8 @@ def choose(snapshot, req, ctx):
     savings = {"vs_incumbent": None, "vs_default": None, "switching_cost_usd": 0.0, "breakeven_turn": None}
     if chosen and inc_quote:
         savings["vs_incumbent"] = _savings(inc_req, inc_h, req_usd, h_usd)
-    if decision == "switch" and sw and cur is not None:
+    about_chosen = forced is None or (sw or {}).get("best_alternative") == chosen["model"]   # the ledger prices the best alternative
+    if decision == "switch" and sw and cur is not None and about_chosen:
         savings["switching_cost_usd"] = sw.get("switching_cost_usd", 0.0)
         savings["breakeven_turn"] = sw.get("breakeven_turn")
     default = ctx["default"]
@@ -801,7 +1006,8 @@ def choose(snapshot, req, ctx):
                             for r in results if not chosen or r["model"] != chosen["model"]][: ctx["alternatives"]]
     if ctx["explain"] and chosen:
         resp["explanation"] = chosen.get("explanation", [])
-    resp["constraints"] = {"providers": ctx["providers"], "candidates": out["candidates"], "excluded": out["excluded"],
+    resp["constraints"] = {"providers": ctx["providers"], "applied": applied_constraints(req),
+                           "candidates": out["candidates"], "excluded": out["excluded"],
                            "budget_remaining_usd": round(ctx["budget_remaining"], 6) if ctx["budget_remaining"] is not None else None,
                            "switch_gain_threshold": ctx["switch_gain"], "auto_quality_floor": out["assumptions"]["auto_quality_floor"]}
     resp["profile"] = ctx["profile"]
@@ -810,6 +1016,13 @@ def choose(snapshot, req, ctx):
     resp["weights"] = out["weights"]
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
                            "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
+    resp["triage"] = triage_view(tri, cached)
+    resp["switching"] = switching_view(sw, decision) if forced is None or (decision == "switch" and about_chosen) else None
+    resp["mode_switch"] = {"requested": True, "mode": (ctx.get("mode") or {}).get("name"),
+                           "default_model": ((ctx.get("mode") or {}).get("default_model") or {}).get("model"),
+                           "applied": forced is not None, "note": forced_note} if ctx.get("mode_changed") else None
+    resp["calculation"] = calculation_view(decision, chosen, cur, results, sw, out, ctx, resp["fit"], inc_id, excluded_reason,
+                                           forced=forced)
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)

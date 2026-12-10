@@ -19,7 +19,8 @@ KEEP_DAYS = 30
 PROMPT_CHARS = 20_000
 SUMMARY_COLS = ("id", "at", "status", "via", "agent", "session_id", "profile", "decision", "model", "provider", "incumbent",
                 "default_model", "reasoning_effort", "category", "complexity", "expected_usd", "saved_usd", "took_ms",
-                "error", "request_bytes", "truncated")
+                "error", "request_bytes", "truncated", "task_type", "confidence", "complexity_score", "dependence",
+                "context_weight", "transport_usd", "switch_net_usd", "mode_name", "constraints")
 
 
 def _dump(obj):
@@ -58,9 +59,16 @@ def record(wsid, *, body, response=None, status=200, error=None, via=None):
         task = r.get("task") or {}
         req_text, size, cut = _stored_request(body)
         prof = body.get("profile") if isinstance(body, dict) else None
+        tri = r.get("triage") or {}
+        sc = tri.get("scope") or {}
+        ledger = ((r.get("switching") or {}).get("ledger") or {})
+        mode = r.get("mode") if isinstance(r.get("mode"), dict) else {}
+        applied = (r.get("constraints") or {}).get("applied") if isinstance(r.get("constraints"), dict) else None
         db.run("INSERT INTO chooser_log (workspace_id, at, status, via, agent, session_id, profile, decision, model, provider, "
                "incumbent, default_model, reasoning_effort, category, complexity, expected_usd, saved_usd, took_ms, error, "
-               "request, response, request_bytes, truncated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               "request, response, request_bytes, truncated, task_type, confidence, complexity_score, dependence, "
+               "context_weight, transport_usd, switch_net_usd, mode_name, constraints) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                wsid, time.time(), int(status), via, str(agent)[:60] if agent else None,
                str(meta.get("session_id"))[:120] if meta.get("session_id") else None,
                str(prof)[:60] if isinstance(prof, str) else None, r.get("decision"), r.get("model"), r.get("provider"),
@@ -69,7 +77,9 @@ def record(wsid, *, body, response=None, status=200, error=None, via=None):
                (r.get("reasoning") or {}).get("effort"), task.get("category"), task.get("complexity"),
                (r.get("cost") or {}).get("expected_request_usd"), sv.get("request_usd"), r.get("took_ms"),
                (error or "")[:500] or None, req_text, _dump(response if response is not None else {"error": error}),
-               size, int(cut))
+               size, int(cut), task.get("task_type"), task.get("confidence"), tri.get("complexity_score"),
+               sc.get("dependence"), sc.get("context_weight"), ledger.get("transport_usd"), ledger.get("net_usd"),
+               str(mode.get("name"))[:60] if mode.get("name") else None, _dump(applied) if applied else None)
         if random.random() < 0.02:
             prune(wsid)
     except Exception:  # noqa: BLE001 - an audit write failing must not fail the request
@@ -83,6 +93,16 @@ def prune(wsid):
     cut = db.one("SELECT id FROM chooser_log WHERE workspace_id=? ORDER BY id DESC LIMIT 1 OFFSET ?", wsid, KEEP_ROWS)
     if cut:
         db.run("DELETE FROM chooser_log WHERE workspace_id=? AND id<=?", wsid, cut["id"])
+
+
+def _with_constraints(row):
+    """A row as a dict, its stored constraints JSON parsed (None when the call applied none)."""
+    out = dict(row)
+    try:
+        out["constraints"] = json.loads(out["constraints"]) if out.get("constraints") else None
+    except ValueError:
+        out["constraints"] = None
+    return out
 
 
 def list_(wsid, limit=50, before=None, session=None, decision=None):
@@ -102,7 +122,7 @@ def list_(wsid, limit=50, before=None, session=None, decision=None):
     rows = db.all_(f"SELECT {', '.join(SUMMARY_COLS)} FROM chooser_log WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?",
                    *args, limit + 1)
     more = len(rows) > limit
-    rows = rows[:limit]
+    rows = [_with_constraints(r) for r in rows[:limit]]
     return {"items": rows, "next_before": rows[-1]["id"] if more and rows else None}
 
 
@@ -110,13 +130,65 @@ def get(wsid, log_id):
     r = db.one("SELECT * FROM chooser_log WHERE workspace_id=? AND id=?", wsid, int(log_id))
     if not r:
         return None
-    out = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
+    out = _with_constraints({k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")})
     for k in ("request", "response"):
         try:
             out[k] = json.loads(r[k]) if r[k] else None
         except ValueError:
             out[k] = r[k]
     return out
+
+
+EXPORT_MAX = 5000
+EXPORT_ABOUT = (
+    "Chooser log export from League of Models, written for offline analysis (e.g. by Claude Code). Each entry in "
+    "'entries' is one call to POST /v1/choose, oldest first. 'request' is the payload the agent sent (long "
+    "conversations are windowed; 'truncated' is true when content was trimmed for storage) and 'response' is the full "
+    "recommendation. 'decision' is switch|stay|choose|none; 'status' >= 400 marks a rejected request ('error' says why). "
+    "'at' is Unix seconds (UTC) and 'at_iso' the same time as ISO 8601. 'expected_usd' is the expected cost of the "
+    "request on the chosen model and 'saved_usd' the expected saving against the default/incumbent model; 'took_ms' "
+    "is the Chooser's decision time.")
+
+
+def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
+    """Everything an offline analysis needs: full request and response per row, oldest first, plus how it was selected.
+
+    Returns (document, count). Only the newest `limit` rows that match are included.
+    """
+    where, args = ["workspace_id=?"], [wsid]
+    if session:
+        where.append("session_id=?")
+        args.append(session)
+    if decision == "error":
+        where.append("status>=400")
+    elif decision:
+        where.append("decision=?")
+        args.append(decision)
+    limit = max(1, min(EXPORT_MAX, int(limit)))
+    w = " AND ".join(where)
+    total = db.one(f"SELECT COUNT(*) AS n FROM chooser_log WHERE {w}", *args)["n"]
+    rows = db.all_(f"SELECT * FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit)
+    rows.reverse()
+    entries = []
+    for r in rows:
+        e = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
+        e["at_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))
+        for k in ("request", "response"):
+            try:
+                e[k] = json.loads(r[k]) if r[k] else None
+            except ValueError:
+                e[k] = r[k]
+        entries.append(e)
+    now = time.time()
+    doc = {"export": {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,
+                      "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+                      "workspace": wsid, "filters": {"session": session, "decision": decision},
+                      "matching_rows": total, "entries_included": len(entries),
+                      "retention": {"rows": KEEP_ROWS, "days": KEEP_DAYS},
+                      "first_at": entries[0]["at_iso"] if entries else None,
+                      "last_at": entries[-1]["at_iso"] if entries else None},
+           "entries": entries}
+    return doc, len(entries)
 
 
 def stats(wsid, since=None):

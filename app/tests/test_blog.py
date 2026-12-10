@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from modelfit import blog
+from lom import blog
 from tests.test_server import Client, ServerCase
 
 

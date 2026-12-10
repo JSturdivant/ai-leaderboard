@@ -88,11 +88,11 @@
         <h2 id="config">Alias config: download every alias at once</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/aliases/config?format=json|env&amp;aliases=Coding,Cheap&amp;download=1</div>
         <p>One document with the model every alias points at right now (the same sticky routes <code>/v1/routes</code> returns), plus fallbacks, fit, price, context window, tool support and the alias's requirements. Load it at startup and refresh after <code>ttl_seconds</code>; send the <code>ETag</code> back as <code>If-None-Match</code> and you get <code>304 Not Modified</code> until something changes. <code>format=env</code> returns a dotenv file; <code>download=1</code> adds a <code>Content-Disposition</code> header.</p>
-        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl -o .env.modelfit <span class="s">"https://modelfit.ai/v1/aliases/config?format=env"</span> \
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>shell</span></div><pre>curl -o .env.lom <span class="s">"https://modelfit.ai/v1/aliases/config?format=env"</span> \
   -H <span class="s">"Authorization: Bearer mf_live_…"</span>
-<span class="c"># MODELFIT_BASE_URL=https://modelfit.ai/v1</span>
-<span class="c"># MODELFIT_ALIAS_CODING=anthropic/claude-opus-5.5</span>
-<span class="c"># MODELFIT_ALIAS_CODING_FALLBACKS=anthropic/claude-fable-5.2,google/gemini-4-neon</span></pre></div>
+<span class="c"># LOM_BASE_URL=https://modelfit.ai/v1</span>
+<span class="c"># LOM_ALIAS_CODING=anthropic/claude-opus-5.5</span>
+<span class="c"># LOM_ALIAS_CODING_FALLBACKS=anthropic/claude-fable-5.2,google/gemini-4-neon</span></pre></div>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>200 OK · format=json</span></div><pre>{ <span class="k">"object"</span>: <span class="s">"alias_config"</span>, <span class="k">"schema"</span>: <span class="n">1</span>, <span class="k">"version"</span>: <span class="n">12</span>, <span class="k">"etag"</span>: <span class="s">"9f2c…"</span>, <span class="k">"ttl_seconds"</span>: <span class="n">300</span>,
   <span class="k">"api"</span>: { <span class="k">"base_url"</span>: <span class="s">"https://modelfit.ai/v1"</span> },
   <span class="k">"aliases"</span>: {
@@ -108,13 +108,13 @@
             <tr><td><code>list_aliases</code></td><td>Every alias with its current model, fallbacks, fit and mode.</td></tr>
             <tr><td><code>get_alias_model</code></td><td>One alias resolved for a request (<code>alias</code>, optional <code>tools</code>, <code>context</code>), with why, price and fallbacks.</td></tr>
             <tr><td><code>get_alias_config</code></td><td>The full alias config above (<code>format</code> json or env, optional <code>aliases</code>).</td></tr></table>
-        <p>Resources <code>modelfit://aliases/config.json</code> and <code>modelfit://aliases/config.env</code> carry the same document. Each tool call that reads data counts as one API request; <code>initialize</code> and listing are free.</p>
-        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>Claude Code · remote</span></div><pre>claude mcp add --transport http modelfit https://modelfit.ai/mcp \
+        <p>Resources <code>lom://aliases/config.json</code> and <code>lom://aliases/config.env</code> carry the same document. Each tool call that reads data counts as one API request; <code>initialize</code> and listing are free.</p>
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>Claude Code · remote</span></div><pre>claude mcp add --transport http lom https://modelfit.ai/mcp \
   --header <span class="s">"Authorization: Bearer mf_live_…"</span></pre></div>
-        <p>For clients that only speak stdio, download the bridge (one Python file, standard library only) from <a href="/downloads/modelfit_mcp.py"><code>/downloads/modelfit_mcp.py</code></a>. Set <code>MODELFIT_URL</code> for a self-hosted instance.</p>
-        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>claude_desktop_config.json · stdio</span></div><pre>{ <span class="k">"mcpServers"</span>: { <span class="k">"modelfit"</span>: {
-    <span class="k">"command"</span>: <span class="s">"python3"</span>, <span class="k">"args"</span>: [<span class="s">"/path/to/modelfit_mcp.py"</span>],
-    <span class="k">"env"</span>: { <span class="k">"MODELFIT_API_KEY"</span>: <span class="s">"mf_live_…"</span> } } } }</pre></div>
+        <p>For clients that only speak stdio, download the bridge (one Python file, standard library only) from <a href="/downloads/lom_mcp.py"><code>/downloads/lom_mcp.py</code></a>. Set <code>LOM_URL</code> for a self-hosted instance.</p>
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>claude_desktop_config.json · stdio</span></div><pre>{ <span class="k">"mcpServers"</span>: { <span class="k">"lom"</span>: {
+    <span class="k">"command"</span>: <span class="s">"python3"</span>, <span class="k">"args"</span>: [<span class="s">"/path/to/lom_mcp.py"</span>],
+    <span class="k">"env"</span>: { <span class="k">"LOM_API_KEY"</span>: <span class="s">"mf_live_…"</span> } } } }</pre></div>
 
         <h2 id="recs">Recommendations for every alias</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/recommendations</div>
@@ -158,7 +158,7 @@
         <p>Set a URL under <b>Settings → Webhook</b>. When an alias's route changes League of Models POSTs a <code>route.changed</code> event; when its #1 pick changes, a <code>picks.changed</code> event. Same body shape:</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>POST your-url</span></div><pre>{ <span class="k">"event"</span>: <span class="s">"picks.changed"</span>, <span class="k">"workspace"</span>: <span class="s">"ws_…"</span>, <span class="k">"generated_at"</span>: <span class="s">"…"</span>,
   <span class="k">"changed"</span>: { <span class="k">"Daily"</span>: { <span class="k">"from"</span>: <span class="s">"z-ai/glm-5.3-flash"</span>, <span class="k">"to"</span>: <span class="s">"deepseek/deepseek-v4.1-flash-1017"</span> } } }</pre></div>
-        <p>Verify it: <code>X-Modelfit-Signature</code> is <code>v1=</code> + hex HMAC-SHA256 of <code>"{X-Modelfit-Timestamp}.{raw body}"</code> with your webhook secret. Reject timestamps older than five minutes. <code>X-Modelfit-Event</code> names the event.</p>
+        <p>Verify it: <code>X-LOM-Signature</code> is <code>v1=</code> + hex HMAC-SHA256 of <code>"{X-LOM-Timestamp}.{raw body}"</code> with your webhook secret. Reject timestamps older than five minutes. <code>X-LOM-Event</code> names the event.</p>
         <p>Answer with any 2xx within 5 seconds. A failed pick or route notification is retried twice, after 10 and 60 seconds. <b>Settings → Webhooks</b> lists the last 200 delivery attempts with status, latency and error, and can redeliver any of them.</p>
         <div class="code"><div class="code-head"><i></i><i></i><i></i><span>python</span></div><pre><span class="k">import</span> hmac, hashlib, time
 

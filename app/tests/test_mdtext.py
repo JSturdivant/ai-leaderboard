@@ -2,8 +2,8 @@
 
 import unittest
 
-from modelfit import mdtext
-from modelfit.mdtext import render
+from lom import mdtext
+from lom.mdtext import render
 
 
 class MdTextTests(unittest.TestCase):

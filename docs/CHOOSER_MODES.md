@@ -80,9 +80,9 @@ Each `/v1/choose` response carries a `mode` summary of the mode that applied, or
 | `GET /v1/choose/modes` | API key (beta key: presets only) | `{"object":"list","default_mode":"Default","data":[mode…],"poll_seconds":900,"client":{"latest_version":"x.y.z","manifest_url":"/v1/choose/client"}}`. Sends `ETag`; answers `304` to a matching `If-None-Match`. |
 | `POST /v1/choose/modes` | workspace API key (`403` for the beta key) | Save a mode from an agent: `{name, note?, base?, performance?, tradeoff?, constraints?, options?, overwrite?}`. `base` copies an existing mode first. Creates the alias if new (plan limits apply), `409` if it exists and `overwrite` is not true. Returns `201` + mode object. |
 | `GET /v1/choose/profiles` | API key | Unchanged (back-compat). |
-| `GET /v1/choose/client` | none | Plugin manifest: `{"name":"modelfit-chooser","version":"…","min_hermes":"0.19","tarball":{"url":"/downloads/modelfit-chooser.tar.gz","sha256":"…"},"files":[{"path":"__init__.py","sha256":"…"}]}` |
-| `GET /downloads/modelfit-chooser.tar.gz` | none | Deterministic tarball of `integrations/hermes/modelfit-chooser/` (top dir `modelfit-chooser/`). |
-| `GET /install/hermes` | none | The installer (`app/web/downloads/install-hermes.sh`) with `__MODELFIT_BASE_URL__` replaced by this server's public base URL. `text/x-shellscript`. |
+| `GET /v1/choose/client` | none | Plugin manifest: `{"name":"lom-chooser","version":"…","min_hermes":"0.19","tarball":{"url":"/downloads/lom-chooser.tar.gz","sha256":"…"},"files":[{"path":"__init__.py","sha256":"…"}]}` |
+| `GET /downloads/lom-chooser.tar.gz` | none | Deterministic tarball of `integrations/hermes/lom-chooser/` (top dir `lom-chooser/`). |
+| `GET /install/hermes` | none | The installer (`app/web/downloads/install-hermes.sh`) with `__LOM_BASE_URL__` replaced by this server's public base URL. `text/x-shellscript`. |
 | `GET /api/chooser/modes` | session | Same body as `GET /v1/choose/modes`, for the web UI. |
 | `PUT /api/workspace/chooser` | session, `user` | `{"default_mode"?: name, "modes"?: {name: {tradeoff?, constraints?, options?}}}`. Per mode, the given groups replace the stored ones. Validated (400 names the field). Returns the mode list body. |
 
@@ -102,17 +102,19 @@ in development).
 * Response adds `"mode": {"name","source","is_default","applied":{…},"default_model":{…}|null}` (`null` with
   `mode: "none"`), and `"fit"` (see [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md)). `profile` stays in the response.
 
-## Hermes plugin (`modelfit-chooser` 1.2)
+## Hermes plugin (`lom-chooser` 1.2)
 
 * **One-line install:** `curl -fsSL <base>/install/hermes | sh -s -- --key mf_live_… [--profile NAME] [--mode NAME] [--no-auto-update]`, and `--uninstall` to remove it.
-  Installs into `$HERMES_HOME/plugins/modelfit-chooser` (`HERMES_HOME` defaults to `~/.hermes`; `--profile NAME`
-  targets `~/.hermes/profiles/NAME`), writes `MODELFIT_API_KEY` / `MODELFIT_BASE_URL` to that home's `.env`,
+  Installs into `$HERMES_HOME/plugins/lom-chooser` (`HERMES_HOME` defaults to `~/.hermes`; `--profile NAME`
+  targets `~/.hermes/profiles/NAME`), writes `LOM_API_KEY` / `LOM_BASE_URL` to that home's `.env`,
   enables the plugin (`hermes plugins enable`, or edits `config.yaml` when `hermes` is not on PATH). Idempotent;
   POSIX `sh`; needs only `curl` (or `wget`) and `tar`; verifies the tarball sha256 from the manifest.
 * **Thin:** modes, defaults and templates come from `GET /v1/choose/modes`, polled in a background thread every
   `poll_seconds` (ETag), cached to disk for offline starts. Code updates: manifest checked daily; with
   `auto_update: true` (installer default) a newer verified version is staged and loaded on the next start.
-* **Modes in chat:** no command → server default mode. `/chooser <mode>` (e.g. `/chooser coding`) or
-  `/chooser mode <name>`; `/chooser modes` lists them; `/chooser default` goes back.
+* **Modes in chat:** each switch replies with a card (tuning, cost vs. performance vs. latency, constraints). No command → server default mode. `/chooser <mode>` (e.g. `/chooser coding`) or
+  `/chooser mode <name>`; `/chooser modes` lists them; `/chooser default` goes back. Switching also moves the session to
+  the new mode's `default_model` on its next call (the plugin sends `metadata.mode_changed`; the Chooser picks that
+  model outright if it passes the request's constraints: `docs/CHOOSER_ALGORITHM.md`, "A mode switch").
   Custom criteria: `/chooser set …` as today; `/chooser save <name> [note…]` saves the session's effective settings
   as a new mode (`POST /v1/choose/modes`) and switches to it.

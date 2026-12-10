@@ -66,6 +66,11 @@ SHORTFALL_PENALTY = 1.0  # extra cost per point below a lenient target; fades to
 HARD_TASKS = ("math", "logic", "debugging", "agentic", "research")
 EASY_TASKS = ("conversation", "translation", "summarization", "extraction")
 AUTO_FLOOR = {"low": 0.6, "medium": 0.75, "high": 0.85}
+# anchored cost scale (the Chooser): 50 = the cost of staying on the current model, +COST_POINTS_PER_DECADE for each
+# 10x cheaper, - for each 10x dearer, clamped to 0-100. The gap between two models depends only on their cost ratio.
+COST_POINTS_PER_DECADE = 25.0
+HOP_SECONDS_DEFAULT = 30.0  # how long a one-call hop keeps the session away from its model, when latency is unknown
+MAX_MODEL_CACHES = 16
 
 
 class RankError(ValueError):
@@ -120,6 +125,34 @@ def _mix(v, field):
     return v
 
 
+def _model_caches(v, field="cache.model_caches"):
+    """Prompt caches the session built on models other than the current one: [{model, cached_tokens,
+    seconds_since_last_request, provider}]. A model in this list is priced warm (up to its cached tokens) while its
+    cache lives, so returning to it re-sends only what was added since."""
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > MAX_MODEL_CACHES:
+        raise RankError(field, f"must be a list of at most {MAX_MODEL_CACHES} objects like "
+                               '{"model": "vendor/model", "cached_tokens": 40000, "seconds_since_last_request": 90}')
+    out = []
+    for i, e in enumerate(v):
+        f = f"{field}[{i}]"
+        if not isinstance(e, dict) or not isinstance(e.get("model"), str) or "/" not in e["model"] or len(e["model"]) > 120:
+            raise RankError(f, 'must be an object with "model" (vendor/model)')
+        extra = set(e) - {"model", "cached_tokens", "seconds_since_last_request", "provider"}
+        if extra:
+            raise RankError(f"{f}.{sorted(extra)[0]}", "unknown field (expected model, cached_tokens, seconds_since_last_request, provider)")
+        prov = e.get("provider")
+        if prov is not None and (not isinstance(prov, str) or len(prov) > 80):
+            raise RankError(f"{f}.provider", "must be a provider name")
+        out.append({"model": e["model"].strip().lower(),
+                    "cached_tokens": _num(e.get("cached_tokens"), f"{f}.cached_tokens", 0, 50_000_000, allow_none=False),
+                    "seconds_since_last_request": _num(e.get("seconds_since_last_request"), f"{f}.seconds_since_last_request",
+                                                       0, 1e9, allow_none=False),
+                    "provider": prov.strip() if prov else None})
+    return out
+
+
 def parse_sufficiency(v, field="sufficiency"):
     """'auto', 'off' or a strictness 0-1 (1 = always demand the best). None when absent."""
     if v is None:
@@ -137,7 +170,8 @@ def parse(body):
         raise RankError("body", "expected a JSON object")
     known = {"prompt", "messages", "task", "weights", "performance", "limits", "filters", "expected_output_tokens",
              "input_tokens", "prefix_tokens", "tools", "response_format", "limit", "dedupe", "explain", "current_model",
-             "cache", "min_switch_gain", "performance_prior", "performance_prior_explicit", "sufficiency"}
+             "cache", "min_switch_gain", "performance_prior", "performance_prior_explicit", "sufficiency", "cost_scale",
+             "quality_gate"}
     unknown = sorted(set(body) - known)
     if unknown:
         raise RankError(unknown[0], f"unknown field (expected one of: {', '.join(sorted(known))})")
@@ -234,7 +268,8 @@ def parse(body):
     cache = body.get("cache") or {}
     if not isinstance(cache, dict):
         raise RankError("cache", "must be an object")
-    allowed_c = {"cached_tokens", "seconds_since_last_request", "ttl_seconds", "expected_turns", "tokens_per_turn", "provider"}
+    allowed_c = {"cached_tokens", "seconds_since_last_request", "ttl_seconds", "expected_turns", "tokens_per_turn", "provider",
+                 "model_caches"}
     for k in cache:
         if k not in allowed_c:
             raise RankError(f"cache.{k}", f"unknown field (expected {', '.join(sorted(allowed_c))})")
@@ -251,7 +286,13 @@ def parse(body):
         "expected_turns": turns,
         "tokens_per_turn": _num(cache.get("tokens_per_turn"), "cache.tokens_per_turn", 0, 10_000_000),
         "provider": prov.strip() if prov else None,
+        "model_caches": _model_caches(cache.get("model_caches")),
     }
+    scale = body.get("cost_scale", "relative")
+    if scale not in ("relative", "anchored"):
+        raise RankError("cost_scale", 'must be "relative" (cheapest candidate = 100) or "anchored" (50 = the current model)')
+    req["cost_scale"] = scale
+    req["quality_gate"] = _bool(body.get("quality_gate"), "quality_gate") is True
     req["min_switch_gain"] = _num(body.get("min_switch_gain"), "min_switch_gain", 0, 100)
     req["expected_output_tokens"] = _num(body.get("expected_output_tokens"), "expected_output_tokens", 1, 2_000_000)
     req["input_tokens"] = _num(body.get("input_tokens"), "input_tokens", 0, 100_000_000)
@@ -426,10 +467,7 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     per_turn = int(c["tokens_per_turn"]) if c["tokens_per_turn"] is not None else max(100, int(sum(users) / len(users)) if users else new)
     conversational = bool(req["current_model"]) or prefix > 0
     turns = c["expected_turns"] or (int(cache_cfg.get("default_turns", 5)) if conversational else 1)
-    cur = None
-    if req["current_model"]:
-        cur = next((m for m in snapshot["models"] if m["id"] == req["current_model"]), None) or \
-            next((m for m in snapshot["models"] if m["base"] == req["current_model"].split(":")[0]), None)
+    cur = _find_model(snapshot, req["current_model"]) if req["current_model"] else None
     vendor = (req["current_model"] or "").split("/")[0]
     ttl = c["ttl_seconds"] if c["ttl_seconds"] is not None else \
         (cache_cfg.get("ttl_seconds_by_vendor") or {}).get(vendor, cache_cfg.get("default_ttl_seconds", 300))
@@ -438,9 +476,26 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     supports = bool(cur) and convcost.supports_cache(cur["cost"].get("channels"))
     warm_tokens = int(c["cached_tokens"]) if c["cached_tokens"] is not None else prefix
     warm = bool(cur) and supports and age < ttl and warm_tokens >= min_cache
+    # caches on models that served earlier calls of the session (the plugin keeps a ledger): warm while they live
+    others = {}
+    for e in c.get("model_caches") or []:
+        m = _find_model(snapshot, e["model"])
+        if m is None or (cur and m["base"] == cur["base"]):
+            continue
+        m_ttl = (cache_cfg.get("ttl_seconds_by_vendor") or {}).get(m["vendor"], cache_cfg.get("default_ttl_seconds", 300))
+        tok = int(e["cached_tokens"])
+        live = convcost.supports_cache(m["cost"].get("channels")) and e["seconds_since_last_request"] < m_ttl and tok >= min_cache
+        if live and (m["base"] not in others or others[m["base"]]["tokens"] < tok):
+            others[m["base"]] = {"tokens": min(tok, prefix), "provider": e["provider"], "age": e["seconds_since_last_request"],
+                                 "ttl": m_ttl, "model": m["id"]}
     return {"prefix": prefix, "new": new, "turns": turns, "tokens_per_turn": per_turn, "current": cur, "ttl": ttl, "age": age,
             "warm": warm, "warm_tokens": warm_tokens if warm else 0, "provider": c["provider"], "min_cacheable": min_cache,
-            "current_supports_cache": supports, "conversational": conversational}
+            "current_supports_cache": supports, "conversational": conversational, "other_caches": others}
+
+
+def _find_model(snapshot, model_id):
+    return next((m for m in snapshot["models"] if m["id"] == model_id), None) or \
+        next((m for m in snapshot["models"] if m["base"] == model_id.split(":")[0]), None)
 
 
 # ── the ranking ─────────────────────────────────────────────────────────────────────
@@ -501,7 +556,8 @@ def rank(snapshot, req, tri=None):
         if f["max_age_days"] is not None and m.get("age_days") is not None and m["age_days"] > f["max_age_days"]:
             drop("too_old"); continue
         is_cur = cur_base is not None and m["base"] == cur_base
-        warm = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if is_cur and plan["warm"] else None
+        warm = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if is_cur and plan["warm"] else \
+            plan["other_caches"].get(m["base"])
         est = convcost.best_channel(m["cost"].get("channels"), plan["prefix"], plan["new"], out_tok, plan["turns"], warm,
                                     plan["tokens_per_turn"], plan["min_cacheable"], _thinker(think, m))
         if est is None:
@@ -544,9 +600,11 @@ def rank(snapshot, req, tri=None):
     # automatic quality floor (a hard guard rail below the target): with auto weights, don't let a near-useless model
     # win on price alone
     floor = None
-    if basis["weights"] == "auto" and f["min_performance"] is None and "performance" in weights and best_c and best_c["perf"]:
+    gate = req.get("quality_gate")
+    if (basis["weights"] == "auto" or gate) and f["min_performance"] is None and "performance" in weights and best_c and best_c["perf"]:
         floor = round(best_c["perf"] * AUTO_FLOOR[tri["complexity"]], 1)
-        kept = [c for c in cands if c["perf"] is not None and c["perf"] >= floor]
+        # the Chooser's gate: a model below the floor is never a switch target, but staying is always allowed
+        kept = [c for c in cands if (c["perf"] is not None and c["perf"] >= floor) or (gate and c["is_cur"])]
         for _ in range(len(cands) - len(kept)):
             drop("below_auto_quality_floor")
         cands = kept
@@ -560,6 +618,9 @@ def rank(snapshot, req, tri=None):
         c["horizon"] = c["est"]["total"]
     paid = [c["horizon"] for c in cands if c["horizon"] > 0]
     lo, hi = (min(paid), max(paid)) if paid else (0, 0)
+    anchored = req.get("cost_scale") == "anchored"
+    if anchored:
+        _anchor_costs(cands, plan, out_tok, paid)
     for c in cands:
         m = c["m"]
         lat = m.get("latency") or {}
@@ -567,7 +628,7 @@ def rank(snapshot, req, tri=None):
         c["utility"] = performance_utility(c["perf"], target, shortfall or 0.0)
         f_scores = {
             "performance": c["perf"],
-            "savings": 100.0 if c["horizon"] == 0 else _log_scale(c["horizon"], lo, hi),
+            "savings": c["cost_score"] if anchored else 100.0 if c["horizon"] == 0 else _log_scale(c["horizon"], lo, hi),
             "latency": speed_score(lat, out_tok + c["est"]["think"]),
             "reliability": c["rel"],
             "context": max(0.0, min(100.0, 100 * (math.log(max(m.get("ctx") or CTX_LO, CTX_LO)) - math.log(CTX_LO)) / (math.log(CTX_HI) - math.log(CTX_LO)))),
@@ -607,7 +668,9 @@ def rank(snapshot, req, tri=None):
             "cost": {"estimated_request_usd": round(c["usd"], 6), "input_per_m": c["in"], "output_per_m": c["out"],
                      "blended_per_m": round(c["blended"], 6), "channel": c["channel"], "provider": c["provider"],
                      "via": c["est"]["cand"].get("via"), "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"],
-                     "breakdown": bd["usd"], "tokens": bd["tokens"], "prices_per_m": bd["prices_per_m"]},
+                     "breakdown": bd["usd"], "tokens": bd["tokens"], "prices_per_m": bd["prices_per_m"],
+                     **({"basis": c["cost_basis"], "vs_stay": c["cost_ratio"], "return_usd": round(c["return_usd"], 6)}
+                        if anchored else {})},
             "cache": _cache_view(c, plan, out_tok),
             "is_current": c["is_cur"],
             "latency": {"basis": lat.get("basis"), "ttft_s": lat.get("ttft_s"), "tokens_per_s": lat.get("tokens_per_s")},
@@ -622,7 +685,7 @@ def rank(snapshot, req, tri=None):
     results = [render(i, c) for i, c in enumerate(cands[: req["limit"]], 1)]
     cur_i = next((i for i, c in enumerate(cands) if c["is_cur"]), None)
     current = (results[cur_i] if cur_i < len(results) else render(cur_i + 1, cands[cur_i])) if cur_i is not None else None
-    switching = _switching(cands, plan, req, out_tok) if req["current_model"] else None
+    switching = _switching(cands, plan, req, out_tok, weights, target, floor) if req["current_model"] else None
     if switching and switching.get("excluded_reason") is None and plan["current"] and not any(c["is_cur"] for c in cands):
         switching["excluded_reason"] = next(iter(cur_drop.values()), "not_ranked")
     return {
@@ -693,7 +756,7 @@ def _cache_view(c, plan, out_tok):
             "read_per_m": cr, "write_per_m": cw, "saved_this_turn_usd": round(no_cache - c["usd"], 6)}
 
 
-def _switching(cands, plan, req, out_tok, sim_turns=50):
+def _switching(cands, plan, req, out_tok, weights=None, target=None, floor=None, sim_turns=50):
     """Stay on the current model (warm cache) or switch (cold cache on the new model)? Compared over the horizon."""
     cur_m = plan["current"]
     min_gain = req["min_switch_gain"] if req["min_switch_gain"] is not None else 2.0
@@ -779,7 +842,167 @@ def _switching(cands, plan, req, out_tok, sim_turns=50):
         why += (f" For cost alone, {eq['model']} is about as good and saves {_usd(eq['horizon_savings_usd'])} over {h} turns "
                 f"(breaks even at turn {eq['breakeven_turn']}).")
     out.update(recommendation=rec, reason=f"{why} {cache_txt}.")
+    if req.get("cost_scale") == "anchored" and weights:
+        out["ledger"] = _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor)
+        out["ledger"]["summary"] = _ledger_summary(out["ledger"], plan, rec)
+        out["reason"] = out["ledger"]["summary"]
     return out
+
+
+FACTOR_LABELS = {"performance": "quality", "savings": "cost", "latency": "speed", "reliability": "reliability",
+                 "context": "context", "recency": "recency"}
+
+
+def _ledger(cur, alt, plan, out_tok, weights, min_gain, gain, target, floor):
+    """The switch decision in dollars: what the conversation costs on each side this call (cache reads when staying,
+    porting it when switching), the call itself, the cost of coming back, the net, and how the mode's weights turn
+    quality, cost and speed differences into the score gap compared with the threshold."""
+    ci, ctx_i, in_i, cr_i, _ = _context_usd(cur, plan)
+    ca, ctx_a, in_a, cr_a, wp_a = _context_usd(alt, plan)
+    basis = alt.get("cost_basis") or "move"
+    h = max(1, plan["turns"])
+    if basis == "hop":
+        stay_usd, switch_usd = cur["usd"], alt["usd"] + alt.get("return_usd", 0.0)
+    else:
+        stay_usd, switch_usd = cur["horizon"] / h, alt["horizon"] / h
+    net = stay_usd - switch_usd
+
+    def val(c, k):
+        v = c["scored"].get(k)
+        return NEUTRAL if v is None else v
+    parts = {FACTOR_LABELS.get(k, k): round(w * (val(alt, k) - val(cur, k)), 2) for k, w in weights.items()}
+    return {
+        "basis": basis, "horizon_turns": h,
+        "context_tokens": plan["prefix"], "new_tokens": plan["new"], "output_tokens": out_tok,
+        "stay": {"model": cur["m"]["id"], "cached_tokens": ci, "cache_read_per_m": cr_i, "input_per_m": in_i,
+                 "context_usd": round(ctx_i, 6), "call_usd": round(cur["usd"], 6), "horizon_usd": round(cur["horizon"], 6)},
+        "switch": {"model": alt["m"]["id"], "cached_tokens": ca, "cache_read_per_m": cr_a, "input_per_m": in_a,
+                   "write_premium_per_m": wp_a or None, "context_usd": round(ctx_a, 6), "call_usd": round(alt["usd"], 6),
+                   "return_usd": round(alt.get("return_usd", 0.0), 6), "horizon_usd": round(alt["horizon"], 6)},
+        "transport_usd": round(ctx_a, 6),
+        "context_delta_usd": round(ctx_a - ctx_i, 6),
+        "stay_usd": round(stay_usd, 6), "switch_usd": round(switch_usd, 6), "net_usd": round(net, 6),
+        "net_percent": round(100 * net / stay_usd, 1) if stay_usd > 0 else None,
+        "quality": {"current": cur["perf"], "alternative": alt["perf"], "target": target, "floor": floor,
+                    "alternative_meets_target": None if target is None or alt["perf"] is None else alt["perf"] >= target},
+        "score": {**parts, "total": gain, "threshold": min_gain},
+    }
+
+
+def _per_m(x):
+    return "n/a" if x is None else f"${x:g}/M"
+
+
+def _ledger_summary(L, plan, rec):
+    """The ledger in plain words, for the Chooser log."""
+    s, w = L["stay"], L["switch"]
+    n = L["context_tokens"]
+    if not n:
+        stay = f"Stay on {s['model']}: no conversation yet; this call {_usd(s['call_usd'])}."
+    elif s["cached_tokens"]:
+        stay = (f"Stay on {s['model']}: the {n:,}-token conversation is read from its cache "
+                f"({s['cached_tokens']:,} tokens at {_per_m(s['cache_read_per_m'])}) for {_usd(s['context_usd'])}")
+    else:
+        stay = f"Stay on {s['model']}: no warm cache, so the {n:,}-token conversation costs {_usd(s['context_usd'])} at {_per_m(s['input_per_m'])}"
+    stay += f"; this call {_usd(s['call_usd'])}."
+    unc = n - w["cached_tokens"]
+    port = f"{unc:,} tokens at {_per_m(w['input_per_m'])}" + (f" + {_per_m(w['write_premium_per_m'])} cache write" if w["write_premium_per_m"] else "")
+    if w["cached_tokens"]:
+        port += f", {w['cached_tokens']:,} still cached there from earlier at {_per_m(w['cache_read_per_m'])}"
+    sw = (f"Switch to {w['model']}: porting the conversation costs {_usd(L['transport_usd'])} ({port}); " if n else
+          f"Switch to {w['model']}: ") + f"this call {_usd(w['call_usd'])}"
+    if L["basis"] == "hop" and w["return_usd"]:
+        sw += f"; coming back later re-syncs {s['model']} for {_usd(w['return_usd'])}"
+    sw += "."
+    net, pct = L["net_usd"], L["net_percent"]
+    when = "on this call" if L["basis"] == "hop" else f"per call over {L['horizon_turns']} turns (the session moves)"
+    if pct is None:
+        rel = ""
+    elif pct < -100:
+        rel = f" ({L['switch_usd'] / L['stay_usd']:.1f}× the cost of staying)"
+    else:
+        rel = f" ({abs(pct):g}%)"
+    money = f"Net: switching {'saves' if net >= 0 else 'costs'} {_usd(abs(net))}{rel} {when}."
+    q = L["quality"]
+    qual = ""
+    if q["current"] is not None and q["alternative"] is not None:
+        qual = f" Quality {q['alternative']:.1f} vs {q['current']:.1f}"
+        if q["target"] is not None:
+            qual += f"; this ask needs about {q['target']:.1f}"
+        if q["floor"] is not None:
+            qual += f" (floor {q['floor']:.1f})"
+        qual += "."
+    sc_ = L["score"]
+    terms = ", ".join(f"{k} {v:+.1f}" for k, v in sc_.items() if k not in ("total", "threshold") and abs(v) >= 0.05)
+    verdict = f" Weighted by the mode: {terms or 'no difference'} = {sc_['total']:+.1f} vs threshold {sc_['threshold']:g}, so {rec}."
+    return f"{stay} {sw} {money}{qual}{verdict}"
+
+
+def _anchor_costs(cands, plan, out_tok, paid):
+    """The anchored cost scale (the Chooser). Each candidate gets `cost_ratio`, its cost relative to staying on the
+    current model, and `cost_score` = 50 + COST_POINTS_PER_DECADE * log10(1 / ratio), clamped to 0-100.
+
+    With an eligible current model, an alternative is priced the cheaper of two ways:
+      hop   this call on it (its context uncached unless it still holds a cache from earlier in the session), plus
+            `return_usd`: re-syncing the current model afterwards, i.e. the tokens this call adds (or the whole
+            conversation, if the current model's cache would expire meanwhile) at its uncached price instead of its
+            cache-read price;
+      move  the whole horizon on it, against the whole horizon on the current model (the context is ported once).
+    Without one, costs are relative to the geometric mean of the candidates' horizon costs (ranking only)."""
+    cur = next((c for c in cands if c["is_cur"]), None)
+    eps = 1e-9
+    for c in cands:
+        c["return_usd"], c["hop_usd"] = 0.0, c["usd"]
+    if cur is None:
+        ref = math.exp(sum(math.log(x) for x in paid) / len(paid)) if paid else eps
+        for c in cands:
+            c["cost_ratio"] = max(c["horizon"], eps) / max(ref, eps)
+            c["cost_basis"] = "reference"
+    else:
+        h = max(1, plan["turns"])
+        for c in cands:
+            if c["is_cur"]:
+                c["cost_ratio"], c["cost_basis"] = 1.0, "stay"
+                continue
+            c["return_usd"] = _return_usd(cur, plan, out_tok, _hop_seconds(c, out_tok)) if h > 1 else 0.0
+            c["hop_usd"] = c["usd"] + c["return_usd"]
+            hop = max(c["hop_usd"], eps) / max(cur["usd"], eps)
+            move = max(c["horizon"], eps) / max(cur["horizon"], eps)
+            c["cost_ratio"], c["cost_basis"] = (hop, "hop") if hop <= move else (move, "move")
+    for c in cands:
+        c["cost_score"] = max(0.0, min(100.0, 50.0 - COST_POINTS_PER_DECADE * math.log10(max(c["cost_ratio"], eps))))
+        c["cost_ratio"] = round(c["cost_ratio"], 4)
+
+
+def _hop_seconds(c, out_tok):
+    lat = c["m"].get("latency") or {}
+    if lat.get("ttft_s") is None and not lat.get("tokens_per_s"):
+        return HOP_SECONDS_DEFAULT
+    return (lat.get("ttft_s") or 1.0) + (out_tok + c["est"]["think"]) / max(lat.get("tokens_per_s") or 60, 1)
+
+
+def _return_usd(cur, plan, out_tok, hop_seconds):
+    """What leaving the current model for one call costs when the session comes back to it: the tokens added
+    meanwhile are re-sent at its uncached price (input + any write premium) instead of its cache-read price, or the
+    whole conversation if its cache is cold or would expire during the hop. 0 when it has no prompt cache."""
+    prompt = plan["prefix"] + plan["new"]
+    inp, _, cr, cw = convcost.prices(cur["est"]["cand"], prompt + out_tok)
+    if cr is None or prompt + out_tok < plan["min_cacheable"]:
+        return 0.0
+    premium = inp + max(0.0, (cw or 0) - inp) - cr
+    survives = plan["warm"] and (plan["ttl"] - plan["age"]) > hop_seconds
+    resync = plan["new"] + out_tok if survives else prompt + out_tok
+    return max(0.0, resync * premium / 1e6)
+
+
+def _context_usd(c, plan):
+    """(context tokens cached on this model, $ for the conversation so far on it this call): cached tokens at the
+    cache-read price, the rest at the input price plus any cache-write premium."""
+    prompt = plan["prefix"] + plan["new"]
+    inp, _, cr, cw = convcost.prices(c["est"]["cand"], prompt)
+    cached = c["est"]["cached_first"]
+    premium = max(0.0, (cw or 0) - inp) if cr is not None and cw is not None and prompt >= plan["min_cacheable"] else 0.0
+    return cached, (cached * (cr or 0) + (plan["prefix"] - cached) * (inp + premium)) / 1e6, inp, cr, premium
 
 
 def _thinker(think, m):
@@ -787,11 +1010,6 @@ def _thinker(think, m):
     if think is None:
         return None
     return lambda c: think(m, c)
-
-
-def _find_model(snapshot, model_id):
-    return next((x for x in snapshot["models"] if x["id"] == model_id), None) or \
-        next((x for x in snapshot["models"] if x["base"] == model_id.split(":")[0]), None)
 
 
 def performance_of(snapshot, model_id, mix, cover_mix=None):

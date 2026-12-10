@@ -1,4 +1,4 @@
-// Modelfit app (UI brand: League of Models).
+// League of Models app (short name: LOM).
 // Market data comes from /api/snapshot (the global build); the workspace (aliases, weights, caps, current models)
 // from /api/workspace. Scores are computed server-side; cost basis, efficiency frontier, alias fits and picks are
 // recomputed here with the same arithmetic so every control feels instant. Saves go to the workspace API.
@@ -26,7 +26,7 @@
         xiaomi: "#06b6d4", tencent: "#0ea5e9", amazon: "#a16207", cohere: "#c084fc", other: "#64748b",
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
-    const PREF_KEY = "modelfit-prefs-v1";
+    const PREF_KEY = "lom-prefs-v1";
     const VIEWS = ["modes", "chooser", "deals", "matrix", "leaderboard", "methodology", "settings"];
     const icon = (n) => `<svg class="i"><use href="/assets/icons.svg#${n}"/></svg>`;
 
@@ -91,13 +91,15 @@
         toast._t = setTimeout(() => (t.hidden = true), 3500);
     }
     async function api(method, url, body) {
-        const r = await fetch(url, { method, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        const r = await fetch(url, { method, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" }, body: body === undefined ? undefined : JSON.stringify(body) });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(out.error || r.statusText), { status: r.status, body: out });
         return out;
     }
     // A 402 from the API (or a locked control) opens the upgrade dialog; anything else is a toast.
+    // TEMPORARY: until billing is enabled, Free workspaces never get the upgrade popup (it would block saving); a toast instead.
     function apiFail(e) {
+        if (e.status === 402 && ME.workspace && ME.workspace.effective_plan === "free") return toast(e.message || "Not available on your plan");
         if (e.status === 402) return openUpgrade(e.body && e.body.feature, e.message);
         if (e.status === 401 && cloud()) return openSignup();
         toast(e.message || "Something went wrong");
@@ -176,7 +178,7 @@
         });
     }
 
-    // ── alias weights and fit (mirrors modelfit/picks.py + scoring.py) ────────────
+    // ── alias weights and fit (mirrors lom/picks.py + scoring.py) ────────────
     // Effective weights for an alias: its definition's defaults, overlaid (unless `useEdits` is false) with
     // this browser's slider edits. cats: {category: weight}; metrics: {category: {benchmark: weight}},
     // limited to benchmarks that have a usable scale. A weight of 0 switches that item off.
@@ -287,7 +289,7 @@
     const fitOf = (m, name) => fitInfo(m, name).fit;
     const fitCovOf = (m, name) => fitInfo(m, name).share;
 
-    // ── alias picks (mirrors modelfit/scoring.py) ─────────────────────────────────
+    // ── alias picks (mirrors lom/scoring.py) ─────────────────────────────────
     function effectiveCap(name) {
         const o = P.capOverride[name];
         if (o === undefined) return DATA.config.aliases[name].max_cost;
@@ -861,7 +863,7 @@
         chTimer = setTimeout(() => chSaveNow(), delay);
     }
     async function chPut(body, keepalive = false) {
-        const r = await fetch("/api/workspace/chooser", { method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" }, body: JSON.stringify(body) });
+        const r = await fetch("/api/workspace/chooser", { method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" }, body: JSON.stringify(body) });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(out.error || r.statusText), { status: r.status, body: out });
         return out;
@@ -1222,7 +1224,7 @@
         const sent = { weights: savableWeights(), caps: capsToFile(), floors: floorsToFile() };
         try {
             const r = await fetch("/api/workspace/tuning", {
-                method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "modelfit" },
+                method: "PUT", keepalive, credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "lom" },
                 body: JSON.stringify(sent),
             });
             const out = await r.json().catch(() => ({}));  // always read the body, or the browser keeps the request open
@@ -1687,7 +1689,7 @@
             ...cats.flatMap((c) => [m.scores[c] ? m.scores[c].s : "", m.scores[c] ? usd100(m._cost, m.scores[c].s).toFixed(4) : ""]), ...aliases.map((a) => (fitOf(m, a) ?? ""))]);
         const csv = [head, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "modelfit_leaderboard.csv"; a.click();
+        a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "lom_leaderboard.csv"; a.click();
         URL.revokeObjectURL(a.href);
     }
 
@@ -2134,7 +2136,7 @@
     async function webhooksPage() {
         const admin = isAdmin(), hook = WS.webhook || {};
         const head = `<div class="card set-card"><h2>${icon("zap")}Webhook</h2><p>We POST a signed event whenever an alias's #1 pick or route changes, and retry twice (after 10 s and 60 s) if your endpoint fails. <a href="/docs#webhooks" target="_blank" rel="noopener">Verify signatures</a></p>
-            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/modelfit" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
+            ${can("webhooks") ? `<form class="inline-form" id="hookForm"><input type="url" id="hookUrl" placeholder="https://your-app.com/hooks/lom" value="${esc(hook.url || "")}" ${admin ? "" : "disabled"} aria-label="Webhook URL"><button class="btn btn-primary" type="submit" ${admin ? "" : "disabled"}>Save</button></form>
                 <div class="w-actions" style="margin-top:12px">${hook.has_secret ? `<span class="muted" style="font-size:.8rem">Signing secret ends in <code>${esc(hook.secret_hint)}</code></span>` : ""}<span style="flex:1"></span>
                 ${admin && hook.url ? `<button class="btn btn-sm" id="hookTest">Send test</button><button class="btn btn-sm" id="hookRotate">Rotate secret</button>` : ""}</div>`
             : lockNote("webhooks", "Webhooks are part of Pro.")}</div>`;
@@ -2276,9 +2278,7 @@
             const id = e.target.id;
             if (id === "keyForm") {
                 const k = await settingsAction(() => api("POST", "/api/keys", keyFormBody()));
-                if (k && k.key) openDialog(`<div class="dlg"><h2>Your new API key</h2><p>Copy it now: for your security it won't be shown again.</p>
-                    <div class="key-reveal"><code id="newKey">${esc(k.key)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
-                    <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
+                if (k && k.key) openNewKey(k);
             } else if (id === "hookForm") {
                 const r = await settingsAction(() => api("PUT", "/api/workspace/webhook", { url: $("hookUrl").value }), "Webhook saved");
                 if (r && r.secret) showSecret(r.secret);
@@ -2333,6 +2333,45 @@
             else if (t.id === "portalBtn") { try { const r = await api("POST", "/api/billing/portal"); location.href = r.url; } catch (err) { apiFail(err); } }
         });
     }
+    // ── a new key, shown once: copy it, or download it as a key file to upload to a Hermes gateway chat ──
+    const keyFileCmd = () => `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of the uploaded file>"`;
+    const keyFileChatMessage = () => `I've attached a League of Models API key file. Please install the League of Models Chooser plugin into this Hermes profile only, reading the key from that file. Don't print the key or paste it anywhere. Run this in your terminal:\n\n${keyFileCmd()}\n\nThen delete the file and tell me which profile it installed into.`;
+    function keyFile(k, fmt) {
+        const exp = k.expires_at ? new Date(k.expires_at * 1000).toISOString().slice(0, 10) : "never";
+        const scopes = (k.scopes || []).join(" ");
+        if (fmt === "csv") {
+            const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+            return ["name,key,scopes,expires,server", [k.name || "", k.key, scopes, exp, location.origin].map(q).join(",")].join("\r\n") + "\r\n";
+        }
+        return [`League of Models API key`, ``, `Name:    ${k.name || ""}`, `Key:     ${k.key}`, `Scopes:  ${scopes}`, `Expires: ${exp}`, `Server:  ${location.origin}`, ``,
+            `To install the Chooser plugin into one Hermes profile, run this in that profile's terminal, then delete this file:`, ``,
+            `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key-file "<path of this file>"`, ``,
+            `Keep this file secret. If it leaks, revoke the key in Settings > API keys.`, ``].join("\n");
+    }
+    function downloadKeyFile(k, fmt) {
+        const slug = String(k.name || "key").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "key";
+        const blob = new Blob([keyFile(k, fmt)], { type: fmt === "csv" ? "text/csv" : "text/plain" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = `league-of-models-key-${slug}.${fmt}`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        toast(`Key file downloaded (.${fmt})`);
+    }
+    function openNewKey(k) {
+        openDialog(`<div class="dlg"><h2>Your new API key</h2><p>Copy or download it now: for your security it won't be shown again.</p>
+            <div class="key-reveal"><code id="newKey">${esc(k.key)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
+            <div class="w-actions" style="margin:10px 0 4px"><button class="btn btn-sm" data-keyfile="txt">${icon("download")}Download .txt</button><button class="btn btn-sm" data-keyfile="csv">${icon("download")}Download .csv</button></div>
+            <div class="lbl" style="margin:14px 0 6px">Send it through a gateway chat</div>
+            <ol class="steps" style="margin:6px 0 10px 20px"><li><b>Download</b> the key as a file.</li><li><b>Upload</b> the file to the Hermes gateway chat (Telegram, Discord, Slack…) of the profile you want, with this message:</li></ol>
+            <div class="key-reveal"><code id="keyFileMsg" style="white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere">${esc(keyFileChatMessage())}</code><button class="btn btn-sm" id="copyKeyFileMsg">${icon("copy")}Copy</button></div>
+            <ol class="steps" start="3" style="margin:10px 0 10px 20px"><li><b>Approve</b> the command when Hermes asks, then send <code>/restart</code>.</li><li><b>Delete</b> the upload from the chat and the file from your computer.</li></ol>
+            <p class="muted" style="font-size:.8rem">The installer reads the key from the file, so it never appears in a command line or a chat message. The file still sits in the chat's history until you delete it. For nothing secret in the chat at all, use <a href="#chooser" data-close-dialog>Chooser → Get a chat install message</a> (a one-time code).</p>
+            <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
+        const dlg = $("dialog");
+        dlg.querySelectorAll("[data-keyfile]").forEach((b) => b.addEventListener("click", () => downloadKeyFile(k, b.dataset.keyfile)));
+        const mb = $("copyKeyFileMsg");
+        if (mb) mb.addEventListener("click", () => navigator.clipboard.writeText($("keyFileMsg").textContent).then(() => toast("Message copied: send it with the file"), () => toast("Select the message and copy it")));
+    }
     function keyFormBody() {
         return { name: $("keyName").value, scopes: [...document.querySelectorAll('input[name="keyScope"]:checked')].map((c) => c.value), expires_days: $("keyExpiry").value || null };
     }
@@ -2350,7 +2389,7 @@
         });
     }
     function showSecret(secret) {
-        openDialog(`<div class="dlg"><h2>Webhook signing secret</h2><p>Verify <code>X-Modelfit-Signature</code> with this secret. It is shown once.</p>
+        openDialog(`<div class="dlg"><h2>Webhook signing secret</h2><p>Verify <code>X-LOM-Signature</code> with this secret. It is shown once.</p>
             <div class="key-reveal"><code id="newKey">${esc(secret)}</code><button class="btn btn-sm" id="copyKey">${icon("copy")}Copy</button></div>
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
     }
@@ -2366,14 +2405,23 @@
         ["/chooser set cost=0.7", "custom criteria for this session"], ["/chooser save <name>", "save those criteria as a new mode"],
         ["/chooser disable", "turn it off in this profile"], ["/chooser uninstall", "remove it from this profile"]];
     const chatMessage = (cmd, once) => `Please install the League of Models Chooser plugin into this Hermes profile only. Run this in your terminal:\n\n${cmd}\n\nThen tell me which profile it installed into.${once ? " The code works once, within 15 minutes." : ""}`;
+    // numbered steps for installing from a Hermes gateway chat (Connect Hermes card and the chat-install dialog)
+    function chatSteps(inDialog) {
+        const steps = [
+            inDialog ? `<b>Copy</b> the message below.` : `Click <b>Get a chat install message</b> and copy it.${cloud() ? " It holds a one-time code (single use, 15 minutes), not your API key, so no key lands in the chat history." : ""}`,
+            `<b>Paste it</b> into the gateway chat of the Hermes profile you want. The agent runs the installer with its terminal tool, in that profile only.`,
+            `<b>Approve</b> the command when Hermes asks: it pipes a download to <code>sh</code>.`,
+            `Send <b><code>/restart</code></b> to restart the gateway and load the plugin, then <b><code>/chooser</code></b> to check it is on.`];
+        return `<ol class="steps" style="margin:6px 0 10px 20px">${steps.map((x) => `<li>${x}</li>`).join("")}</ol>`;
+    }
     async function openChatInstall() {
         let cmd = `curl -fsSL ${location.origin}/install/hermes | sh -s -- --key local`, once = false;
         if (cloud()) {
             try { cmd = (await api("POST", "/api/hermes/install-code", {})).command; once = true; } catch (e) { return apiFail(e); }
         }
         openDialog(`<div class="dlg"><h2>Install from a chat</h2>
-            <p>Send this to your agent in the gateway chat (Telegram, Discord, Slack…) of the profile you want. The agent runs the installer in that profile only. Approve the command when Hermes asks, then send <code>/restart</code>.</p>
-            <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
+            ${chatSteps(true)}
+            <div class="key-reveal"><code id="chatMsg" style="white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere">${esc(chatMessage(cmd, once))}</code><button class="btn btn-sm" id="copyChatMsg">${icon("copy")}Copy</button></div>
             ${once ? `<p class="muted" style="font-size:.8rem">The message holds a one-time code, not your API key. The code expires in 15 minutes. Running it creates a new key named after the profile, so you can revoke it in <a href="#settings/api">Settings → API keys</a>.</p>` : ""}
             <div class="actions"><button class="btn btn-primary" data-close-dialog>Done</button></div></div>`);
         const btn = $("copyChatMsg");
@@ -2386,8 +2434,10 @@
             <div class="code-wrap"><div class="code-snip" id="installCmd" tabindex="0" aria-label="Install command">${esc(installCmd())}</div>
                 <button class="btn btn-sm" data-copyinstall="1" aria-label="Copy the install command">${icon("copy")}Copy</button></div>
             <p class="muted" style="font-size:.8rem;margin-top:10px">${cloud() ? `Replace <code>mf_live_…</code> with a key: <a href="#settings/api">create one in Settings → API keys</a>. ` : "This instance needs no key. "}It installs into one Hermes profile: the active one, or the one you name with <code>--profile NAME</code>. To start in a mode other than the default, add <code>--mode NAME</code>. Turn it off later with <code>--disable</code>, or remove it with <code>--uninstall</code>.</p>
-            <div class="lbl" style="margin:14px 0 6px">From a chat</div>
-            <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord or Slack? Get a message to paste into that chat. Your agent installs the plugin into its own profile${cloud() ? ", using a one-time code instead of your API key" : ""}.</p>
+            <div class="lbl" style="margin:14px 0 6px">From a gateway chat</div>
+            <p style="font-size:.86rem">Talking to Hermes on Telegram, Discord, Slack or another gateway? Install without a terminal of your own:</p>
+            ${chatSteps()}
+            <p class="muted" style="font-size:.8rem">Or upload a key file: create a key in <a href="#settings/api">Settings → API keys</a>, download it as <code>.txt</code> or <code>.csv</code>, and send it to the chat with the message shown there. The installer reads it with <code>--key-file</code>.</p>
             ${cloud() && !isAdmin() ? `<p class="muted" style="font-size:.8rem">Ask a workspace admin: install codes create an API key.</p>` : `<button class="btn btn-sm" data-chatinstall="1">${icon("copy")}Get a chat install message</button>`}
             </div><div><div class="lbl" style="margin-bottom:8px">Chat commands in Hermes</div>
             <div class="cmd-list">${CHAT_CMDS.map(([c, d]) => `<div class="cmd"><code>${esc(c)}</code><span>${esc(d)}</span></div>`).join("")}</div>
@@ -2485,14 +2535,116 @@
         const txt = typeof suf === "object" ? Object.entries(suf).map(([k, v]) => `${esc(k.replace(/_/g, " "))}: <b>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</b>`).join(" · ") : `<b>${esc(suf)}</b>`;
         return `<p class="cl-why">${icon("check")}<span>Sufficiency: ${txt}</span></p>`;
     }
+    const DEP_LABEL = { independent: "ask only", no_context: "ask only", related: "ask + some context", dependent: "ask + context" };
+    const pct = (v) => Math.round((v || 0) * 100) + "%";
+    function taskCell(x) {
+        const t = x.task_type ? x.task_type.replace(/_/g, " ") : (x.category || "—");
+        const bits = [x.complexity, x.dependence ? DEP_LABEL[x.dependence] || x.dependence : null].filter(Boolean);
+        const title = [x.category, x.confidence != null ? `confidence ${pct(x.confidence)}` : null,
+            x.context_weight != null ? `context weight ${x.context_weight}` : null].filter(Boolean).join(" · ");
+        return `<td title="${esc(title)}">${esc(t)}${bits.length ? `<small>${esc(bits.join(" · "))}</small>` : ""}</td>`;
+    }
+    // what the triage read and concluded: the ask, how much the conversation counted and why, task types, complexity
+    function triageLines(t) {
+        if (!t) return "";
+        const s = t.scope || {}, d = t.complexity_drivers || {};
+        const types = (t.task_types || []).map((k) => `${esc(k.label || k.type)} <b>${pct(k.p)}</b>`).join(" · ");
+        const ctx = s.mode !== "ask_first" ? "Whole request read as one text."
+            : s.dependence === "no_context" ? "No earlier conversation: the ask alone decides."
+            : `Conversation weight <b>${esc(s.context_weight)}</b> vs the ask's 1 (${esc(DEP_LABEL[s.dependence] || s.dependence)}): ${esc((s.reasons || []).join("; "))}.`;
+        const drivers = `${d.words != null ? d.words : "?"} words, ${d.cues || 0} complexity cues, ${d.constraints || 0} constraints${d.code ? ", code" : ""}, hard-task share ${pct(d.hard_task_share)}`;
+        const sig = (t.signals || []).map((g) => `${esc(g.signal)}${g.scope && g.scope !== "ask" ? ` <span class="muted">(${esc(g.scope)})</span>` : ""}`).join(", ");
+        const ask = s.ask_preview ? `“${esc(s.ask_preview)}${(s.ask_chars || 0) > (s.ask_preview || "").length ? "…" : ""}”` : "(no user message in view)";
+        return `<p class="cl-why">${icon("layers")}<span>Triage of the ask ${ask}${s.in_tool_loop ? " (inside a tool loop)" : ""}: ${types} · complexity <b>${esc(t.complexity)}</b> (${esc(t.complexity_score)}; ${drivers}).</span></p>
+            <p class="cl-why">${icon("info")}<span>${ctx}${sig ? ` Signals: ${sig}.` : ""}${t.cached ? ' <span class="muted">(triage cached)</span>' : ""}</span></p>`;
+    }
+    function switchLines(sw) {
+        const L = sw && sw.ledger;
+        if (!L) return "";
+        const st = L.stay || {}, to = L.switch || {}, sc = L.score || {};
+        const parts = Object.entries(sc).filter(([k]) => k !== "total" && k !== "threshold" && sc[k])
+            .map(([k, v]) => `${esc(k)} ${v > 0 ? "+" : ""}${esc(v)}`).join(", ");
+        const net = L.net_usd == null ? "" : L.net_usd >= 0 ? `saves <b>${usd6(L.net_usd)}</b>` : `costs <b>${usd6(-L.net_usd)}</b> more`;
+        const nums = `Context ${(L.context_tokens || 0).toLocaleString()} tok: stay reads ${usd6(st.context_usd)} from cache, ` +
+            `${esc(bareName((byId[to.model] || {}).name || to.model || "the alternative"))} pays ${usd6(L.transport_usd)} to port it` +
+            `${to.cached_tokens ? ` (${to.cached_tokens.toLocaleString()} still cached there)` : ""}` +
+            `${to.return_usd ? `, ${usd6(to.return_usd)} to come back` : ""} · switching ${net} per call (${esc(L.basis)}, ${esc(L.horizon_turns)} turns)` +
+            `${parts ? ` · ${parts} = <b>${esc(sc.total)}</b> vs ${esc(sc.threshold)}` : ""}.`;
+        return `<p class="cl-why">${icon("route")}<span>${nums}</span></p>`;
+    }
+    // the conclusions of the calculation behind a decision: what it came to (in words), the models compared, the
+    // stay-vs-switch dollars, and the weights, quality bar and filters that were applied
+    const signed = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + num1(v));
+    const modelName = (id) => esc(bareName((byId[id] || {}).name || id || "—"));
+    const ROLE_TAG = { chosen: ["good", "chosen"], stay: ["good", "stay"], incumbent: ["muted", "current"], alternative: ["muted", ""] };
+    function rankingTable(c) {
+        const rk = c.ranking || [];
+        if (!rk.length) return "";
+        const parts = (x) => Object.entries(x.parts || {}).filter(([, v]) => v).map(([k, v]) => `${esc(k)} ${num1(v)}`).join(" · ");
+        const rows = rk.map((x) => {
+            const [cls, label] = ROLE_TAG[x.role] || ROLE_TAG.alternative;
+            return `<tr><td>${modelName(x.model)}${label ? ` <span class="pill ${cls}">${label}</span>` : ""}</td><td class="num"><b>${num1(x.score)}</b></td>
+                <td class="num">${num1(x.quality)}${x.meets_target === false ? ' <span class="muted" title="below the quality this ask needs">↓</span>' : ""}</td>
+                <td class="num">${usd6(x.call_usd)}</td><td class="num">${x.vs_stay != null && x.cost_basis !== "reference" ? "×" + esc(Number(x.vs_stay.toPrecision(2))) : "—"}</td>
+                <td class="num">${num1(x.speed)}</td><td class="muted">${parts(x)}</td></tr>`;
+        }).join("");
+        return `<div class="table-wrapper"><table class="plain cl-calc"><tr><th>Compared</th><th class="num">Score</th><th class="num">Quality</th><th class="num">This call</th><th class="num" title="cost relative to staying (hop: one call there and back; move: the session moves)">Cost vs stay</th><th class="num">Speed</th><th>Weighted points</th></tr>${rows}</table></div>`;
+    }
+    function ledgerTable(L) {
+        if (!L) return "";
+        const st = L.stay || {}, to = L.switch || {}, sc = L.score || {}, q = L.quality || {};
+        const n = (L.context_tokens || 0);
+        const ctxCell = (m) => `${usd6(m.context_usd)}<small>${(m.cached_tokens || 0).toLocaleString()} of ${n.toLocaleString()} tok cached ($${esc(m.cache_read_per_m ?? "—")}/M), rest at $${esc(m.input_per_m ?? "—")}/M${m.write_premium_per_m ? ` + $${esc(m.write_premium_per_m)}/M write` : ""}</small>`;
+        const per = L.basis === "hop" ? "this call, then back" : `per call over ${esc(L.horizon_turns)} turns (session moves)`;
+        const parts = Object.entries(sc).filter(([k]) => k !== "total" && k !== "threshold" && sc[k]).map(([k, v]) => `${esc(k)} ${signed(v)}`).join(", ") || "no difference";
+        const net = L.net_usd >= 0 ? `Switching saves <b>${usd6(L.net_usd)}</b>${L.net_percent != null ? ` (${esc(Math.abs(L.net_percent))}%)` : ""}` : `Switching costs <b>${usd6(-L.net_usd)}</b> more${L.net_percent != null && L.net_percent >= -100 ? ` (${esc(Math.abs(L.net_percent))}%)` : ""}`;
+        return `<div class="table-wrapper"><table class="plain cl-calc"><tr><th>Stay vs switch</th><th class="num">Stay: ${modelName(st.model)}</th><th class="num">Switch: ${modelName(to.model)}</th></tr>
+            <tr><td>The ${n.toLocaleString()}-token conversation</td><td class="num">${ctxCell(st)}</td><td class="num">${ctxCell(to)}</td></tr>
+            <tr><td>This call</td><td class="num">${usd6(st.call_usd)}</td><td class="num">${usd6(to.call_usd)}</td></tr>
+            ${L.basis === "hop" && to.return_usd ? `<tr><td>Coming back later (re-sync ${modelName(st.model)})</td><td class="num">—</td><td class="num">${usd6(to.return_usd)}</td></tr>` : ""}
+            <tr><td>Cost, ${per}</td><td class="num"><b>${usd6(L.stay_usd)}</b></td><td class="num"><b>${usd6(L.switch_usd)}</b></td></tr>
+            <tr><td>Quality${q.target != null ? ` (this ask needs ${num1(q.target)}${q.floor != null ? `, floor ${num1(q.floor)}` : ""})` : ""}</td><td class="num">${num1(q.current)}</td><td class="num">${num1(q.alternative)}${q.alternative_meets_target === false ? ' <span class="muted">↓</span>' : ""}</td></tr>
+            <tr><td colspan="3">${net}. Weighted by the mode: ${parts} = <b>${signed(sc.total)}</b> against the <b>${esc(sc.threshold)}</b> a switch needs.</td></tr></table></div>`;
+    }
+    function criteriaLine(c) {
+        const w = c.weights || {}, q = c.quality || {}, f = c.filters || {};
+        const LBL = { performance: "quality", savings: "cost", latency: "speed" };
+        const ws = Object.entries(w).filter(([k, v]) => k !== "basis" && v).map(([k, v]) => `${esc(LBL[k] || k)} ${Math.round(v * 100)}%`).join(" · ");
+        const bar = q.target != null ? `Quality bar <b>${num1(q.target)}</b> (${Math.round((q.required_share || 0) * 100)}% of the best, ${num1(q.best)} ${modelName(q.best_model)})${q.floor != null ? `, floor <b>${num1(q.floor)}</b>` : ""}.` : (q.floor != null ? `Quality floor <b>${num1(q.floor)}</b>.` : "");
+        const ex = Object.entries(f.excluded || {}).map(([k, v]) => `${esc(k.replace(/_/g, " "))} ${esc(v)}`).join(", ");
+        return `<p class="cl-why">${icon("sliders")}<span>${f.candidates ? `Weights${w.basis ? ` (${esc(w.basis)})` : ""}: ${ws || "—"}. ` : ""}${bar} ${esc(f.candidates ?? "?")} candidate${f.candidates === 1 ? "" : "s"} scored${ex ? `; excluded: ${ex}` : ""}.</span></p>`;
+    }
+    function calcBlock(r) {
+        const c = r.calculation;
+        if (!c) return null;
+        const re = r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}${r.reasoning.expected_usd ? `; thinking ≈${usd6(r.reasoning.expected_usd)}` : ""}).` : "";
+        const dec = { switch: "good", choose: "good", stay: "muted", none: "muted" }[c.decision] || "muted";
+        return `<p class="cl-why">${icon("check")}<span><span class="pill ${dec}">${esc(c.decision)}</span> ${esc(c.conclusion)}${re}</span></p>
+            ${rankingTable(c)}${ledgerTable(r.switching && r.switching.ledger)}${criteriaLine(c)}`;
+    }
     const logModeName = (x) => x.mode_name || (typeof x.mode === "string" ? x.mode : x.mode && x.mode.name) || (x.response && x.response.mode && x.response.mode.name) || "";
+    // the constraints a call enforced, as short chips ("providers openrouter, nous", "max cost $2.50/M"), plus the full text for a tooltip
+    const conVal = (v) => Array.isArray(v) ? v.join(", ") : v === true ? "" : typeof v === "object" && v ? JSON.stringify(v) : String(v);
+    function constraintChips(c) {
+        return Object.entries(c || {}).filter(([, v]) => v != null && v !== false && !(Array.isArray(v) && !v.length)).map(([k, v]) => {
+            const val = conVal(v);
+            return { text: k.replace(/_/g, " ") + (val ? " " + val : ""), full: k + (val ? ": " + val : "") };
+        });
+    }
+    function constraintsCell(x) {
+        const chips = constraintChips(x.constraints);
+        if (!chips.length) return `<td class="cl-con"><span class="muted">none</span></td>`;
+        return `<td class="cl-con" title="${esc(chips.map((c) => c.full).join("\n"))}">${chips.map((c) => `<span class="tag fam">${esc(c.text)}</span>`).join(" ")}</td>`;
+    }
     function chooserRow(x) {
         const err = x.status >= 400, model = x.model ? bareName((byId[x.model] || {}).name || x.model) : "—";
         return `<tr class="cl-row${chooserOpen === x.id ? " open" : ""}" data-logid="${x.id}">
             <td title="${esc(new Date(x.at * 1000).toLocaleString())}">${relTime(x.at)}</td>
             <td class="cl-sess" title="${esc(x.session_id || "")}">${esc(x.agent || "—")}${x.session_id ? `<small>${esc(String(x.session_id).slice(-8))}</small>` : ""}</td>
-            <td>${esc(x.category || "—")}${x.complexity ? `<small>${esc(x.complexity)}</small>` : ""}</td>
-            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${logModeName(x) || x.profile ? `<small title="Mode">${esc(logModeName(x) || x.profile)}</small>` : ""}</td>
+            ${taskCell(x)}
+            <td>${err ? `<span class="pill bad" title="${esc(x.error || "")}">error ${x.status}</span>` : `<span class="pill ${DECISION_PILL[x.decision] || "muted"}">${esc(x.decision || "—")}</span>`}${x.switch_net_usd != null ? `<small title="Switching to the best alternative, per call (stay minus switch): the stay-vs-switch math behind this decision">${x.switch_net_usd >= 0 ? "switch saves " : "switch costs "}${usd6(Math.abs(x.switch_net_usd))}</small>` : ""}</td>
+            <td class="cl-mode">${logModeName(x) || x.profile ? `<b>${esc(logModeName(x) || x.profile)}</b>` : '<span class="muted">—</span>'}</td>
+            ${constraintsCell(x)}
             <td title="${esc(x.model || "")}">${esc(model)}${x.provider ? `<small>${esc(x.provider)}</small>` : ""}</td>
             <td>${x.reasoning_effort ? `<span class="tag fam">${esc(x.reasoning_effort)}</span>` : '<span class="muted">—</span>'}</td>
             <td class="num">${usd6(x.expected_usd)}</td><td class="num" style="color:${(x.saved_usd || 0) > 0 ? "var(--good)" : "inherit"}">${usd6(x.saved_usd)}</td>
@@ -2526,9 +2678,10 @@
             <select id="clDecision" aria-label="Decision">${[["", "All decisions"], ["switch", "Switch"], ["stay", "Stay"], ["choose", "Choose"], ["none", "None"], ["error", "Errors"]].map(([v, l]) => opt(v, l, chooserFilter.decision)).join("")}</select>
             <select id="clSession" aria-label="Session">${opt("", "All sessions", chooserFilter.session)}${sessions.map((x) => opt(x.session_id, `${x.agent || "agent"} · …${String(x.session_id).slice(-8)} · ${x.requests} calls`, chooserFilter.session)).join("")}</select>
             <button class="btn btn-sm" data-clrefresh="1">${icon("refresh")}Refresh</button>
+            <a class="btn btn-sm" href="/api/chooser/log/export?${esc(new URLSearchParams({ ...(chooserFilter.decision ? { decision: chooserFilter.decision } : {}), ...(chooserFilter.session ? { session: chooserFilter.session } : {}) }).toString())}" download title="Download the full requests and answers (matching the filters above) as a JSON file to share with Claude Code">${icon("download")}Export</a>
             ${admin ? `<button class="btn btn-sm btn-ghost" data-clclear="1">${icon("trash")}Clear log</button>` : ""}</div>`;
         const items = CHOOSER.items;
-        const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
+        const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Mode</th><th>Constraints</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>
                 ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
             : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
         box.innerHTML = setup + modesSummary() + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
@@ -2542,13 +2695,15 @@
         if (!row || (chooserOpen === id && !keep)) { chooserOpen = null; return; }
         chooserOpen = id; row.classList.add("open");
         const det = document.createElement("tr"); det.className = "cl-detail";
-        det.innerHTML = `<td colspan="9"><div class="spinner" style="margin:16px auto"></div></td>`;
+        det.innerHTML = `<td colspan="11"><div class="spinner" style="margin:16px auto"></div></td>`;
         row.after(det);
         let e;
-        try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="9"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
+        try { e = await getJSON("/api/chooser/log/" + id); } catch (err) { det.innerHTML = `<td colspan="11"><div class="pick-empty">${esc(err.message)}</div></td>`; return; }
         const pane = (title, obj, key, note) => `<div class="cl-pane"><div class="cl-pane-head"><b>${title}</b>${note ? `<span class="muted">${note}</span>` : ""}<button class="btn btn-sm btn-ghost" data-clcopy="${key}">${icon("copy")}Copy</button></div><pre class="code-snip cl-json">${esc(JSON.stringify(obj, null, 2))}</pre></div>`;
         const r = e.response || {}, modeLine = r.mode && r.mode.name ? `<p class="cl-why">${icon("target")}<span>Mode: <b>${esc(r.mode.name)}</b>${r.mode.is_default ? " (default)" : ""}${r.mode.source === "preset" ? " · preset" : ""}</span></p>` : "", why = r.reason ? `<p class="cl-why">${icon("info")}<span>${esc(r.reason)}${r.reasoning && r.reasoning.effort ? ` Reasoning: <b>${esc(r.reasoning.effort)}</b> (${esc(r.reasoning.reason || "")}).` : ""}</span></p>` : "";
-        det.innerHTML = `<td colspan="9">${modeLine}${why}${fitInfoLine(r.fit)}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
+        const errLine = e.status >= 400 && e.error ? `<p class="cl-why">${icon("info")}<span><span class="pill bad">error ${esc(e.status)}</span> ${esc(e.error)}</span></p>` : "";
+        const math = calcBlock(r) || `${why}${switchLines(r.switching)}${fitInfoLine(r.fit)}`;
+        det.innerHTML = `<td colspan="11">${errLine}${modeLine}${triageLines(r.triage)}${math}<div class="cl-panes">${pane("Request payload", e.request, "request", `${(e.request_bytes / 1024).toFixed(1)} KB${e.truncated ? " · large content trimmed for storage" : ""}`)}${pane("Recommendation", e.response, "response", e.status >= 400 ? "error " + e.status : `${e.took_ms != null ? e.took_ms + " ms" : ""}`)}</div></td>`;
         det.querySelectorAll("[data-clcopy]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); navigator.clipboard.writeText(JSON.stringify(e[b.dataset.clcopy], null, 2)).then(() => toast("Copied")); }));
     }
     function bindChooser() {

@@ -27,8 +27,8 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.4.0"
-CLIENT = f"modelfit-chooser/{VERSION}"
+VERSION = "1.6.3"
+CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
 TRIAGE_CHARS = 6000
@@ -65,7 +65,12 @@ FIELDS = {
 }
 CAPS = ("max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost", "session_budget_usd")
 SHORTCUTS = {"budget": "constraints.session_budget_usd", "max_cost": "constraints.max_cost_per_request",
-             "deny": "constraints.exclude_models", "allow": "constraints.models", "effort": "options.reasoning_effort"}
+             "deny": "constraints.exclude_models", "allow": "constraints.models", "effort": "options.reasoning_effort",
+             "country": "constraints.countries", "exclude_country": "constraints.exclude_countries"}
+# a value that means "no such setting": parse_value returns REMOVE for it, and setting it drops the setting
+REMOVE = None
+REMOVE_WORDS = ("", "none", "null", "any", "all", "*", "unset", "remove")
+COUNTRY_LISTS = ("countries", "exclude_countries")
 
 
 def _truthy(v):
@@ -81,10 +86,10 @@ def _csv(v):
 
 
 def _env(env, name, legacy=True):
-    """MODELFIT_CHOOSER_<name>, falling back to the 1.0 name MODELFIT_ROUTER_<name>."""
-    v = env.get("MODELFIT_CHOOSER_" + name)
+    """LOM_CHOOSER_<name>, falling back to the 1.0 name LOM_ROUTER_<name>."""
+    v = env.get("LOM_CHOOSER_" + name)
     if (v is None or v == "") and legacy:
-        v = env.get("MODELFIT_ROUTER_" + name)
+        v = env.get("LOM_ROUTER_" + name)
     return v if v not in (None, "") else None
 
 
@@ -114,8 +119,17 @@ def resolve_key(key):
         f"{g}.<{'|'.join(list(FIELDS[g])[:4])}…>" for g in ("constraints", "weights", "options")) + ", profile, mode")
 
 
+def _is_remove(raw):
+    if raw is None or (isinstance(raw, (list, tuple)) and not any(str(x).strip() for x in raw)):
+        return True
+    return isinstance(raw, str) and raw.strip().lower() in REMOVE_WORDS
+
+
 def parse_value(group, field, raw):
+    """The validated value, or REMOVE for a value that means "drop this setting" (null, "", [], "none", "any"...)."""
     kind = FIELDS[group][field]
+    if _is_remove(raw) and (kind == LIST or raw is None or str(raw).strip().lower() in ("", "null", "unset", "remove")):
+        return REMOVE
     if isinstance(kind, tuple):
         v = str(raw).strip().lower()
         if v not in kind:
@@ -125,6 +139,13 @@ def parse_value(group, field, raw):
         v = _csv(raw)
         if not v:
             raise PrefError(f"{group}.{field} must be a comma-separated list")
+        if any(x.lower() in REMOVE_WORDS for x in v):
+            raise PrefError(f"{group}.{field}: to drop it, unset it or set it to none (not mixed with other values)")
+        if field in COUNTRY_LISTS:
+            bad = [x for x in v if len(x) != 2 or not x.isalpha()]
+            if bad:
+                raise PrefError(f"{group}.{field} takes two-letter country codes like US,FR (got {', '.join(bad)})")
+            v = [x.upper() for x in v]
         return v
     if kind == BOOL:
         if isinstance(raw, bool):
@@ -183,13 +204,13 @@ def layer_from_dict(d, where="profile"):
 
 
 class Config:
-    """Settings, from (lowest to highest precedence) defaults, the host config dict, then MODELFIT_* env vars."""
+    """Settings, from (lowest to highest precedence) defaults, the host config dict, then LOM_* env vars."""
 
     def __init__(self, cfg=None, env=None):
         cfg = dict(cfg or {})
         env = os.environ if env is None else env
-        self.api_key = env.get("MODELFIT_API_KEY") or cfg.get("api_key") or ""
-        self.base_url = (env.get("MODELFIT_BASE_URL") or cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        self.api_key = env.get("LOM_API_KEY") or cfg.get("api_key") or ""
+        self.base_url = (env.get("LOM_BASE_URL") or cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         self.mode = norm_mode(_env(env, "MODE") or cfg.get("mode") or "apply")
         self.timeout = float(_env(env, "TIMEOUT_MS") or cfg.get("timeout_ms") or 1500) / 1000.0
         every = _env(env, "EVERY_CALL")
@@ -270,6 +291,8 @@ def effective(config, session=None):
             continue
         for g in ("constraints", "options", "weights", "performance", "tradeoff"):
             out[g].update(layer.get(g) or {})
+    for g in ("constraints", "options", "weights", "performance", "tradeoff"):
+        out[g] = {k: v for k, v in out[g].items() if v is not REMOVE}   # a session removal masks config and profile
     sess = {**((local or {}).get("session") or {}), **prefs["session"]}
     out["task"] = sess.get("task")
     out["mode"] = norm_mode(sess.get("mode"), config.mode) if sess.get("mode") else config.mode
@@ -326,13 +349,20 @@ def _clip(content, n):
 
 
 def trim_messages(msgs):
-    """Leading system prompt (clipped) + the last TRIAGE_MESSAGES messages (clipped, tool calls reduced to a count)."""
+    """Leading system prompt (clipped) + the last TRIAGE_MESSAGES messages (clipped, tool calls reduced to a count),
+    always including the latest user message."""
     msgs = [m for m in (msgs or []) if isinstance(m, dict)]
     head = 0
     while head < min(2, len(msgs)) and msgs[head].get("role") in ("system", "developer"):
         head += 1
     out = [{"role": m["role"], "content": _clip(m.get("content"), SYSTEM_CHARS)} for m in msgs[:head]]
-    for m in msgs[max(head, len(msgs) - TRIAGE_MESSAGES):]:
+    start = max(head, len(msgs) - TRIAGE_MESSAGES)
+    tail = msgs[start:]
+    if not any(m.get("role") == "user" for m in tail):
+        # a long tool loop: keep the user's ask (the Chooser's triage reads it first), even when older than the tail
+        ask = next((m for m in reversed(msgs[head:start]) if m.get("role") == "user"), None)
+        tail = ([ask] if ask else []) + tail
+    for m in tail:
         role = m.get("role") or "user"
         item = {"role": role if role != "developer" else "system", "content": _clip(m.get("content"), TRIAGE_CHARS)}
         if m.get("tool_calls"):
@@ -384,6 +414,11 @@ def build_payload(config, request, *, default_model, provider, session, api_call
             meta["cached_tokens"] = session.last_prompt_tokens
         if session.last_upstream:
             meta["cache_provider"] = session.last_upstream
+    caches = session.model_caches()
+    if caches:
+        meta["model_caches"] = caches
+    if session.mode_changed:
+        meta["mode_changed"] = True
     constraints = {k: v for k, v in eff["constraints"].items() if v is not None}
     if not constraints.get("providers"):
         mapped = PROVIDER_MAP.get((provider or "").lower())
@@ -574,6 +609,10 @@ class Ledger:
                 "expected_saved_usd": round(self.expected_saved, 6), "by_model": dict(self.by_model)}
 
 
+MAX_MODEL_CACHES = 16          # the server accepts at most this many entries in metadata.model_caches
+CACHE_MEMORY_SECONDS = 3600    # forget a model's cache after this; no vendor keeps one longer
+
+
 class Session:
     def __init__(self, sid):
         self.id = sid
@@ -583,10 +622,43 @@ class Session:
         self.last_at = None
         self.last_prompt_tokens = None
         self.last_decision = None
+        self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
+        self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that
         self.turn_decision = None   # reused inside a tool loop when every_call is off
+        self.mode_changed = False   # the user just switched modes: the next decision starts from that mode's default model
         self.pending = {}           # api_request_id -> decision (until post_api_request)
+        self.caches = {}            # model -> {tokens, at, upstream}: the prompt cache each model holds for this session
         self.ledger = Ledger()
         self.prefs = _empty_layer()  # this session's own overrides (/chooser set, the chooser_preferences tool)
+
+    def note_cache(self, model, tokens, upstream=None, now=None):
+        """Remember that `model` now holds `tokens` of this conversation in its prompt cache."""
+        if not model or not tokens:
+            return
+        now = time.time() if now is None else now
+        if any(c["tokens"] > tokens * 1.05 for c in self.caches.values()):
+            self.caches.clear()                            # the prompt shrank: history was compressed, old prefixes are gone
+        self.caches.pop(model, None)                       # newest last
+        self.caches[model] = {"tokens": int(tokens), "at": now, "upstream": upstream}
+        for k in [k for k, v in self.caches.items() if now - v["at"] > CACHE_MEMORY_SECONDS]:
+            del self.caches[k]
+        while len(self.caches) > MAX_MODEL_CACHES:
+            self.caches.pop(next(iter(self.caches)))
+
+    def model_caches(self, now=None):
+        """The caches other models still hold, newest first, for metadata.model_caches. The server prices each warm
+        while the vendor's cache TTL allows, so going back to a model re-sends only what was added since."""
+        now = time.time() if now is None else now
+        out = []
+        for model, c in reversed(list(self.caches.items())):
+            age = now - c["at"]
+            if model == self.last_model or "/" not in model or age > CACHE_MEMORY_SECONDS:
+                continue
+            e = {"model": model[:120], "cached_tokens": c["tokens"], "seconds_since_last_request": round(max(0.0, age), 1)}
+            if c.get("upstream"):
+                e["provider"] = str(c["upstream"])[:80]
+            out.append(e)
+        return out[:MAX_MODEL_CACHES]
 
     def set_pref(self, group, field, value):
         self.prefs[group][field] = value
@@ -626,6 +698,69 @@ class Sessions:
             return list(self._d.values())
 
 
+# ── prompt-cache markers ───────────────────────────────────────────────────────────────
+def needs_cache_markers(model, host):
+    """Whether a model caches on this host only when the request carries `cache_control` breakpoints: Claude and
+    Kimi on OpenRouter / Nous Portal, and Qwen on Nous Portal (Hermes's own anthropic_prompt_cache_policy)."""
+    m = (model or "").lower()
+    if host not in REWRITABLE:
+        return False
+    return "claude" in m or "kimi" in m or "moonshot" in m or (host == "nous" and "qwen" in m)
+
+
+def has_cache_markers(messages):
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        if "cache_control" in msg:
+            return True
+        c = msg.get("content")
+        if isinstance(c, list) and any(isinstance(p, dict) and "cache_control" in p for p in c):
+            return True
+    return False
+
+
+def add_cache_markers(messages, ttl="5m"):
+    """Hermes's system_and_3 breakpoints (system prompt + last 3 messages that can carry one), envelope layout.
+
+    Hermes adds these only when its configured model needs them; a call rewritten onto such a model would otherwise
+    go out unmarked and re-bill the whole conversation every turn. Uses Hermes's own function when it is importable."""
+    try:
+        from agent.prompt_caching import apply_anthropic_cache_control
+        return apply_anthropic_cache_control(messages, cache_ttl=ttl, native_anthropic=False)
+    except Exception:
+        pass
+    marker = {"type": "ephemeral", **({"ttl": "1h"} if ttl == "1h" else {})}
+    out = [dict(m) if isinstance(m, dict) else m for m in messages]
+
+    def carries(m):
+        c = m.get("content")
+        return isinstance(c, str) and c != "" or isinstance(c, list) and bool(c) and isinstance(c[-1], dict)
+
+    def mark(m):
+        c = m.get("content")
+        if isinstance(c, str):
+            m["content"] = [{"type": "text", "text": c, "cache_control": dict(marker)}]
+        else:
+            m["content"] = list(c[:-1]) + [{**c[-1], "cache_control": dict(marker)}]
+
+    idx = [i for i, m in enumerate(out) if isinstance(m, dict) and carries(m)]
+    head = [idx[0]] if idx and out[idx[0]].get("role") == "system" else []
+    rest = [i for i in idx if i not in head and out[i].get("role") != "system"]
+    for i in head + rest[-(4 - len(head)):]:
+        mark(out[i])
+    return out
+
+
+def with_model(config, request, model, host):
+    """The request sent to `model` instead, with the cache breakpoints that model needs and Hermes did not add."""
+    new = dict(request, model=model)
+    msgs = new.get("messages")
+    if isinstance(msgs, list) and needs_cache_markers(model, host) and not has_cache_markers(msgs):
+        new["messages"] = add_cache_markers(msgs)
+    return new
+
+
 def apply_decision(config, request, decision, provider, mode=None):
     """The request to send instead, or None to leave it unchanged.
 
@@ -644,7 +779,7 @@ def apply_decision(config, request, decision, provider, mode=None):
     new = dict(request)
     changed = False
     if target != request.get("model"):
-        new["model"] = target
+        new = with_model(config, new, target, host)
         changed = True
     effort = (decision.get("reasoning") or {}).get("effort")
     if effort:
@@ -886,6 +1021,6 @@ def start_background(sync, updater, stop=None):
                 pass
             stop.wait(sync.poll_seconds)
 
-    t = threading.Thread(target=loop, name="modelfit-chooser-sync", daemon=True)
+    t = threading.Thread(target=loop, name="lom-chooser-sync", daemon=True)
     t.start()
     return stop

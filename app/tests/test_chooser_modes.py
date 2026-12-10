@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import server
-from modelfit import chooser, tenants, weights as W
+from lom import chooser, tenants, weights as W
 from tests.test_server import Client, ServerCase
 
 DEFAULT_PRESET = {"note": "Balanced.", "max_cost": 2.0, "weights": {"coding": 0.5, "reasoning": 0.5},
@@ -255,7 +255,7 @@ class CloudModesTests(ServerCase):
     def test_install_code_expires(self):
         c, _ = self.key()
         code = c.call("POST", "/api/hermes/install-code", {})[1]["code"]
-        from modelfit import db
+        from lom import db
         db.run("UPDATE auth_tokens SET expires_at=? WHERE kind='install'", 1.0)
         st, out, _ = Client(self.port).call("POST", "/v1/choose/install", {"code": code}, headers={"X-Requested-With": ""})
         self.assertEqual(st, 400, out)
@@ -323,17 +323,17 @@ class PluginDeliveryTests(ServerCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.plugin = tempfile.TemporaryDirectory()
-        d = Path(cls.plugin.name) / "modelfit-chooser"
+        d = Path(cls.plugin.name) / "lom-chooser"
         (d / "skills" / "x").mkdir(parents=True)
         (d / "__pycache__").mkdir()
         (d / ".cache").mkdir()
-        (d / "plugin.yaml").write_text('name: modelfit-chooser\nversion: "9.8.7"\n')
+        (d / "plugin.yaml").write_text('name: lom-chooser\nversion: "9.8.7"\n')
         (d / "__init__.py").write_text("print('hi')\n")
         (d / "skills" / "x" / "SKILL.md").write_text("# x\n")
         (d / "__pycache__" / "a.cpython-39.pyc").write_bytes(b"junk")
         (d / ".cache" / "modes.json").write_text("{}")
         cls.dir = d
-        cls.patch = mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": str(d)})
+        cls.patch = mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": str(d)})
         cls.patch.start()
 
     @classmethod
@@ -345,21 +345,21 @@ class PluginDeliveryTests(ServerCase):
     def test_tarball_is_deterministic_and_matches_the_manifest(self):
         st, man, _ = self.c.call("GET", "/v1/choose/client")
         self.assertEqual(st, 200, man)
-        self.assertEqual((man["name"], man["version"], man["tarball"]["url"]), ("modelfit-chooser", "9.8.7", "/downloads/modelfit-chooser.tar.gz"))
-        st, tar1, r = self.c.call("GET", "/downloads/modelfit-chooser.tar.gz")
+        self.assertEqual((man["name"], man["version"], man["tarball"]["url"]), ("lom-chooser", "9.8.7", "/downloads/lom-chooser.tar.gz"))
+        st, tar1, r = self.c.call("GET", "/downloads/lom-chooser.tar.gz")
         self.assertEqual(st, 200)
         self.assertEqual(hashlib.sha256(tar1).hexdigest(), man["tarball"]["sha256"])
         # a cold cache rebuilds the identical bytes
         server._plugin_cache.update(sig=None, tar=None, files=None)
-        tar2 = self.c.call("GET", "/downloads/modelfit-chooser.tar.gz")[1]
+        tar2 = self.c.call("GET", "/downloads/lom-chooser.tar.gz")[1]
         self.assertEqual(tar1, tar2)
         with tarfile.open(fileobj=io.BytesIO(gzip.decompress(tar1))) as t:
             names = t.getnames()
-            self.assertTrue(all(n == "modelfit-chooser" or n.startswith("modelfit-chooser/") for n in names), names)
+            self.assertTrue(all(n == "lom-chooser" or n.startswith("lom-chooser/") for n in names), names)
             self.assertFalse([n for n in names if "__pycache__" in n or ".cache" in n or n.endswith(".pyc")], names)
-            self.assertIn("modelfit-chooser/skills/x/SKILL.md", names)
+            self.assertIn("lom-chooser/skills/x/SKILL.md", names)
             self.assertTrue(all(m.mtime == 0 and m.uid == 0 and m.gid == 0 for m in t.getmembers()))
-            body = t.extractfile("modelfit-chooser/__init__.py").read()
+            body = t.extractfile("lom-chooser/__init__.py").read()
         self.assertEqual(sorted(f["path"] for f in man["files"]), ["__init__.py", "plugin.yaml", "skills/x/SKILL.md"])
         self.assertEqual({f["path"]: f["sha256"] for f in man["files"]}["__init__.py"], hashlib.sha256(body).hexdigest())
 
@@ -377,23 +377,64 @@ class PluginDeliveryTests(ServerCase):
     def test_installer_gets_the_base_url(self):
         with tempfile.TemporaryDirectory() as t:
             script = Path(t) / "install-hermes.sh"
-            script.write_text('#!/bin/sh\nBASE="__MODELFIT_BASE_URL__"\necho "$BASE" "__MODELFIT_BASE_URL__"\n')
+            script.write_text('#!/bin/sh\nBASE="__LOM_BASE_URL__"\necho "$BASE" "__LOM_BASE_URL__"\n')
             with mock.patch.object(server, "INSTALLER", script):
                 st, body, r = self.c.call("GET", "/install/hermes")
             self.assertEqual(st, 200)
             self.assertTrue(r.getheader("Content-Type").startswith("text/x-shellscript"))
-            self.assertNotIn(b"__MODELFIT_BASE_URL__", body)
+            self.assertNotIn(b"__LOM_BASE_URL__", body)
             self.assertIn(f"http://127.0.0.1:{self.port}".encode(), body)
             with mock.patch.object(server, "INSTALLER", Path(t) / "missing.sh"):
                 st, body, _ = self.c.call("GET", "/install/hermes")
             self.assertEqual(st, 404)
             self.assertIn(b"not available", body)
 
+    def test_missing_plugin_says_how_to_fix_it(self):
+        with mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": "/nonexistent/plugin"}), \
+                mock.patch.object(server, "plugin_dir", return_value=None):
+            st, body, _ = self.c.call("GET", "/v1/choose/client")
+            self.assertEqual(st, 404)
+            self.assertIn("LOM_PLUGIN_DIR", body["error"])
+            self.assertIn("integrations/hermes/lom-chooser", body["error"])
+
     def test_missing_plugin_is_a_404(self):
-        with mock.patch.dict(os.environ, {"MODELFIT_PLUGIN_DIR": "/nonexistent/plugin"}), \
+        with mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": "/nonexistent/plugin"}), \
                 mock.patch.object(server, "plugin_dir", return_value=None):
             self.assertEqual(self.c.call("GET", "/v1/choose/client")[0], 404)
-            self.assertEqual(self.c.call("GET", "/downloads/modelfit-chooser.tar.gz")[0], 404)
+            self.assertEqual(self.c.call("GET", "/downloads/lom-chooser.tar.gz")[0], 404)
+
+
+class PluginDirResolutionTests(unittest.TestCase):
+    """Where server.plugin_dir() looks: a stale LOM_PLUGIN_DIR must never hide a deployed plugin."""
+
+    def test_env_dir_wins_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "plugin-here"
+            d.mkdir()
+            with mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": str(d)}):
+                self.assertEqual(server.plugin_dir(), d)
+
+    def test_stale_env_dir_falls_back_to_a_deployed_integrations_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "integrations" / "hermes" / "lom-chooser"
+            d.mkdir(parents=True)
+            (d / "plugin.yaml").write_text('name: lom-chooser\nversion: "1.0.0"\n')
+            with mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": str(Path(t) / "gone")}), \
+                    mock.patch.object(server, "ROOT", Path(t) / "app"):
+                self.assertEqual(server.plugin_dir(), d)
+
+    def test_bundle_served_from_the_fallback_dir(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "integrations" / "hermes" / "lom-chooser"
+            d.mkdir(parents=True)
+            (d / "__init__.py").write_text("print('hi')\n")
+            (d / "plugin.yaml").write_text('name: lom-chooser\nversion: "1.0.0"\n')
+            with mock.patch.dict(os.environ, {"LOM_PLUGIN_DIR": str(Path(t) / "gone")}), \
+                    mock.patch.object(server, "ROOT", Path(t) / "app"):
+                server._plugin_cache.update(sig=None, tar=None, files=None)
+                tar, files, version = server.plugin_bundle()
+            self.assertEqual(version, "1.0.0")
+            self.assertEqual(sorted(f["path"] for f in files), ["__init__.py", "plugin.yaml"])
 
 
 if __name__ == "__main__":

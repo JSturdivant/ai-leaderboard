@@ -1,13 +1,13 @@
 # The Chooser performance report
 
 > What the Chooser's decisions saved, what they bought, and how the models it picked compare with the ones your
-> agents would otherwise have called. Code: `app/modelfit/chooserreport.py`. In the app: the **Performance report**
+> agents would otherwise have called. Code: `app/lom/chooserreport.py`. In the app: the **Performance report**
 > card at the top of the Chooser tab.
 
 ## Where it comes from
 
 Every `POST /v1/choose` call made with a workspace key is in the workspace's Chooser log, with the full answer
-(`app/modelfit/chooserlog.py`). The report reads that log, so it covers what the log keeps: 30 days, the newest 5,000
+(`app/lom/chooserlog.py`). The report reads that log, so it covers what the log keeps: 30 days, the newest 5,000
 requests per workspace. Nothing extra is collected.
 
 ## The baseline

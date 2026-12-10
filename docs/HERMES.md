@@ -1,6 +1,6 @@
 # The Chooser for Hermes Agent
 
-> League of Models: the Chooser API (`POST /v1/choose`) and the `modelfit-chooser` Hermes Agent plugin.
+> League of Models: the Chooser API (`POST /v1/choose`) and the `lom-chooser` Hermes Agent plugin.
 
 The Chooser picks the best model, provider and reasoning level for **every LLM call** an agent makes. It takes the
 call's prompt, conversation, tools and token counts, plus your constraints and weights (or a profile). It returns one
@@ -34,7 +34,7 @@ answer are kept in the workspace's **Chooser log** in the app for audit.
 ## How it works
 
 ```
-Hermes agent loop                    modelfit-chooser plugin                League of Models server
+Hermes agent loop                    lom-chooser plugin                League of Models server
 ─────────────────                    ───────────────────────                ───────────────────────
 build provider request ──llm_request middleware──► trim + count tokens
                                                    + preferences
@@ -60,9 +60,12 @@ post_api_request hook ───────────────────�
    sends the system prompt head and the last 8 messages, clipped, with images reduced to placeholders and tool
    schemas reduced to names and descriptions. It also sends exact-ish token counts for the **whole** request, and
    the session's preferences: config defaults, then the active profile, then the session's own overrides.
-2. The server **classifies** the request into a task type (code generation, debugging, agentic/tool use, math,
-   summarization, translation, …) and a mix of seven benchmark dimensions, plus complexity, language and needs
-   (tools, vision, long context, structured output).
+2. The server **classifies the ask first**: the latest user message, then only as much of the earlier conversation
+   as the ask depends on. An ask that refers back ("fix it", "the error above") weighs the conversation equally; a
+   self-contained one ("write a loop that lists every year since 100 AD") is judged almost on its own, so an easy
+   call in a hard session is seen as easy. The result is a task type (code generation, debugging, agentic/tool use,
+   math, summarization, translation, …), a mix of seven benchmark dimensions, complexity, language and needs (tools,
+   vision, long context, structured output).
 3. It **filters** the market to models that are sold through the providers the agent can call, meet your
    constraints, support what the request needs (tool calling, vision), and have a context window large enough for
    the input plus output.
@@ -70,13 +73,20 @@ post_api_request hook ───────────────────�
    of this call and the next few turns), latency and reliability. It combines the scores with your weights, or with
    automatic weights that buy quality on hard tasks and price and speed on easy ones.
 5. It **decides** against the **incumbent**, the model that served the session's last call and holds its prompt
-   cache. A switch must beat staying by `min_switch_gain` points with cache costs priced in. Inside a tool loop the
-   bar rises to `mid_turn_switch_gain`. An incumbent that breaks a constraint is always left.
+   cache. The core arithmetic is cache reads on the incumbent against full input on the alternative: porting a long
+   conversation can cost more than a slightly better model is worth. An alternative is priced as one call there and
+   back (re-syncing the incumbent's cache afterwards) or as the session moving there, whichever is cheaper; a model
+   that still holds the conversation from earlier in the session is priced warm. A switch must beat staying by
+   `min_switch_gain` points; inside a tool loop the bar rises to `mid_turn_switch_gain`. A model below the quality
+   floor for the ask is never switched to. An incumbent that breaks a constraint is always left.
 6. It picks a **reasoning level** for models that support one (see [Reasoning levels](#reasoning-levels)) and
    prices the thinking tokens into the cost.
 7. The plugin **applies** the decision by rewriting `request["model"]` and `extra_body.reasoning` when the current
-   provider sells the model (OpenRouter, Nous Portal). Otherwise the decision is advisory and only logged. After the
-   call, real token usage is recorded, so `/chooser` reports realized spend and savings.
+   provider sells the model (OpenRouter, Nous Portal), adding the prompt-cache breakpoints the new model needs. When
+   Hermes offers plugins its `/model` switch, the plugin uses it instead (see
+   [Switching through /model](#switching-through-model)). Otherwise the decision is advisory and only logged. After
+   the call, real token usage is recorded, so `/chooser` reports realized spend and savings, and the plugin remembers
+   which models hold how much of the conversation in cache, for a later return.
 
 **Fail-open.** On timeout (default 1.5 s), an HTTP error or no network, the request goes out unchanged. If the
 Chooser had already moved the session to another model, the plugin keeps that model so the prompt cache survives.
@@ -109,19 +119,20 @@ It picks the profile the way Hermes does, and prints which one it used:
 4. else the default profile.
 
 The root is `~/.hermes`, or `HERMES_HOME` when that is a custom root (Docker: `/opt/data`, with profiles under
-`/opt/data/profiles/`). When `hermes` is on `PATH`, the enable runs as `hermes -p NAME plugins enable modelfit-chooser`,
+`/opt/data/profiles/`). When `hermes` is on `PATH`, the enable runs as `hermes -p NAME plugins enable lom-chooser`,
 so the sticky profile never redirects it.
 
 | Option | Effect |
 |---|---|
-| `--key KEY` | Your API key. Or set `MODELFIT_API_KEY`; with neither, the installer asks for it. |
+| `--key KEY` | Your API key. Or set `LOM_API_KEY`; with neither, the installer asks for it. |
+| `--key-file FILE` | Read the key from a key file downloaded from the app (`.txt` or `.csv`), e.g. one uploaded to a gateway chat. |
 | `--code CODE` | A one-time install code from the app, used instead of `--key`. The installer trades it for a new API key (see *From a chat*). |
 | `--profile NAME` | Install into this Hermes profile; it must exist (`hermes profile create NAME`), or add `--create`. |
-| `--mode NAME` | Default Chooser mode for this profile (`MODELFIT_CHOOSER_DEFAULT_MODE`). |
+| `--mode NAME` | Default Chooser mode for this profile (`LOM_CHOOSER_DEFAULT_MODE`). |
 | `--no-auto-update` | Do not let the plugin update itself. By default it checks once a day. |
 | `--disable` | Turn the plugin off in this profile. The files and the key stay. Undo it with `--enable`. |
 | `--enable` | Turn an installed plugin back on in this profile. |
-| `--uninstall` | Disable the plugin and delete its files from this profile. Add `--purge` to also remove the `MODELFIT_*` lines (the key) from the profile's `.env`. |
+| `--uninstall` | Disable the plugin and delete its files from this profile. Add `--purge` to also remove the `LOM_*` lines (the key) from the profile's `.env`. |
 | `--hermes-home DIR`, `--base-url URL` | Exactly this Hermes home (no profile logic), or another server (default: the server the script came from). |
 
 `--disable`, `--enable` and `--uninstall` take the same profile options. Each one needs a restart of Hermes to take
@@ -143,28 +154,35 @@ Redeeming the code (`POST /v1/choose/install`) creates an API key with the `read
 and the codes count against the plan's API key limit. A code is spent only after the download has passed its sha256
 check.
 
+**Or send a key file through the chat.** When you create a key in *Settings → API keys*, you can download it as a
+`.txt` or `.csv` file. Upload that file to the gateway chat with the message the dialog gives you; the agent runs the
+installer with `--key-file <path of the uploaded file>`, which reads the first `mf_live_` key in the file. The key never
+appears in a command line or a chat message, and the installer echoes only its prefix. The file itself stays in the
+chat's history until you delete it, so delete the upload (and your local copy) afterwards; the one-time code above
+keeps every secret out of the chat.
+
 **Turn it off or remove it from a chat.** `/chooser disable` stops choosing at once and takes the plugin out of this
 profile's `plugins.enabled`, so it does not load after the next restart. The files and key stay.
 `/chooser uninstall` explains what would happen; `/chooser uninstall confirm` disables the plugin and deletes its
-directory from this profile. `/chooser uninstall confirm purge` also removes the `MODELFIT_*` lines from the profile's
+directory from this profile. `/chooser uninstall confirm purge` also removes the `LOM_*` lines from the profile's
 `.env`. Both stop the background sync and auto-update right away. They take effect for good after `/restart`. Once the
 plugin is disabled it is not loaded, so `/chooser` is gone too: turn it back on in a terminal with
-`hermes -p NAME plugins enable modelfit-chooser`, or with the install line plus `--enable`.
+`hermes -p NAME plugins enable lom-chooser`, or with the install line plus `--enable`.
 
 The installer is safe to run again: it replaces the plugin atomically and never duplicates `.env` lines.
 
 Alternatives, if you prefer not to pipe a script to `sh`. Install from the repository:
 
 ```bash
-hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/modelfit-chooser
-echo 'MODELFIT_API_KEY=mf_live_...' >> ~/.hermes/.env      # for a named profile: ~/.hermes/profiles/NAME/.env
-hermes plugins enable modelfit-chooser                    # for a named profile: hermes -p NAME plugins enable ...
+hermes plugins install JSturdivant/ai-leaderboard/integrations/hermes/lom-chooser
+echo 'LOM_API_KEY=mf_live_...' >> ~/.hermes/.env      # for a named profile: ~/.hermes/profiles/NAME/.env
+hermes plugins enable lom-chooser                    # for a named profile: hermes -p NAME plugins enable ...
 ```
 
 Or copy the directory into your Hermes home by hand, then set the key and enable the plugin as above:
 
 ```bash
-cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
+cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 **3. Restart Hermes**, or start a new session. The plugin loads on start.
@@ -177,32 +195,32 @@ cp -r integrations/hermes/modelfit-chooser ~/.hermes/plugins/modelfit-chooser
 ```
 
 ```
-League of Models Chooser v1.4.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.6.3  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
 ```
 
 Every request and answer also appears under **Chooser** in the League of Models app. To watch decisions in the
-Hermes log, set `MODELFIT_CHOOSER_VERBOSE=1` and run `hermes logs`.
+Hermes log, set `LOM_CHOOSER_VERBOSE=1` and run `hermes logs`.
 
-**Upgrading from `modelfit-router` 1.0:** install `modelfit-chooser` and enable it in place of the old plugin. The
-old `plugins.entries.modelfit-router` block, the `MODELFIT_ROUTER_*` variables and `mode: route` (now `apply`) are
+**Upgrading from `lom-router` 1.0:** install `lom-chooser` and enable it in place of the old plugin. The
+old `plugins.entries.lom-router` block, the `LOM_ROUTER_*` variables and `mode: route` (now `apply`) are
 still read. The server still answers `POST /v1/select`.
 
 ---
 
 ## Plugin configuration
 
-Settings come from three places. Later ones win: built-in defaults, then `plugins.entries.modelfit-chooser` in
+Settings come from three places. Later ones win: built-in defaults, then `plugins.entries.lom-chooser` in
 `~/.hermes/config.yaml`, then environment variables. Together they are the **default** profile. A named profile and
 the session's own overrides apply on top (next section).
 
 ```yaml
 plugins:
-  enabled: [modelfit-chooser]
+  enabled: [lom-chooser]
   entries:
-    modelfit-chooser:
+    lom-chooser:
       mode: apply                  # apply (switch models in place) | advise (log only) | off
       base_url: https://modelfit.ai
       timeout_ms: 1500             # the Chooser's time budget per call; on timeout the call proceeds unchanged
@@ -252,30 +270,30 @@ plugins:
 
 | Environment variable | Overrides | Example |
 |---|---|---|
-| `MODELFIT_API_KEY` | `api_key` (**required**) | `mf_live_…` |
-| `MODELFIT_BASE_URL` | `base_url` | `http://localhost:8787` (self-hosted) |
-| `MODELFIT_CHOOSER_MODE` | `mode` | `advise` |
-| `MODELFIT_CHOOSER_PROFILE` | `profile` | `Cheap` |
-| `MODELFIT_CHOOSER_REASONING` | `options.reasoning_effort` | `low` |
-| `MODELFIT_CHOOSER_TIMEOUT_MS` | `timeout_ms` | `800` |
-| `MODELFIT_CHOOSER_EVERY_CALL` | `choose_every_call` | `false` |
-| `MODELFIT_CHOOSER_PROVIDERS` | `providers` | `openrouter,nous` |
-| `MODELFIT_CHOOSER_PIN_UPSTREAM` | `pin_upstream` | `true` |
-| `MODELFIT_CHOOSER_ALLOW_MODELS` / `_DENY_MODELS` | `constraints.models` / `exclude_models` | `qwen/qwen3-coder,openai/gpt-6.2-sol` |
-| `MODELFIT_CHOOSER_COUNTRIES` / `_EXCLUDE_COUNTRIES` | `constraints.countries` / `exclude_countries` | `CN,RU` |
-| `MODELFIT_CHOOSER_MAX_REQUEST_USD` | `constraints.max_cost_per_request` | `0.05` |
-| `MODELFIT_CHOOSER_SESSION_BUDGET_USD` | `constraints.session_budget_usd` | `2` |
-| `MODELFIT_CHOOSER_DEFAULT_MODE` | `mode_default` | `Coding` |
-| `MODELFIT_CHOOSER_AUTO_UPDATE` | `auto_update` | `false` |
-| `MODELFIT_CHOOSER_VERBOSE` | `verbose` | `1` |
+| `LOM_API_KEY` | `api_key` (**required**) | `mf_live_…` |
+| `LOM_BASE_URL` | `base_url` | `http://localhost:8787` (self-hosted) |
+| `LOM_CHOOSER_MODE` | `mode` | `advise` |
+| `LOM_CHOOSER_PROFILE` | `profile` | `Cheap` |
+| `LOM_CHOOSER_REASONING` | `options.reasoning_effort` | `low` |
+| `LOM_CHOOSER_TIMEOUT_MS` | `timeout_ms` | `800` |
+| `LOM_CHOOSER_EVERY_CALL` | `choose_every_call` | `false` |
+| `LOM_CHOOSER_PROVIDERS` | `providers` | `openrouter,nous` |
+| `LOM_CHOOSER_PIN_UPSTREAM` | `pin_upstream` | `true` |
+| `LOM_CHOOSER_ALLOW_MODELS` / `_DENY_MODELS` | `constraints.models` / `exclude_models` | `qwen/qwen3-coder,openai/gpt-6.2-sol` |
+| `LOM_CHOOSER_COUNTRIES` / `_EXCLUDE_COUNTRIES` | `constraints.countries` / `exclude_countries` | `CN,RU` |
+| `LOM_CHOOSER_MAX_REQUEST_USD` | `constraints.max_cost_per_request` | `0.05` |
+| `LOM_CHOOSER_SESSION_BUDGET_USD` | `constraints.session_budget_usd` | `2` |
+| `LOM_CHOOSER_DEFAULT_MODE` | `mode_default` | `Coding` |
+| `LOM_CHOOSER_AUTO_UPDATE` | `auto_update` | `false` |
+| `LOM_CHOOSER_VERBOSE` | `verbose` | `1` |
 
-The 1.0 names (`MODELFIT_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
+The 1.0 names (`LOM_ROUTER_*`) are read when the new ones are not set. `tradeoff` has no environment variable:
 set it in `config.yaml`, or per session with `/chooser tradeoff 50/30/20`.
 
 **Modes sync.** The plugin keeps the workspace's Chooser modes locally. A background thread fetches
 `GET /v1/choose/modes` at start and then every `poll_seconds` (the server says 900; the plugin keeps the value between 60
 and 86400). It sends the stored `ETag`, so an unchanged workspace answers `304 Not Modified`. The last good answer is
-cached in `plugins/modelfit-chooser/.cache/modes.json`, so a session can start offline with the last known modes. The
+cached in `plugins/lom-chooser/.cache/modes.json`, so a session can start offline with the last known modes. The
 model-call path never waits for this sync.
 
 **Updates.** Once a day the plugin reads `GET /v1/choose/client` and compares versions. With `auto_update` on (the
@@ -289,7 +307,7 @@ session preferences. `/chooser disable` and `/chooser uninstall confirm [purge]`
 for good, or remove it (see *Turn it off or remove it from a chat* above). The profile and preference subcommands are
 in the next section.
 
-**Skill:** the plugin ships the skill `modelfit-chooser:model-chooser`. It explains the Chooser to the agent, so
+**Skill:** the plugin ships the skill `lom-chooser:model-chooser`. It explains the Chooser to the agent, so
 Hermes can answer questions like "why did the model change?" or "how much have we saved?"
 
 ---
@@ -319,14 +337,56 @@ In a Hermes session (the same works through the `chooser_preferences` tool):
 
 | Command | Effect |
 |---|---|
-| `/chooser <mode>` or `/chooser mode <name>` | Use a workspace mode for this session, e.g. `/chooser coding`. |
+| `/chooser <mode>` or `/chooser mode <name>` | Use a workspace mode for this session, e.g. `/chooser coding`. The session also moves to that mode's default model on its next call (see [Switching modes](#switching-modes-moves-the-model)). |
 | `/chooser modes` | List the workspace's modes, with the default marked. |
-| `/chooser default` | Go back to the workspace default mode. |
+| `/chooser default` | Go back to the workspace default mode, and to its default model. |
 | `/chooser save <name> [note] [--overwrite]` | Save this session's effective settings as a new mode (`POST /v1/choose/modes`) and switch to it. An existing name is refused unless `--overwrite` is given. |
 | `/chooser tradeoff [50/30/20 \| cost=60 \| quality\|balanced\|thrifty\|fast \| auto \| reset] [--save]` | Show or set the soft performance / cost / latency priorities (aliases `priorities`, `priority`). Three numbers set all three; `cost=60` sets one and rebalances the others in proportion; presets are 80/10/10, 50/30/20, 25/65/10 and 30/20/50; `auto` leans by request difficulty; `reset` drops the session's override. `--save` stores it in the active mode for every session. Different from the price cap (`constraints.max_blended_cost`), which is never exceeded. |
 | `/chooser set tradeoff.cost=0.6 options.sufficiency=0.5` | Change the tradeoff or sufficiency for this session. Sufficiency is `auto`, `off`, or a number from 0 to 1 (1 always asks for the best model). |
 
 Subcommands (`show`, `set`, `explain`, and so on) always win over a mode with the same name.
+
+#### The mode card
+
+Every mode switch (`/chooser coding`, `/chooser mode [coding]`, `/chooser default`, the tool's `mode` action) ends its
+reply with a short card describing the mode, in three parts:
+
+```
+Mode Coding (workspace): Software engineering
+Tuning
+  benchmark mix: coding 75% · agentic 25%
+  options: reasoning effort auto · sufficiency auto
+Cost vs. performance vs. latency
+  priorities: performance 70% · cost 20% · latency 10% [from mode Coding]; soft, they weigh the models that pass the hard limits
+  price cap: <= $0.5/M tokens (blended); never exceeded
+  default model: qwen/qwen3-coder
+Constraints
+  context >= 128k · tool calling required
+```
+
+*Tuning* is the mode's benchmark mix and options; *Cost vs. performance vs. latency* shows the soft priorities (and
+whether a `/chooser tradeoff` of this session overrides them), the hard price cap and the default model the session
+moves to; *Constraints* lists the hard limits (context, tools, reasoning, free, model/vendor/country/provider lists).
+The default model line is left out when the mode has none or the Chooser is `off`. Brackets around the name are
+accepted, so `/chooser mode [coding]` works as typed in the docs. A local `config.yaml` profile has no card.
+
+#### Switching modes moves the model
+
+Picking a Chooser mode (`/chooser coding`, `/chooser mode coding`, `/chooser default`, or the tool's `mode` action)
+also moves the session to **that mode's default model** (the `default model` column of `/chooser modes`: the route's
+primary or the pinned model, else the preset's top pick). The command reports which model, and the plugin sends
+`metadata.mode_changed: true` with the next call, once. The Chooser then chooses the default model outright, skipping
+the switch bar and the cache-cost math, because the user asked for it, provided it passes that request's hard filters
+(context window, tools, caps, provider, country). If it does not, or the mode has no default model, the usual rules
+decide and the Chooser log says why (`mode_switch.note`). The call after that is back to the usual rules, so the
+mode's ranking can still move the session on when the default model is a poor fit for the next ask. A local
+`config.yaml` profile has no default model and moves nothing.
+
+The switch happens on the next model call, not at the command, because Hermes 0.19 gives plugins no way to change the
+model outside a request (see [Switching through /model](#switching-through-model)) and because that is where the
+Chooser can check the filters. In `advise` mode the model is recommended, not switched; with the Chooser `off`
+nothing is sent. The flag survives an unreachable Chooser until a decision arrives. A mode picked before the first
+call of a session applies to that session's first call.
 
 The agent has the same actions in the `chooser_preferences` tool: `mode` (with `mode`), `modes`, `save_mode` (with
 `name`, `note`, `overwrite`), and `profile`, `profiles`, `set`, `unset`, `show`, `clear`.
@@ -350,7 +410,8 @@ Each request's settings are built in three layers. Later layers win, key by key:
 | `/chooser profiles` | List `default`, your local profiles and your Picks aliases (with their caps and requirements). |
 | `/chooser profile Coding` | Use a profile for this session. `/chooser profile default` goes back. |
 | `/chooser set weights.cost=0.7 options.reasoning_effort=low` | Override single settings for this session. Any request field works: `constraints.*`, `weights.*`, `performance.*`, `options.*`, plus `task`, `mode`, `every_call`. Lists are comma-separated (`constraints.exclude_countries=CN,RU`). Bare names resolve when unambiguous (`cost=0.7`, `providers=openrouter`, `budget=2`, `effort=high`). |
-| `/chooser unset weights.cost` | Drop one override. |
+| `/chooser unset weights.cost` | Drop one session override: the setting goes back to what `config.yaml` or the profile says. A group name (`constraints`, `weights`, `options`) drops all of this session's overrides in it. |
+| `/chooser unset constraints.countries constraints.exclude_countries` | Remove the country limits for this session, including one set in `config.yaml`, a `LOM_CHOOSER_*` env var or the profile. Constraints are hard limits, so unlike other settings they are lifted outright, not reverted. `/chooser clear` brings the config values back. The reply lists the constraints the next request sends. |
 | `/chooser show` | What applies now, with session overrides marked `*`. |
 | `/chooser clear` | Drop all of this session's overrides. |
 
@@ -406,6 +467,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `cached_tokens` | Tokens the incumbent's provider holds in cache, usually the last call's prompt size. |
 | `seconds_since_last_request` | Age of that cache. The cache counts as warm while this is below the provider's TTL (300 s for most, 3600 s for DeepSeek). |
 | `cache_provider` | The upstream that served the last call. Its cache does not transfer to other hosts. |
+| `model_caches` | Caches the session built on *other* models earlier: up to 16 `{"model", "cached_tokens", "seconds_since_last_request", "provider"}`. Each is priced warm while its age is under the vendor's TTL, so returning to a model re-sends only what was added since. The plugin fills it in. |
+| `mode_changed` | `true` on the one call after the user switched modes: the mode's default model is chosen outright if it passes the constraints (no switch bar). The plugin sets it; see [Switching modes](#switching-modes-moves-the-model). |
 | `expected_output_tokens` | Default: by task and complexity (300–3000). |
 | `max_output_tokens` | The request's `max_tokens`. It caps the output estimate. |
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
@@ -469,7 +532,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
   },
   "alternatives": [{"model": "mistralai/mistral-medium-3.5", "provider": "openrouter", "score": 78.78, "expected_request_usd": 0.003204}],
   "explanation": ["Performance 86.9 (agentic 88, coding 93, reasoning 78), #2 of 31 candidates", "…"],
-  "constraints": {"providers": ["openrouter"], "candidates": 31, "excluded": {"country_filter": 40, "needs_tool_use": 12},
+  "constraints": {"providers": ["openrouter"], "applied": {"exclude_countries": ["CN"], "max_blended_cost": 1.5},
+                  "candidates": 31, "excluded": {"country_filter": 40, "needs_tool_use": 12},
                   "budget_remaining_usd": null, "switch_gain_threshold": 2.0, "auto_quality_floor": null},
   "profile": null,
   "mode": {"name": "Coding", "source": "workspace", "is_default": true, "selected_by": "default",
@@ -502,7 +566,11 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `savings.switching_cost_usd` | What leaving a warm cache costs on the first turn: the new model's cold price minus what it would cost with the same prefix cached. Already included in `cost` and the savings. |
 | `savings.breakeven_turn` | The first turn at which switching is cumulatively cheaper than staying. `null` if it never is within 50 turns. |
 | `alternatives` | The next best models. |
+| `mode_switch` | `null`, or for a call with `metadata.mode_changed`: `{requested, mode, default_model, applied, note}`. `applied` is false (and `note` says why) when the mode has no default model or it fails this request's constraints; the usual rules then decided. |
 | `mode` | The mode that applied, or `null`: `name`, `source` (`workspace`, `preset` or `picks`), `is_default`, `selected_by` (`request` when named, `default` when the default mode applied), `applied` (what the mode set) and `default_model`. |
+| `triage` | The classification behind the decision: `scope` (the ask that was read, `context_weight`, `dependence`, `reasons`, tool-loop state), `task_types`, `complexity` with `complexity_drivers`, `signals` (each with the scope it came from), `needs`, `dimensions`. |
+| `calculation` | What the math came to, for every decision (also `none`): `conclusion` in plain words (why this model won and by how much, or why staying beats switching, or why nothing passed), `ranking` (the models compared: chosen, current, next best, each with its score, quality, cost of this call, cost relative to staying and its weighted points by factor), `margin` (over the runner-up, with the points by factor; for choices), `weights` (and their basis), `quality` (the bar for this ask, the floor, what was chosen) and `filters` (candidates scored, what was excluded and why). |
+| `switching` | `null` without an incumbent. Otherwise the stay-vs-switch decision with its `ledger` in dollars: context cost staying (cache reads) vs porting (`transport_usd`), each call's cost, `return_usd`, `net_usd`, quality vs target and floor, and the weighted score parts against the threshold; `ledger.summary` is the same in words (also in `reason`). |
 | `fit` | How the performance mix and the sufficiency bar were set: `mix_basis` (`blend`, `triage` or `request`), `weights_basis` (`tradeoff`, `weights`, `mode` or `auto`), and `sufficiency` (`required_share`, `target`, `chosen_performance`, `meets_target`, `best_performance`, `savings_vs_best_usd`). The formulas are in [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md). |
 
 **Errors:** `400` names the bad field, including an unknown `profile` (`{"error": "constraints.providers: …", "field": "constraints.providers"}`). `401`:
@@ -511,7 +579,7 @@ quota; beta: 30/min and 1,000/day per IP). `503`: market data still loading. Cli
 
 ```bash
 curl -s https://modelfit.ai/v1/choose \
-  -H "Authorization: Bearer $MODELFIT_API_KEY" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $LOM_API_KEY" -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Summarize this thread in 5 bullets: ..."}],
        "default_model":"anthropic/claude-opus-5.5",
        "constraints":{"providers":["openrouter"],"exclude_countries":["CN"],"max_cost_per_request":0.01},
@@ -533,7 +601,7 @@ curl -s https://modelfit.ai/v1/choose \
 | `GET /v1/choose/client` | None | The plugin manifest: `{"name", "version", "min_hermes", "tarball": {"url", "sha256"}, "files": [{"path", "sha256"}]}`. The installer and the auto-update read it. |
 
 `GET /install/hermes` serves the one-line installer with this server's address filled in. The tarball of the plugin
-is at `GET /downloads/modelfit-chooser.tar.gz`. Full field reference: [CHOOSER_MODES.md](CHOOSER_MODES.md).
+is at `GET /downloads/lom-chooser.tar.gz`. Full field reference: [CHOOSER_MODES.md](CHOOSER_MODES.md).
 
 ---
 
@@ -576,13 +644,24 @@ model stays the same. Set `options.reasoning_effort: off` to leave Hermes' own s
 Every `/v1/choose` call made with a workspace key, a signed-in session or on a self-hosted instance is written to
 that workspace's Chooser log. The log stores the request body as received, the full answer, the status (errors
 included), the agent, session id and profile, and summary columns (decision, model, provider, reasoning level, task,
-expected and saved USD, decision time). Open the app's **Chooser** tab to filter it by decision or session and expand
+expected and saved USD, decision time, the triage's task type, confidence, complexity score, context dependence and
+weight, and the switch ledger's transport cost and net), plus the mode the call ran under and the constraints that
+were enforced after the mode merge; the table shows both as their own columns. Each expanded row shows the ask that was triaged, its task
+types and complexity drivers, how much the conversation counted and why, and then the conclusions of the calculation
+for every decision, whatever its type: one sentence on what it came to, the models compared with their scores and
+weighted points, the stay-vs-switch table in dollars (conversation on each side, this call, coming back, quality, the
+weighted gap against the threshold), and the weights, quality bar and filters that applied. The decision column also
+shows what switching would net per call. Rows logged before this existed show the older reason and ledger lines, and "none" under constraints. Open the app's **Chooser** tab to filter it by decision or session and expand
 any row to see the payload and the recommendation side by side.
 
 * **Retention:** the newest 5,000 entries per workspace, and nothing older than 30 days.
 * **Size:** request bodies over 128 KB are stored trimmed to the window the Chooser reads (system head plus the
   last 8 messages, clipped) and flagged as trimmed. The Hermes plugin's payloads are already well under that.
 * **Clearing:** workspace owners and admins can clear the log from the Chooser tab (`DELETE /api/chooser/log`).
+* **Export:** the **Export** button on the Chooser tab downloads a `chooser-log-<timestamp>.json` file (up to the newest
+  5,000 matching entries, oldest first, honoring the decision/session filters) with each full request and answer plus a
+  header explaining the fields, so the file can be handed to Claude Code for analysis
+  (`GET /api/chooser/log/export?session=&decision=&limit=`, signed-in).
 * **API:** `GET /api/chooser/log?limit=&before=&session=&decision=` (signed-in) lists entries with 24-hour stats.
   `GET /api/chooser/log/{id}` returns one entry with its request and response.
 
@@ -599,8 +678,8 @@ endpoints, Nous Portal, LiteLLM lab list prices, and promotions). Benchmarks com
 cost = cached × cache_read + (input − cached) × (input_price + max(0, cache_write − input_price)) + output × output_price
 ```
 
-`cached` is non-zero only for the incumbent: its warm prefix, while `seconds_since_last_request` is under the TTL and
-the prefix is at least 1,024 tokens. Every other model pays full input price for the whole prompt once, plus the
+`cached` is non-zero for the incumbent (its warm prefix, while `seconds_since_last_request` is under the TTL and the
+prefix is at least 1,024 tokens) and for models listed in `metadata.model_caches` whose cache is still alive. Every other model pays full input price for the whole prompt once, plus the
 cache-write premium where the provider charges one (for example Anthropic's 1.25×). It then gets cached reads on later
 turns. Long-context price tiers apply when published.
 
@@ -608,7 +687,13 @@ turns. Long-context price tiers apply when published.
 switching are simulated turn by turn. That simulation gives `expected_horizon_usd`, `breakeven_turn` and the savings
 figures.
 
-**Switching.** The final score already includes cost with cache effects. A switch happens only when the best
+**Switching.** The final score already includes cost with cache effects. The cost score is anchored to staying (50 =
+the incumbent's cost; each 10× cheaper adds 25 points, each 10× dearer takes 25), so how a switch scores depends only
+on the two models, not on what else is in the market. An alternative is priced as a *hop* (this call there, plus
+re-sending to the incumbent afterwards what this call adds — or the whole conversation if its cache would expire
+meanwhile) or a *move* (the horizon there against the horizon on the incumbent), whichever is cheaper. The response's
+`switching.ledger` and `reason` spell it out in dollars (see
+[CHOOSER_ALGORITHM.md §4–5](CHOOSER_ALGORITHM.md#4-cost-and-speed)). A switch happens only when the best
 alternative's score beats the incumbent's by `min_switch_gain` (default 2 points of 100). In a tool loop the bar is
 `mid_turn_switch_gain` (default 8), because the cache was built seconds ago and switching models mid-task tends to
 disrupt it. Raise the gains to make the Chooser stickier, or set them to 0 to always take the top score.
@@ -622,8 +707,12 @@ have had the same cache hits, which is conservative for switches made with a war
 
 ## Task classification (local NLP)
 
-`modelfit/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. It is trained at import time on
-the seed corpus in `modelfit/triage_corpus.py` (16 task types) and combined in log space with structural signals:
+`lom/triage.py` is a multinomial naive Bayes model over unigrams and bigrams. The Chooser runs it **ask first**:
+it scores how much the latest user message depends on the conversation (references back, continuations, shared
+identifiers, overlap, length; a change of subject or a new self-contained request counts against) and weights the
+earlier conversation from about 0 (independent) to 1 (equal to the ask). The response's `triage.scope` shows the ask,
+the weight and the reasons, and the Chooser log shows them on every row. It is trained at import time on
+the seed corpus in `lom/triage_corpus.py` (16 task types) and combined in log space with structural signals:
 code fences and syntax, stack traces, SQL, LaTeX, tool definitions and tool-call messages, translation and
 summarization cues in several languages, images, and JSON or schema requests. The latest user turn and any explicit
 `task` weigh more than older turns. It needs only the standard library, takes a few milliseconds on a typical window,
@@ -662,6 +751,8 @@ to 30 days, visible only to members of the workspace, and erasable by its admins
 
 ## Limits and known constraints
 
+* **Hermes 0.19 has no plugin API for `/model`.** The plugin rewrites each call in place; see
+  [Switching through /model](#switching-through-model).
 * **In-place switching needs an aggregator provider.** Hermes builds one client per provider, and the middleware can only
   change the request's kwargs. On OpenRouter and Nous Portal every model shares the same API, key and id scheme, so
   the plugin rewrites `model`. With `providers` that include a lab (for example `anthropic`), decisions for other
@@ -680,6 +771,35 @@ to 30 days, visible only to members of the workspace, and erasable by its admins
   makes one call per user turn.
 * **Reasoning token estimates** are multiples of the expected answer length, not measurements. Realized savings
   use real usage.
+
+---
+
+## Switching through /model
+
+Hermes's `/model` command does more than change the id: `AIAgent.switch_model` swaps the client, re-decides prompt
+caching for the new model (`cache_control` breakpoints for Claude and Kimi on OpenRouter and Nous Portal, Qwen on Nous
+Portal), resizes the context compressor to the new window, re-resolves the reasoning config and rebuilds the system
+prompt. The conversation itself goes with any switch: Hermes re-sends the whole history on every call.
+
+In Hermes 0.19 a plugin cannot call it (so a [mode switch](#switching-modes-moves-the-model) takes effect on the
+next call). Middleware sees the request after Hermes has built it, and no hook receives
+the agent. So the plugin:
+
+* **rewrites the call in place** on OpenRouter and Nous Portal, and **adds the cache breakpoints** (Hermes's own
+  `system_and_3` layout, via its `apply_anthropic_cache_control` when importable) whenever the new model needs them
+  and Hermes left them off because its configured model does not. Without them a Claude call re-bills the whole
+  conversation every turn, which is exactly the cost the switch math assumes away;
+* **uses Hermes's switch when it exists**: if the plugin context has `switch_model`, the plugin calls
+  `ctx.switch_model(session_id=…, model=…, provider=…, scope="session")` on each actual switch, so the following
+  requests are built for the new model by Hermes itself. The current call is still rewritten, because its request is
+  already built. Savings keep using the configured model as the baseline.
+
+The upstream change this needs is drafted in
+[integrations/hermes/UPSTREAM_SWITCH_PROPOSAL.md](../integrations/hermes/UPSTREAM_SWITCH_PROPOSAL.md).
+
+Until then, in-place switching keeps two gaps: Hermes compresses context at its configured model's window (the
+Chooser only picks models whose window fits the request), and the system prompt's `Model:` line names the configured
+model.
 
 ---
 
@@ -708,16 +828,16 @@ python3 -m unittest tests.test_chooser tests.test_hermes_plugin
 
 | Path | What |
 |---|---|
-| `app/modelfit/chooser.py` | `/v1/choose`: parsing, profiles, the triage window and cache, the provider view, the decision, reasoning levels, the savings |
-| `app/modelfit/chooserlog.py` | The Chooser log: storage, trimming, retention, listing |
-| `app/modelfit/ranker.py` | Scoring, filters, cache-aware switching (shared with `/v1/rank`); `quote()` prices one baseline model |
-| `app/modelfit/convcost.py` | Per-turn cache-aware cost simulation and the turn-1 `breakdown()` |
-| `app/modelfit/triage.py`, `triage_corpus.py` | The local classifier and its training examples |
-| `integrations/hermes/modelfit-chooser/` | The Hermes plugin |
+| `app/lom/chooser.py` | `/v1/choose`: parsing, profiles, the triage window and cache, the provider view, the decision, reasoning levels, the savings |
+| `app/lom/chooserlog.py` | The Chooser log: storage, trimming, retention, listing |
+| `app/lom/ranker.py` | Scoring, filters, cache-aware switching (shared with `/v1/rank`); `quote()` prices one baseline model |
+| `app/lom/convcost.py` | Per-turn cache-aware cost simulation and the turn-1 `breakdown()` |
+| `app/lom/triage.py`, `triage_corpus.py` | The local classifier and its training examples |
+| `integrations/hermes/lom-chooser/` | The Hermes plugin |
 | `app/tests/test_chooser.py`, `test_hermes_plugin.py` | Decisions, constraints, switching, reasoning, profiles, speed (600-model market), the endpoint and its log; plugin payloads, preferences, the tool, fail-open, savings, end to end against a local server |
 
 To run the plugin against a local instance, start `python3 server.py` in `app/` and set
-`MODELFIT_BASE_URL=http://localhost:8787` in the agent. A self-hosted instance accepts any key value and applies no rate limits.
+`LOM_BASE_URL=http://localhost:8787` in the agent. A self-hosted instance accepts any key value and applies no rate limits.
 
 ---
 
@@ -725,11 +845,13 @@ To run the plugin against a local instance, start `python3 server.py` in `app/` 
 
 | Symptom | Fix |
 |---|---|
-| `/chooser` says the key is not set | Add `MODELFIT_API_KEY` to `~/.hermes/.env` and restart. |
+| `/chooser` says the key is not set | Add `LOM_API_KEY` to `~/.hermes/.env` and restart. |
 | Never switches | Check `/chooser explain` and `/chooser show`. Decisions shown as advisory mean the provider is not OpenRouter or Nous Portal, or the chosen model is sold elsewhere. Set `providers: [openrouter]`. Many `stay` decisions with a warm cache are expected; lower `min_switch_gain` for more switching. |
 | `last error: HTTP 429` | Daily quota or per-minute limit. Upgrade the plan, or set `choose_every_call: false`. |
 | `last error: HTTP 400 … profile` | The configured `profile` is not a local profile or a Picks alias of the key's workspace (`/chooser profiles`). |
 | The reasoning level is not applied | It is applied only in `apply` mode on OpenRouter or Nous Portal, and only for models with adjustable reasoning. Check `options.reasoning_effort` is not `off`. |
 | `last error: timeout` | Raise `timeout_ms`, or self-host near the agent. Calls proceed unchanged meanwhile. |
+| You asked the agent to remove constraints and they are still sent | Read the tool's reply: it ends with "Constraints the next request sends: …". The agent can remove only what the session set. A limit from `config.yaml`, an env var or a local profile is reported as `STILL IN EFFECT`: send `/chooser unset <name>` yourself, or edit `config.yaml`. A Chooser mode can also carry country lists; they apply on the server and show in `/chooser show`, so switch or edit the mode. Plugins before 1.6.2 rejected `none`/empty values and refused to lift config limits without saying so. |
+| A session preference (e.g. `countries=US`) shows in `/chooser show` but decisions ignore it | Check the decision's `constraints.applied`: it lists every constraint the Chooser enforced. If the preference is missing there, the request went out without it. Plugins before 1.6.1 lost session preferences when Hermes loaded the plugin again in a running process; update the plugin. For a constraint that must always hold, put it in `config.yaml` (`constraints:`) or a Chooser mode instead. |
 | `decision: none` | Constraints exclude everything for this request (see `constraints.excluded`). A common cause is `max_cost_per_request` combined with a long context. |
 | Plugin not loaded | `hermes plugins list`. It must appear under `plugins.enabled`, and Hermes must be 0.19+ (`hermes --version`). |

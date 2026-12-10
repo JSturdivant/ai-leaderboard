@@ -1,7 +1,7 @@
 # Methodology
 
-How Modelfit collects market data and turns it into scores, fits and picks. The same rules run in the
-build (Python), in the per-workspace re-scoring (`app/modelfit/picks.py`) and in the browser (`app/web/app.js`),
+How League of Models collects market data and turns it into scores, fits and picks. The same rules run in the
+build (Python), in the per-workspace re-scoring (`app/lom/picks.py`) and in the browser (`app/web/app.js`),
 with the same exactly-rounded arithmetic, so all three agree to the last decimal.
 
 ## Where the data comes from
@@ -52,7 +52,7 @@ full-precision serving). A lab's own endpoint is never excluded. All of that is 
 **Approved providers** limit where models may be bought. Every price carries `via`, the provider you would pay:
 `openrouter` for any OpenRouter endpoint (the lab's own serving there included), `nous` for Nous Portal, the lab id
 (`anthropic`, `openai`, `google`, …) for a direct list price. The provider catalogue and the LiteLLM keys each lab id
-maps to are in `app/modelfit/providers.py`; add or relabel entries with `provider_catalog` in `config.json`.
+maps to are in `app/lom/providers.py`; add or relabel entries with `provider_catalog` in `config.json`.
 
 Two levels:
 
@@ -61,7 +61,7 @@ Two levels:
   everything.
 * **Workspace** (Settings → Approved providers, owners and admins; members read it): the providers that workspace buys
   through. Its picks, matrix, leaderboard, ranking API and Chooser (with its key) all use its slice of the snapshot
-  (`modelfit/view.py`): the other offers are removed, the lowest price, $/100 pts and efficiency frontier recomputed,
+  (`lom/view.py`): the other offers are removed, the lowest price, $/100 pts and efficiency frontier recomputed,
   and models left with no approved offer dropped. Benchmark scores and fits keep the scale of the whole offered
   market, so a score means the same thing in every workspace. Saving applies at once; **Reset to default** approves
   everything the deployment offers again.
@@ -96,7 +96,7 @@ re-score from it (see [ARCHITECTURE.md](ARCHITECTURE.md)). Source caches live in
 
 ## Use cases
 
-Every model gets a 0-100 score in each of seven use cases. Benchmarks are the ones Modelfit can ingest from its
+Every model gets a 0-100 score in each of seven use cases. Benchmarks are the ones League of Models can ingest from its
 sources; the weights are in `config.json` → `categories` and can be tuned per alias.
 
 | Use case (id) | Benchmarks in use | What they measure |
@@ -109,7 +109,7 @@ sources; the weights are in `config.json` → `categories` and can be tuned per 
 | Multimodal Understanding (`multimodal`) | Arena vision, Arena WebDev, Design Arena | Reasoning over images, diagrams and documents; visual UI and front-end generation |
 | Enterprise & Compliance (`enterprise`) | Arena factuality, SimpleQA Verified, GDPval | Hallucination resistance, factual accuracy, professional-grade deliverables |
 
-Not ingested, because no source Modelfit reads publishes them as data: SWE-bench Pro/Live, LiveCodeBench (only inside
+Not ingested, because no source League of Models reads publishes them as data: SWE-bench Pro/Live, LiveCodeBench (only inside
 the AA Coding Index), BFCL, GAIA, AIME 2025/2026 and MathArena (OTIS Mock AIME stands in), MMLU-Pro (only inside the AA
 Intelligence Index), MMMU-Pro, HELM and TruthfulQA (Arena factuality and SimpleQA Verified stand in). Each is a
 `METRICS` entry plus one line in a source module once a feed exists.

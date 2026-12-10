@@ -1,7 +1,7 @@
-"""Analytics shared by every page Modelfit serves.
+"""Analytics shared by every page LOM serves.
 
 Every page loads `/assets/analytics.js` (a tiny script the server writes from settings): with a Google Tag Manager
-container configured (MODELFIT_GTM_ID; cloud mode defaults to the production container) it starts the dataLayer and
+container configured (LOM_GTM_ID; cloud mode defaults to the production container) it starts the dataLayer and
 loads GTM, and the Content-Security-Policy allows Google's tag and measurement hosts; without one the script is empty
 and the policy stays 'self'-only. Inline scripts are never used, so the strict CSP is kept.
 Sandboxed Showdown apps never get it: they run with no network.
