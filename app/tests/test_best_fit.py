@@ -88,6 +88,32 @@ class BestFitTests(unittest.TestCase):
         self.assertIn("score", cur)
 
 
+class FallbackTests(unittest.TestCase):
+    CATS2 = {"coding": {"metrics": {"m1": 1}}, "chat": {"metrics": {"m2": 1}}}
+
+    def free_row(self, mid, with_chat):
+        r = row(mid, 60, 0.0)
+        r["scores"] = {"coding": {"s": 60}, **({"chat": {"s": 70}} if with_chat else {})}
+        return r
+
+    def test_free_mode_falls_back_when_no_model_meets_min_share(self):
+        # every free model is missing a use case: coding alone is 40% of the weight, below min_share 0.6
+        rows = [self.free_row("f/a", False), self.free_row("f/b", False), row("v/paid", 90, 5.0)]
+        rows[2]["scores"]["chat"] = {"s": 90}
+        alias = {"weights": {"coding": 0.4, "chat": 0.6}, "max_cost": 0, "require": ["free"], "min_share": 0.6}
+        _, p = picks.score_alias(rows, alias, self.CATS2, {"m1", "m2"}, SC_CFG)
+        self.assertTrue(p["fallback"])
+        self.assertEqual(sorted(p["ranked"]), ["f/a", "f/b"])
+        self.assertIsNotNone(p["top"])
+
+    def test_no_fallback_when_a_model_already_qualifies(self):
+        rows = [self.free_row("f/a", True), self.free_row("f/b", False)]
+        alias = {"weights": {"coding": 0.4, "chat": 0.6}, "max_cost": 0, "require": ["free"], "min_share": 0.6}
+        _, p = picks.score_alias(rows, alias, self.CATS2, {"m1", "m2"}, SC_CFG)
+        self.assertFalse(p["fallback"])
+        self.assertEqual(p["ranked"], ["f/a"])
+
+
 class RouterTests(unittest.TestCase):
     def test_the_route_is_the_best_fit_with_no_switch_threshold(self):
         # candidates arrive ranked by best-fit score; the route takes the #1 however small its lead
