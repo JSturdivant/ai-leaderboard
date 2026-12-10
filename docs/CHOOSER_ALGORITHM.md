@@ -262,6 +262,13 @@ and θ = 0. The same level prices the incumbent and default baselines.
 | `sufficiency.savings_vs_best_usd` | Cost of the best-performance model minus the chosen one's, this request (incl. reasoning). |
 | `sufficiency.horizon_savings_vs_best_usd` | The same over the horizon. |
 
+Baselines: `incumbent.performance` and `default.performance` are `P` of those models on the blended mix `b` (the
+same function and coverage rule as the candidates; `null` without the data), so a pick can be compared with the model
+it replaced. The default is quoted as if it had served the session all along: its prompt cache is warm when the
+session's is (`ranker.quote(..., warm=True)`), so `savings.vs_default` does not credit the Chooser with a cache
+rebuild the default would never have paid. The Chooser performance report ([CHOOSER_REPORT.md](CHOOSER_REPORT.md))
+is built from these fields.
+
 `triage` — the classification behind the decision: `scope` (`mode: "ask_first"`, `ask_preview`, `ask_chars`,
 `context_weight`, `dependence` = `no_context|independent|related|dependent`, `dependence_score`, `reasons`,
 `context_messages`, `turn_messages`, `in_tool_loop`, `turn_weight`), `task_types` (top posteriors), `confidence`,

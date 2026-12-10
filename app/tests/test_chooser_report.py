@@ -1,0 +1,229 @@
+"""The Chooser performance report: per-decision outcomes against the baseline, the totals, and its endpoints."""
+
+import copy
+import time
+import unittest
+
+from lom import chooserreport as R
+from lom import ranker
+from tests.test_chooser import CHAT, CODE, market, run
+from tests.test_server import Client, ServerCase
+
+HARD = [{"role": "system", "content": "You are Hermes, an autonomous coding agent with tools."},
+        {"role": "user", "content": "Debug this failing distributed lock implementation: the race condition only appears "
+                                    "under load. Prove the invariant, then refactor the retry logic and write property-based tests."}]
+
+
+def _row(i, at=None, status=200):
+    return {"id": i, "at": at if at is not None else time.time(), "status": status, "agent": "hermes", "session_id": "s1",
+            "profile": None}
+
+
+class FactsTests(unittest.TestCase):
+    """One decision against its baseline, from real Chooser answers on the test market."""
+
+    def setUp(self):
+        self.snap = market()
+
+    def facts(self, body):
+        r = run(self.snap, body)
+        return r, R.facts(_row(1), r, self.snap)
+
+    def test_easy_request_off_an_expensive_default_is_cheaper(self):
+        r, f = self.facts({"messages": CHAT, "default_model": "frontier/max"})
+        self.assertEqual((f["outcome"], f["baseline_kind"], f["baseline_model"]), ("cheaper", "default", "frontier/max"))
+        self.assertAlmostEqual(f["saved_usd"], r["default"]["expected_request_usd"] - r["cost"]["expected_request_usd"], places=9)
+        self.assertGreater(f["saved_usd"], 0)
+        self.assertEqual(f["performance_source"], "logged")
+        self.assertLess(f["performance_delta"], 0)           # gave up headroom it did not need
+        self.assertTrue(f["traded_down"])
+        self.assertTrue(f["baseline_meets_target"])
+
+    def test_hard_request_off_a_cheap_default_is_an_upgrade(self):
+        r, f = self.facts({"messages": HARD, "default_model": "chatty/lite"})
+        self.assertEqual(r["task"]["complexity"], "high")
+        self.assertEqual(f["outcome"], "upgraded")
+        self.assertLess(f["saved_usd"], 0)                    # it cost more...
+        self.assertGreater(f["performance_delta"], 10)        # ...and bought capability
+        self.assertFalse(f["baseline_meets_target"])          # the default was not up to it
+        self.assertTrue(f["meets_target"])
+
+    def test_staying_on_the_default_is_kept(self):
+        _, f = self.facts({"messages": CHAT, "default_model": "chatty/lite"})
+        self.assertEqual((f["outcome"], f["saved_usd"], f["performance_delta"]), ("kept", 0.0, 0.0))
+
+    def test_no_default_and_no_incumbent_has_no_baseline(self):
+        _, f = self.facts({"messages": CODE})
+        self.assertIsNone(f["outcome"])
+        self.assertIsNone(f["saved_usd"])
+
+    def test_incumbent_is_the_baseline_without_a_default(self):
+        _, f = self.facts({"messages": CHAT, "incumbent": "frontier/max"})
+        self.assertEqual((f["baseline_kind"], f["baseline_model"], f["outcome"]), ("incumbent", "frontier/max", "cheaper"))
+
+    def test_errors_and_none_decisions_contribute_nothing(self):
+        self.assertIsNone(R.facts(_row(1, status=400), {"error": "x"}))
+        self.assertIsNone(R.facts(_row(1), {"decision": "none", "model": None}))
+
+    def test_baseline_performance_is_recomputed_for_old_log_rows(self):
+        r = run(self.snap, {"messages": CHAT, "default_model": "frontier/max"})
+        old = copy.deepcopy(r)
+        del old["default"]["performance"]                     # logged before baselines carried it
+        f = R.facts(_row(1), old, self.snap)
+        self.assertEqual(f["performance_source"], "recomputed")
+        self.assertEqual(f["baseline_performance"], r["default"]["performance"])
+        self.assertIsNone(R.facts(_row(1), old)["baseline_performance"])   # no market data: left out, not guessed
+
+    def test_pricier_without_a_gain_is_other(self):
+        resp = {"decision": "switch", "model": "b/x", "cost": {"expected_request_usd": 0.02},
+                "default": {"model": "a/y", "expected_request_usd": 0.01, "performance": 80.0},
+                "fit": {"sufficiency": {"chosen_performance": 78.0}}, "task": {"category": "coding", "complexity": "low"}}
+        self.assertEqual(R.facts(_row(1), resp)["outcome"], "other")
+        resp["fit"]["sufficiency"]["chosen_performance"] = 85.0
+        self.assertEqual(R.facts(_row(1), resp)["outcome"], "upgraded")
+        resp["cost"]["expected_request_usd"] = 0.01
+        self.assertEqual(R.facts(_row(1), resp)["outcome"], "other")   # a different model at the same cost
+
+
+class ChooserBaselineTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = market()
+
+    def test_baselines_carry_performance_on_the_requests_mix(self):
+        r = run(self.snap, {"messages": CODE, "default_model": "frontier/max", "incumbent": "mid/general"})
+        fit = r["fit"]
+        cover = fit["mode_mix"] if fit["mix_basis"] == "blend" else None
+        self.assertEqual(r["default"]["performance"], ranker.performance_of(self.snap, "frontier/max", fit["blended_mix"], cover))
+        self.assertIsNotNone(r["incumbent"]["performance"])
+        same = run(self.snap, {"messages": CHAT, "default_model": "chatty/lite"})
+        self.assertEqual(same["default"]["performance"], same["fit"]["sufficiency"]["chosen_performance"])
+
+    def test_default_baseline_is_priced_with_a_warm_cache(self):
+        long_conv = [{"role": "system", "content": "You are Hermes. " + "context " * 6000}] + CODE[1:] + \
+                    [{"role": "assistant", "content": "def parse(): ..."}, {"role": "user", "content": "now add type hints"}]
+        body = {"messages": long_conv, "incumbent": "mid/general", "default_model": "frontier/max",
+                "metadata": {"seconds_since_last_request": 20, "cached_tokens": 8000}}
+        r = run(self.snap, body)
+        from lom import chooser
+        req, _ = chooser.parse(body)
+        tri, _ = chooser.classify(req)
+        cold = ranker.quote(self.snap, req, tri, "frontier/max")
+        warm = ranker.quote(self.snap, req, tri, "frontier/max", warm=True)
+        self.assertLess(warm["estimated_request_usd"], cold["estimated_request_usd"])
+        # the same tokens priced without the cache read discount would overstate what the default costs
+        self.assertLess(r["default"]["expected_request_usd"], cold["estimated_request_usd"])
+        self.assertGreater(r["default"]["expected_request_usd"], 0)
+
+
+class AggregateTests(unittest.TestCase):
+    def setUp(self):
+        self.snap = market()
+        now = time.time()
+        bodies = [{"messages": CHAT, "default_model": "frontier/max"}] * 4 + \
+                 [{"messages": CODE, "default_model": "frontier/max"}] * 2 + \
+                 [{"messages": HARD, "default_model": "chatty/lite"}] + \
+                 [{"messages": CHAT, "default_model": "chatty/lite"}] + [{"messages": CODE}]
+        self.fs = []
+        for i, b in enumerate(bodies):
+            r = run(self.snap, {**b, "metadata": {"session_id": f"s{i % 3}"}})
+            f = R.facts({**_row(i, at=now - (len(bodies) - i) * 3600), "session_id": f"s{i % 3}"}, r, self.snap)
+            self.fs.append(f)
+        self.rep = R.aggregate(self.fs, {"total": 11, "errors": 1, "none": 1, "avg_took_ms": 3.0}, days=7,
+                               since=now - 7 * 86400, until=now)
+
+    def test_totals_add_up(self):
+        rep, c, o = self.rep, self.rep["cost"], self.rep["outcomes"]
+        self.assertEqual(rep["requests"]["decided"], 9)
+        self.assertEqual(rep["requests"]["baselined"], 8)
+        self.assertEqual(rep["requests"]["unbaselined"], 1)
+        self.assertEqual((o["cheaper"]["count"], o["upgraded"]["count"], o["kept"]["count"]), (6, 1, 1))
+        self.assertAlmostEqual(c["net_saved_usd"], c["baseline_usd"] - c["chooser_usd"], places=5)
+        self.assertAlmostEqual(c["net_saved_usd"], c["gross_saved_usd"] - c["upgrade_cost_usd"] + c["other_usd"] + c["kept_usd"], places=5)
+        self.assertGreater(c["gross_saved_usd"], 0)
+        self.assertGreater(c["upgrade_cost_usd"], 0)
+        self.assertAlmostEqual(c["net_saved_pct"], round(100 * c["net_saved_usd"] / c["baseline_usd"], 1), places=1)
+        self.assertGreater(c["projected_30d_usd"], 0)
+
+    def test_upgrades_go_to_hard_tasks_and_buy_performance(self):
+        up = self.rep["outcomes"]["upgraded"]
+        self.assertEqual(up["by_complexity"]["high"], 1)
+        self.assertGreater(up["avg_performance_gain"], 0)
+        self.assertGreater(up["usd_per_point"], 0)
+        high = next(b for b in self.rep["by_complexity"] if b["key"] == "high")
+        low = next(b for b in self.rep["by_complexity"] if b["key"] == "low")
+        self.assertEqual(high["upgraded"], 1)
+        self.assertGreater(low["net_saved_usd"], 0)
+        self.assertEqual([b["key"] for b in self.rep["by_complexity"]][:2], ["low", "high"])  # in difficulty order
+        p = self.rep["performance"]
+        self.assertEqual(p["rescued"], 1)                     # the cheap default fell short; the upgrade cleared the bar
+        self.assertEqual(p["missed"], sum(1 for f in self.fs if f["outcome"] and f["meets_target"] is False))
+        self.assertEqual(p["right_sized"], sum(1 for f in self.fs if f["outcome"] == "cheaper" and f["meets_target"]
+                                               and f["baseline_meets_target"]))
+        self.assertEqual(p["compared"], 8)
+        self.assertLess(p["avg_baseline"] - p["avg_chooser"], 20)
+        self.assertAlmostEqual(p["as_good_or_better_share"] + p["worse_share"], 1.0, places=3)
+        self.assertEqual(self.rep["by_mode"][0]["key"], "(no mode)")
+
+    def test_days_moves_and_headline(self):
+        rep = self.rep
+        self.assertEqual(len(rep["by_day"]), 8)               # every day of the window, gaps included
+        self.assertAlmostEqual(sum(d["net_saved_usd"] for d in rep["by_day"]), rep["cost"]["net_saved_usd"], places=5)
+        top = rep["moves"][0]
+        self.assertEqual((top["from"], top["outcome"]), ("frontier/max", "cheaper"))
+        self.assertEqual(set(top), {"from", "to", "count", "net_saved_usd", "avg_performance_delta", "outcome"})
+        self.assertEqual(rep["requests"]["sessions"], 3)
+        self.assertEqual(len(rep["examples"]["biggest_upgrades"]), 1)
+        self.assertIn("saved $", rep["headline"])
+        self.assertIn("upgraded for harder tasks", rep["headline"])
+
+    def test_empty_and_unbaselined(self):
+        now = time.time()
+        empty = R.aggregate([], {"total": 0, "errors": 0, "none": 0}, days=1, since=now - 86400, until=now)
+        self.assertEqual(empty["headline"], "No Chooser decisions in the last 24 hours.")
+        self.assertIsNone(empty["cost"]["net_saved_pct"])
+        only = [f for f in self.fs if f["outcome"] is None]
+        rep = R.aggregate(only, {"total": 1, "errors": 0, "none": 0}, days=7, since=now - 7 * 86400, until=now)
+        self.assertIn("default_model", rep["headline"])
+
+
+class ReportEndpointTests(ServerCase):
+    MODE = "cloud"
+
+    def test_report_csv_and_api(self):
+        self.c.call("POST", "/api/auth/signup", {"email": f"r{time.time_ns()}@example.com", "password": "correcthorse"})
+        key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
+        agent, hdrs = Client(self.port), {"Authorization": f"Bearer {key}", "X-Requested-With": ""}
+        empty = self.c.call("GET", "/api/chooser/report")[1]
+        self.assertEqual((empty["object"], empty["requests"]["total"]), ("chooser.report", 0))
+        msgs = [{"role": "user", "content": "write a python function to merge two sorted lists"}]
+        for i in range(3):
+            st, out, _ = agent.call("POST", "/v1/choose", {"messages": msgs, "default_model": "acme/alpha-1",
+                                                            "metadata": {"session_id": f"s{i}"}, "agent": "hermes"}, headers=hdrs)
+            self.assertEqual(st, 200, out)
+        agent.call("POST", "/v1/choose", {"incumbent": 3}, headers=hdrs)          # an error: counted, not compared
+        rep = self.c.call("GET", "/api/chooser/report?days=7")[1]
+        self.assertEqual((rep["requests"]["total"], rep["requests"]["errors"], rep["requests"]["decided"]), (4, 1, 3))
+        self.assertEqual(rep["window"]["days"], 7)
+        self.assertEqual(rep["requests"]["baseline_kinds"]["default"], rep["requests"]["baselined"])
+        self.assertEqual(self.c.call("GET", "/api/chooser/report?days=0")[0], 400)
+        self.assertEqual(self.c.call("GET", "/api/chooser/report?days=abc")[0], 400)
+        self.assertEqual(self.c.call("GET", "/api/chooser/report?agent=nobody")[1]["requests"]["total"], 0)
+        self.assertEqual(self.c.call("GET", "/api/chooser/report?mode=NoSuchMode")[1]["requests"]["total"], 0)
+        st, v1, _ = agent.call("GET", "/v1/choose/report?days=7", headers=hdrs)
+        self.assertEqual((st, v1["requests"]["decided"]), (200, 3))
+        st, _, _ = Client(self.port).call("GET", "/v1/choose/report", headers={"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""})
+        self.assertEqual(st, 403)
+        st, csv_text, r = self.c.call("GET", "/api/chooser/report.csv")
+        self.assertEqual(st, 200)
+        self.assertIn("text/csv", r.getheader("Content-Type"))
+        lines = csv_text.strip().splitlines() if isinstance(csv_text, str) else csv_text.decode().strip().splitlines()
+        self.assertEqual(lines[0].split(","), list(R.CSV_COLUMNS))
+        self.assertEqual(len(lines), 4)
+        other = Client(self.port)                              # another workspace sees none of it
+        other.call("POST", "/api/auth/signup", {"email": f"o{time.time_ns()}@example.com", "password": "correcthorse"})
+        self.assertEqual(other.call("GET", "/api/chooser/report")[1]["requests"]["total"], 0)
+        self.assertEqual(Client(self.port).call("GET", "/api/chooser/report")[0], 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

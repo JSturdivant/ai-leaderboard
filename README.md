@@ -22,7 +22,10 @@ never holds your provider keys.
   lists, cost caps, a session budget), weights or a profile (any Picks alias), and the session's incumbent model. The
   answer includes the expected cost (thinking tokens included) and the savings against the incumbent and the default
   model, with prompt-cache switching costs priced in. It is decided locally (NLP triage plus a cost model, no LLM) in
-  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. **Chooser Modes** (the
+  a few ms, and every request and answer is kept in the workspace's Chooser log in the app. The **performance
+  report** on the Chooser tab (and `GET /v1/choose/report`) shows what that saved against the agents' default models,
+  how often it upgraded to a more capable model for harder tasks and at what cost, and the benchmark performance of
+  its picks against the defaults, by day, task difficulty, mode and model move ([docs](docs/CHOOSER_REPORT.md)). **Chooser Modes** (the
   Modes tab) are named setups for each alias: a benchmark mix, a performance/cost/speed tradeoff, constraints, and a
   sufficiency bar (how much performance is enough before cost decides). One mode is the workspace default, and it applies
   when a request names none. The `lom-chooser` plugin for Hermes Agent 0.19+ (`integrations/hermes/`) asks it before
@@ -94,10 +97,11 @@ docker run -p 8787:8787 --env-file .env -v lom-data:/data lom
 | `app/lom/ranker.py`, `triage.py` | the ranking API and the request classifier |
 | `app/lom/chooser.py` | the Chooser API for agents (`POST /v1/choose`, alias `/v1/select`): model, provider, reasoning level |
 | `app/lom/chooserlog.py` | the Chooser log (every request and answer, per workspace) |
+| `app/lom/chooserreport.py` | the Chooser performance report (savings, upgrades, performance vs the default models) |
 | `integrations/hermes/lom-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
 | `app/lom/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/lom_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md), [Chooser report](docs/CHOOSER_REPORT.md) |
 
 Public API reference: `/docs` on any running instance.
 

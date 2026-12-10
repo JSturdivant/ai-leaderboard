@@ -32,7 +32,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lom import DATA_DIR, LATEST, ROOT
-from lom import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, settings, showdown, tenants, tracking, triage, trust
+from lom import aliasconfig, auth, billing, blog, build, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust
 from lom.scheduler import Scheduler
 from lom.store import load_config, load_status
 
@@ -1742,6 +1742,56 @@ def api_chooser_log_entry(h, ctx, log_id):
     if row is None:
         raise ApiError(HTTPStatus.NOT_FOUND, "no such log entry")
     return row
+
+
+def _report_args(h):
+    q = h.query
+    try:
+        days = chooserreport.clamp_days(q.get("days"))
+    except ValueError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, str(e), field="days") from None
+    return {"days": days, "agent": q.get("agent") or None, "session": q.get("session") or None, "mode": q.get("mode") or None}
+
+
+def _chooser_report(h, ctx):
+    return chooserreport.build(ctx.ws["id"], snapshot=tenants.snapshot_for(ctx.ws), **_report_args(h))
+
+
+@route("GET", "/api/chooser/report")
+def api_chooser_report(h, ctx):
+    """The Chooser performance report: savings against the agents' default models, upgrades and what they cost,
+    benchmark performance against the baseline. ?days=1..30&mode=&agent=&session="""
+    _need_ws(ctx)
+    return _chooser_report(h, ctx)
+
+
+@route("GET", "/api/chooser/report.csv")
+def api_chooser_report_csv(h, ctx):
+    """The report's decisions, one row each, for a spreadsheet."""
+    _need_ws(ctx)
+    plans.require(ctx.ws, "csv_export")
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(chooserreport.CSV_COLUMNS)
+    for row in chooserreport.csv_rows(ctx.ws["id"], snapshot=tenants.snapshot_for(ctx.ws), **_report_args(h)):
+        w.writerow(row)
+    body = buf.getvalue().encode()
+    h.send_response(HTTPStatus.OK)
+    h.send_header("Content-Type", "text/csv; charset=utf-8")
+    h.send_header("Content-Disposition", f'attachment; filename="chooser-report-{time.strftime("%Y%m%d", time.gmtime())}.csv"')
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
+@route("GET", "/v1/choose/report", "rank")
+def v1_choose_report(h, ctx):
+    """The Chooser performance report for the key's workspace (same body as the app's)."""
+    if ctx.ws is None:
+        raise ApiError(HTTPStatus.FORBIDDEN, "the public beta key has no Chooser log; use your workspace API key", signup="/signup")
+    hdrs = rank_metered(h, ctx)
+    return HTTPStatus.OK, _chooser_report(h, ctx), hdrs
 
 
 @route("DELETE", "/api/chooser/log", "user")

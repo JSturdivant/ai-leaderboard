@@ -209,6 +209,7 @@
       <div class="endpoint"><span class="verb post">POST</span>/v1/triage</div><p>Same body as <code>/v1/rank</code>; returns only the classification.</p>
       <div class="endpoint"><span class="verb">GET</span>/v1/rank/options</div><p>Factors, dimensions, task types, and the countries and vendors present in today's data with model counts: handy for building forms.</p>
       <div class="endpoint"><span class="verb">GET</span>/v1/choose/profiles</div><p>The profiles a Chooser request can name: <code>default</code> and your Picks aliases.</p>
+      <div class="endpoint"><span class="verb">GET</span>/v1/choose/report</div><p>The Chooser performance report (workspace keys): what the Chooser saved against your agents' default models, how often it upgraded to a more capable model and at what cost, and the benchmark performance of its picks against the defaults. <code>?days=1..30</code>.</p>
 
       <h2 id="errors">Errors &amp; limits</h2>
       <table>

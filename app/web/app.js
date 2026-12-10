@@ -2453,6 +2453,81 @@
         return `<div class="card set-card full" id="modesSummary"><div class="ms-head"><h2>${icon("target")}Modes</h2><a class="btn btn-sm" href="#modes">${icon("sliders")}Edit modes</a></div>
             <p>The default mode applies when an agent names none. In Hermes, <code>/chooser &lt;mode&gt;</code> switches for a session.</p><div class="list">${rows}</div></div>`;
     }
+    // ── chooser performance report: savings against the agents' default models, upgrades, performance ─────
+    let REPORT = null, reportDays = 30, reportChart = null;
+    const REPORT_DAYS = [[1, "24 h"], [7, "7 days"], [30, "30 days"]];
+    const usdR = (v) => {
+        if (v == null) return "—";
+        if (v === 0) return "$0";
+        const a = Math.abs(v), s = a >= 100 ? a.toLocaleString(undefined, { maximumFractionDigits: 0 }) : a >= 1 ? a.toFixed(2) : a >= 0.01 ? a.toFixed(3) : a >= 0.0001 ? a.toFixed(4) : a.toFixed(6);
+        return (v < 0 ? "−$" : "$") + s;
+    };
+    const ptsR = (v) => (v == null ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(1)} pts`);
+    const pctR = (v) => (v == null ? "—" : Math.round(v * 100) + "%");
+    const mName = (id) => bareName((byId[id] || {}).name || id || "—");
+    const OUTCOME_LABEL = { cheaper: "Cheaper", kept: "Kept", upgraded: "Upgraded", other: "Other" };
+    function outcomeBar(b) {
+        const n = b.baselined || 0;
+        if (!n) return `<span class="muted">—</span>`;
+        const seg = ["cheaper", "kept", "upgraded", "other"].filter((k) => b[k]).map((k) => `<i class="rp-${k}" style="flex:${b[k]}" title="${OUTCOME_LABEL[k]}: ${b[k]} of ${n}"></i>`).join("");
+        return `<div class="rp-bar" role="img" aria-label="${["cheaper", "kept", "upgraded", "other"].map((k) => `${OUTCOME_LABEL[k]} ${b[k] || 0}`).join(", ")}">${seg}</div>`;
+    }
+    const rpLegend = (keys) => `<div class="rp-legend">${keys.map((k) => `<span><i class="rp-${k}"></i>${k === "cheaper" ? "Cheaper model" : k === "upgraded" ? "Upgrade" : k === "kept" ? "Kept default" : "Other"}</span>`).join("")}</div>`;
+    function reportCard(rep) {
+        const ctrl = `<div class="rp-ctrl"><div class="seg" role="radiogroup" aria-label="Report period">${REPORT_DAYS.map(([d, l]) => `<button class="tab ${reportDays === d ? "active" : ""}" role="radio" aria-checked="${reportDays === d}" data-rpdays="${d}">${l}</button>`).join("")}</div>
+            ${rep && rep.requests.decided ? `<a class="btn btn-sm" href="/api/chooser/report.csv?days=${reportDays}" download>${icon("download")}CSV</a>` : ""}</div>`;
+        const head = `<div class="ms-head"><h2>${icon("chart")}Performance report</h2>${ctrl}</div>`;
+        if (!rep) return `<div class="card set-card full" id="chooserReport">${head}<div class="pick-empty">Could not load the report.</div></div>`;
+        const req = rep.requests, c = rep.cost, o = rep.outcomes, p = rep.performance;
+        const foot = `<p class="muted rp-foot">${req.total.toLocaleString()} request${req.total === 1 ? "" : "s"}${req.errors ? ` (${req.errors} rejected)` : ""} · ${req.sessions} agent session${req.sessions === 1 ? "" : "s"}${req.avg_took_ms != null ? ` · ${req.avg_took_ms.toFixed(1)} ms per decision` : ""} · the log keeps 30 days.</p>`;
+        if (!req.baselined) return `<div class="card set-card full" id="chooserReport">${head}<p class="rp-headline">${esc(rep.headline)}</p>${req.total ? foot : ""}</div>`;
+        const meter = (label, val, sub, tip) => `<div class="meter"${tip ? ` title="${esc(tip)}"` : ""}><span class="lbl">${label}</span><b>${val}</b><span class="rp-sub">${sub}</span></div>`;
+        const net = c.net_saved_usd;
+        const meters = `<div class="meters rp-meters">
+            ${meter(net >= 0 ? "Net saved" : "Net extra spend", `${usdR(Math.abs(net))} <small>${c.net_saved_pct != null ? Math.abs(c.net_saved_pct) + "%" : ""}</small>`, c.projected_30d_usd != null && rep.window.days > 1 ? `≈ ${usdR(Math.abs(c.projected_30d_usd))} per 30 days at this rate` : `vs ${usdR(c.baseline_usd)} on the default models`, "Estimated cost of the models your agents would have called, minus the Chooser's picks, across every compared request")}
+            ${meter("Cheaper models", `${o.cheaper.count.toLocaleString()} <small>${pctR(o.cheaper.share)} of calls</small>`, `${usdR(o.cheaper.saved_usd)} saved${o.cheaper.avg_performance_delta != null ? ` · ${ptsR(o.cheaper.avg_performance_delta)}` : ""}`, "Requests sent to a cheaper model than the default; the points are the benchmark performance given up on that request's mix")}
+            ${meter("Upgrades for harder tasks", `${o.upgraded.count.toLocaleString()} <small>${pctR(o.upgraded.share)} of calls</small>`, o.upgraded.count ? `${usdR(o.upgraded.cost_usd)} extra · ${ptsR(o.upgraded.avg_performance_gain)}` : "none needed", "Requests sent to a more capable, pricier model than the default; the points are the benchmark performance gained")}
+            ${meter("Performance vs default", ptsR(p.avg_delta), p.compared ? `as good or better on ${pctR(p.as_good_or_better_share)} of calls` : "no benchmark data to compare", `Average benchmark performance of the Chooser's pick minus the default's, on each request's mix (${p.compared.toLocaleString()} requests with scores for both). Met the request's sufficiency bar: Chooser ${pctR(p.chooser_met_target_share)}, default ${pctR(p.baseline_met_target_share)}.`)}</div>`;
+        const diff = rep.by_complexity.filter((b) => b.requests);
+        const diffTable = `<div class="rp-scroll"><table class="plain rp-table"><tr><th>Difficulty</th><th class="num">Calls</th><th>Outcome</th><th class="num">Net saved</th><th class="num">Perf</th></tr>
+            ${diff.map((b) => `<tr><td>${esc(b.key)}</td><td class="num">${b.requests.toLocaleString()}</td><td>${outcomeBar(b)}</td><td class="num">${usdR(b.net_saved_usd)}</td><td class="num">${ptsR(b.avg_performance_delta)}</td></tr>`).join("")}</table></div>`;
+        const moves = rep.moves.slice(0, 6);
+        const movesTable = moves.length ? `<div class="rp-scroll"><table class="plain rp-table"><tr><th>Default → Chooser</th><th class="num">Calls</th><th class="num">Net saved</th><th class="num">Perf</th></tr>
+            ${moves.map((m) => `<tr><td><span class="rp-dot rp-${m.outcome}" title="${OUTCOME_LABEL[m.outcome]}"></span><span title="${esc(m.from)}">${esc(mName(m.from))}</span> → <b title="${esc(m.to)}">${esc(mName(m.to))}</b></td><td class="num">${m.count.toLocaleString()}</td><td class="num">${usdR(m.net_saved_usd)}</td><td class="num">${ptsR(m.avg_performance_delta)}</td></tr>`).join("")}</table></div>`
+            : `<div class="list-empty">Every request stayed on the default model.</div>`;
+        const ups = rep.examples.biggest_upgrades;
+        const upList = ups.length ? `<div class="rp-ups">${ups.map((x) => `<div class="rp-up"><div><b>${esc(x.task || x.category || "task")}</b><span class="muted"> · ${esc(x.complexity || "")}${x.mode ? " · " + esc(x.mode) : ""} · ${relTime(x.at)}</span></div>
+                <div class="rp-up-m">${esc(mName(x.baseline_model))} → <b>${esc(mName(x.model))}</b><span class="rp-up-n">+${usdR(-x.saved_usd)}${x.performance_delta != null ? ` · ${ptsR(x.performance_delta)}` : ""}</span></div></div>`).join("")}</div>`
+            : `<div class="list-empty">No upgrades in this period: the default models were up to every task.</div>`;
+        const kinds = req.baseline_kinds, srcs = p.sources || {};
+        const notes = `<details class="rp-notes"><summary>${icon("info")}How this is measured</summary><ul>${rep.notes.map((n) => `<li>${esc(n)}</li>`).join("")}
+            <li>This period: ${kinds.default.toLocaleString()} compared with the request's default model, ${kinds.incumbent.toLocaleString()} with the session's current model${req.unbaselined ? `, ${req.unbaselined.toLocaleString()} with no baseline (not compared)` : ""}.${srcs.recomputed ? ` ${srcs.recomputed.toLocaleString()} baseline score${srcs.recomputed === 1 ? " was" : "s were"} recomputed from today's benchmarks (logged before the Chooser recorded them).` : ""}</li></ul></details>`;
+        return `<div class="card set-card full" id="chooserReport">${head}<p class="rp-headline">${esc(rep.headline)}</p>${meters}
+            <div class="rp-grid"><div><div class="lbl">Saved and spent per day</div>${rpLegend(["cheaper", "upgraded"])}<div class="rp-chart"><canvas id="rpChart" role="img" aria-label="${esc(`Per day: money saved by cheaper models (up) and spent on upgrades (down). Total ${usdR(c.gross_saved_usd)} saved, ${usdR(c.upgrade_cost_usd)} on upgrades.`)}"></canvas></div></div>
+            <div><div class="lbl">By task difficulty</div>${rpLegend(["cheaper", "kept", "upgraded", "other"])}${diffTable}</div></div>
+            <div class="rp-grid"><div><div class="lbl">Top model moves</div>${movesTable}</div><div><div class="lbl">Biggest upgrades</div>${upList}</div></div>
+            ${notes}${foot}</div>`;
+    }
+    function drawReportChart(rep) {
+        if (reportChart) { reportChart.destroy(); reportChart = null; }
+        const cv = $("rpChart");
+        if (!cv || !rep || typeof Chart === "undefined") return;
+        const days = rep.by_day, save = css("--rp-save"), up = css("--rp-upgrade"), text = css("--text-secondary"), grid = css("--chart-grid");
+        const fmtDay = (d) => new Date(d + "T00:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+        const bar = { borderRadius: 4, borderSkipped: "start", borderWidth: 0, categoryPercentage: 0.8, barPercentage: 0.9, maxBarThickness: 22 };
+        reportChart = new Chart(cv.getContext("2d"), {
+            type: "bar",
+            data: { labels: days.map((d) => fmtDay(d.day)), datasets: [
+                { label: "Saved by cheaper models", data: days.map((d) => d.saved_usd), backgroundColor: save, ...bar },
+                { label: "Spent on upgrades", data: days.map((d) => -d.upgrade_cost_usd), backgroundColor: up, ...bar }] },
+            options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
+                scales: { x: { stacked: true, grid: { display: false }, ticks: { color: text, maxRotation: 0, autoSkip: true, maxTicksLimit: 8, font: { size: 11 } } },
+                    y: { stacked: true, grid: { color: grid }, border: { display: false }, ticks: { color: text, font: { size: 11 }, maxTicksLimit: 5, callback: (v) => usdR(v) } } },
+                plugins: { legend: { display: false }, annotation: { annotations: {} },
+                    tooltip: { callbacks: { label: (it) => ` ${it.dataset.label}: ${usdR(Math.abs(it.raw))}`,
+                        footer: (items) => { const d = days[items[0].dataIndex]; return d.requests ? `Net ${usdR(d.net_saved_usd)} · ${d.requests} call${d.requests === 1 ? "" : "s"}` : "No calls"; } } } } },
+        });
+    }
     function fitInfoLine(f) {
         if (f == null) return "";
         const suf = f.sufficiency;
@@ -2590,14 +2665,13 @@
         if (chooserFilter.session) q.set("session", chooserFilter.session);
         if (append && CHOOSER && CHOOSER.next_before) q.set("before", CHOOSER.next_before);
         let page;
+        const repP = append && REPORT ? Promise.resolve(REPORT) : getJSON("/api/chooser/report?days=" + reportDays).catch(() => null);
         await loadModes();
         try { page = await getJSON("/api/chooser/log?" + q); } catch (e) { box.innerHTML = `<div class="pick-empty">Could not load the Chooser log (${esc(e.message)}).</div>`; return; }
+        REPORT = await repP;
         CHOOSER = append && CHOOSER ? { ...page, items: CHOOSER.items.concat(page.items) } : page;
-        const st = CHOOSER.stats.last_24h, admin = ["owner", "admin"].includes(ME.role);
-        const stat = (label, val) => `<div class="meter"><span class="lbl">${esc(label)}</span><b>${val}</b></div>`;
-        const setup = connectCard() + `<div class="card set-card full"><h2>${icon("zap")}Last 24 hours</h2>
-                <div class="meters" style="margin:12px 0 0">${stat("Requests (24 h)", (st.requests || 0).toLocaleString())}${stat("Switches", (st.switches || 0).toLocaleString())}${stat("Expected saving", usd6(st.saved_usd || 0))}${stat("Avg decision", st.took_ms ? st.took_ms.toFixed(1) + " ms" : "—")}</div>
-                <p class="muted" style="font-size:.78rem;margin-top:10px">${(st.sessions || 0)} agent session${st.sessions === 1 ? "" : "s"} in the last 24 h · requests and answers are kept ${CHOOSER.stats.retention.days} days (newest ${CHOOSER.stats.retention.rows.toLocaleString()}).</p></div>`;
+        const admin = ["owner", "admin"].includes(ME.role);
+        const setup = reportCard(REPORT) + connectCard();
         const sessions = CHOOSER.stats.sessions || [];
         const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
         const filters = `<div class="cl-filters">
@@ -2611,6 +2685,7 @@
                 ${items.map(chooserRow).join("")}</table></div>${CHOOSER.next_before ? `<div style="text-align:center;margin-top:12px"><button class="btn btn-sm" data-clmore="1">Load more</button></div>` : ""}`
             : `<div class="list-empty">No Chooser requests${chooserFilter.decision || chooserFilter.session ? " match these filters" : " yet. Install the plugin above, or POST to /v1/choose with a workspace key"}.</div>`;
         box.innerHTML = setup + modesSummary() + `<div class="card set-card full"><h2>${icon("history")}Chooser log</h2><p>Every request your agents sent to the Chooser and the recommendation that came back. Click a row to see the full payload and answer.</p>${filters}${table}</div>`;
+        drawReportChart(REPORT);
         if (chooserOpen) openChooserEntry(chooserOpen, true);
     }
     async function openChooserEntry(id, keep) {
@@ -2638,6 +2713,7 @@
             if (b) {
                 if (b.dataset.copyinstall) { navigator.clipboard.writeText(installCmd()).then(() => toast("Install command copied"), () => toast("Select the command and copy it")); }
                 else if (b.dataset.chatinstall) openChatInstall();
+                else if (b.dataset.rpdays) { reportDays = Number(b.dataset.rpdays); renderChooser(); }
                 else if (b.dataset.clrefresh) { chooserOpen = null; renderChooser(); }
                 else if (b.dataset.clmore) renderChooser(true);
                 else if (b.dataset.clclear && await confirmDialog("Clear the Chooser log?", "Every Chooser log entry in this workspace is deleted. This can't be undone.", "Clear log", true)) { try { await api("DELETE", "/api/chooser/log"); toast("Chooser log cleared"); chooserOpen = null; renderChooser(); } catch (err) { apiFail(err); } }
@@ -2843,7 +2919,7 @@
             if (e.key !== "Escape") return;
             if (!$("dialog").hidden) closeDialog(); else if (!$("fitModal").hidden) closeFit(); else if (!$("detailPanel").hidden) closeDetail();
         });
-        document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } });
+        document.addEventListener("themechange", () => { if (DATA) { chartsStale = true; renderCharts(); } if (P.view === "chooser") drawReportChart(REPORT); });
         window.addEventListener("hashchange", route);
         bindSettings(); bindChooser(); bindDeals();
     }
