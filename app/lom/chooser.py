@@ -41,6 +41,7 @@ from . import calibration as calibration_mod
 from . import context as context_mod
 from . import ranker
 from . import triage as triage_mod
+from . import timetax
 
 ChooseError = ranker.RankError
 
@@ -66,7 +67,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed",
-               "context_reset", "composition", "last_call"}
+               "context_reset", "composition", "last_call", "last_choice"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -421,7 +422,8 @@ def parse(body, profiles=None, modes=None, default_mode=None):
     try:
         comp = context_mod.parse(meta.get("composition"))
         last_call = calibration_mod.parse_last_call(meta.get("last_call"))
-    except (context_mod.CompositionError, calibration_mod.CalibrationError) as e:
+        last_choice = timetax.parse_last_choice(meta.get("last_choice"))
+    except (context_mod.CompositionError, calibration_mod.CalibrationError, timetax.TimingError) as e:
         raise ChooseError(e.field, str(e).split(": ", 1)[-1]) from None
     tools_on_offer = body.get("tools") if isinstance(body.get("tools"), list) else None
     derived = context_mod.derive(body.get("messages") if isinstance(body.get("messages"), list) else None, tools_on_offer,
@@ -493,7 +495,8 @@ def parse(body, profiles=None, modes=None, default_mode=None):
            "context_reset": "inferred" if reset_inferred else ("reported" if reset else None),
            "reasoning_effort": effort, "max_reasoning_effort": max_effort, "min_complexity": min_cx,
            "composition": composition, "composition_source": "client" if comp else "estimated",
-           "last_call": last_call, "calibration": None,  # the server fills calibration in (calibration.load)
+           "last_call": last_call, "last_choice": last_choice,
+           "calibration": None,  # the server fills calibration in (calibration.load)
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
 

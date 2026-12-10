@@ -64,6 +64,29 @@ whose chosen model's window was more than half full at the horizon). A history t
 mostly uncached points at compaction or cache settings; tool schemas that are a large share of every call point at
 tools the agent could drop.
 
+### The time tax
+
+What asking the Chooser costs in time (`time_tax`), over **every** logged call in the period, rejected ones and
+`none` included:
+
+| Field | Meaning |
+|---|---|
+| `total_ms`, `total_seconds` | Wall time agents spent asking the Chooser |
+| `avg_ms_per_call`, `p50_ms`, `p95_ms`, `max_ms` | Per call |
+| `turns`, `avg_ms_per_turn`, `calls_per_turn` | Per user turn. A call with `metadata.api_call_index` 1 (or none) starts a turn; calls inside the tool loop (index > 1) add to it. The Hermes plugin asks once per turn by default, so the two match unless `every_call` is on |
+| `sessions`, `avg_ms_per_session` | Per agent session (a task, start to finish) |
+| `measured_by_agent`, `agent_share` | Calls timed by the agent itself (Hermes plugin 1.8+) |
+| `avg_server_ms`, `avg_network_ms` | The server's own time per call, and what the agent waited on top of it (network, request building) |
+| `failed_calls`, `failed_ms` | Calls that got no answer (timeouts, dropped connections) and the time lost to them |
+| `by_day` | Every day of the window: `calls`, `failed_calls`, `turns`, `total_ms`, `avg_ms_per_call`, `avg_ms_per_turn` |
+
+Each call counts the agent's own time when it reported it (`client_ms`: building the request and the round trip,
+sent as `metadata.last_choice` with the next request), else the server's (`server_ms`: from the request reaching the
+handler to the answer), else the decision's (`took_ms`, rows logged before either). Server time leaves out the network,
+so an agent without the 1.8 plugin shows a lower tax than it pays. The agent reports a call that got no answer without
+an id; its time counts on the day it was reported, and that call's turn is not counted. The CSV carries `time_ms`
+and `time_source` (`agent` or `server`) per decision.
+
 ### Performance is benchmark capability, not answer quality
 
 The score is the one the Chooser ranks by: the model's benchmark scores weighted by the request's blended mix
@@ -84,4 +107,5 @@ logged mix (`performance.sources.recomputed`); a baseline without benchmark data
 `headline` is one plain sentence summing the period up, e.g.
 *"In the last 30 days the Chooser made 585 decisions and saved $17.91 (62.8%) against the models your agents would
 otherwise have called. 473 went to cheaper models ($20.16 saved); 97 were upgraded for harder tasks ($2.26, +22
-points). Benchmark performance per request: +4.8 points on average."*
+points). Benchmark performance per request: +4.8 points on average. Time tax: 1.9 min in all, 102 ms per call, 190 ms
+per turn."*

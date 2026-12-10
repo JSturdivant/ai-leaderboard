@@ -13,11 +13,12 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_server import ServerCase
+from tests.test_server import Client, ServerCase
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "integrations" / "hermes" / "lom-chooser"
 
@@ -222,6 +223,37 @@ class PluginUnitTests(unittest.TestCase):
             "reasoning_tokens": 600, "predicted_reasoning_tokens": 1500, "reasoning_effort": "medium"})
         plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)   # no usage since: none sent
         self.assertNotIn("last_call", cl.payloads[2]["metadata"])
+
+    def test_the_chooser_time_is_reported_once_with_the_next_request(self):
+        cl = self.stub(dict(decision("coder/pro"), id="cho_a"), None, None, dict(decision("coder/pro"), id="cho_b"),
+                       dict(decision("coder/pro"), id="cho_c"))
+        cl.reports_time = True                                    # the server's answers carry server_ms
+        statuses, choose = iter([200, 0, 400, 200, 200]), cl.choose
+        cl.choose = lambda p: (setattr(cl, "last_status", next(statuses)), choose(p))[1]
+        for i in range(5):
+            plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id=f"r{i}", **KW)
+        sent = [p["metadata"].get("last_choice") for p in cl.payloads]
+        self.assertIsNone(sent[0])
+        self.assertEqual(set(sent[1]), {"id", "ms"})
+        self.assertEqual(sent[1]["id"], "cho_a")
+        self.assertGreaterEqual(sent[1]["ms"], 0)
+        self.assertEqual(set(sent[2]), {"ms"})                    # no answer came: the time, without an id
+        self.assertIsNone(sent[3])                                # the server logged its 400 with its own time
+        self.assertEqual(sent[4]["id"], "cho_b")
+        led = plugin._state["sessions"].get("s1").ledger.as_dict()
+        self.assertEqual(led["chooser_calls"], 5)
+        self.assertGreater(led["chooser_ms"], 0)
+        self.assertIn("time tax:", plugin.handle_command("status"))
+
+    def test_an_older_server_is_not_sent_the_time_nor_is_a_skipped_call_counted(self):
+        cl = self.stub(dict(decision("coder/pro"), id="cho_a"), dict(decision("coder/pro"), id="cho_b"))
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r1", **KW)
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r2", **KW)
+        self.assertNotIn("last_choice", cl.payloads[1]["metadata"])   # it would answer 400 to an unknown field
+        cl.last_status = None                                      # the circuit breaker skipped the call
+        cl.choose = lambda p: None
+        plugin.on_llm_request(request=dict(REQ), api_call_count=1, api_request_id="r3", **KW)
+        self.assertEqual(plugin._state["sessions"].get("s1").ledger.chooser_calls, 2)
 
     def test_last_call_reads_usage_shapes_and_skips_the_prediction_for_another_model(self):
         u = {"input_tokens": 700, "cache_read_tokens": 300, "cache_write_tokens": 0, "output_tokens": 50, "reasoning_tokens": 10}
@@ -613,7 +645,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.7.0"', f'version: "{version}"'.encode())
+                    data = data.replace(b'version: "1.8.0"', f'version: "{version}"'.encode())
                 ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -1110,13 +1142,13 @@ class AutoUpdateTests(ModeBase):
         self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
-        srv, up = self.setup_update(version="1.7.0")
+        srv, up = self.setup_update(version="1.8.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_7_0(self):
-        self.assertEqual(rc.VERSION, "1.7.0")
-        self.assertIn('version: "1.7.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_8_0(self):
+        self.assertEqual(rc.VERSION, "1.8.0")
+        self.assertIn('version: "1.8.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
@@ -1452,6 +1484,25 @@ class PluginEndToEndTests(ServerCase):
         if d["model"] != "acme/delta-3" and d["decision"] != "none":
             self.assertEqual(out["request"]["model"], d["model"])
         self.assertIn(cfg.mode, rc.MODES)
+
+    def test_the_time_tax_reaches_the_report(self):
+        c = Client(self.port)
+        c.call("POST", "/api/auth/signup", {"email": f"h{time.time_ns()}@example.com", "password": "correcthorse"})
+        key = c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
+        plugin.configure(rc.Config({}, env={"LOM_API_KEY": key, "LOM_BASE_URL": f"http://127.0.0.1:{self.port}"}))
+        req = {"model": "acme/delta-3", "messages": [{"role": "user", "content": "write a python function to merge sorted lists"}]}
+        for i in range(3):
+            plugin.on_llm_request(request=dict(req), api_call_count=1, api_request_id=f"t{i}",
+                                  **{**KW, "model": "acme/delta-3", "session_id": "tax"})
+        cl = plugin._state["client"]
+        self.assertIsNone(cl.last_error)
+        self.assertTrue(cl.reports_time)
+        rows = c.call("GET", "/api/chooser/log")[1]["items"][::-1]
+        self.assertEqual([r["client_ms"] is not None for r in rows], [True, True, False])   # the last arrives with the next
+        self.assertTrue(all(r["client_ms"] >= r["server_ms"] for r in rows[:2]))
+        tax = c.call("GET", "/api/chooser/report")[1]["time_tax"]
+        self.assertEqual((tax["calls"], tax["measured_by_agent"], tax["turns"], tax["sessions"]), (3, 2, 3, 1))
+        self.assertIsNotNone(tax["avg_network_ms"])
 
 
 if __name__ == "__main__":

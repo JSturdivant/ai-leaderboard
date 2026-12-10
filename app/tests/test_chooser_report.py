@@ -5,7 +5,7 @@ import time
 import unittest
 
 from lom import chooserreport as R
-from lom import ranker
+from lom import ranker, timetax
 from tests.test_chooser import CHAT, CODE, market, run
 from tests.test_server import Client, ServerCase
 
@@ -205,6 +205,57 @@ class AggregateTests(unittest.TestCase):
         self.assertIn("default_model", rep["headline"])
 
 
+class TimeTaxTests(unittest.TestCase):
+    """The time tax from logged calls: the agent's time where it reported one, else the server's."""
+
+    def test_parse_last_choice(self):
+        self.assertIsNone(timetax.parse_last_choice(None))
+        self.assertEqual(timetax.parse_last_choice({"id": "cho_ab", "ms": 12.345}), {"id": "cho_ab", "ms": 12.3})
+        self.assertEqual(timetax.parse_last_choice({"ms": 3000}), {"id": None, "ms": 3000.0})
+        for bad, field in (([], "metadata.last_choice"), ({"ms": -1}, "metadata.last_choice.ms"),
+                           ({"ms": True}, "metadata.last_choice.ms"), ({}, "metadata.last_choice.ms"),
+                           ({"ms": 5, "id": "x1"}, "metadata.last_choice.id"),
+                           ({"ms": 5, "took": 1}, "metadata.last_choice.took")):
+            with self.assertRaises(timetax.TimingError) as e:
+                timetax.parse_last_choice(bad)
+            self.assertEqual(e.exception.field, field)
+
+    def test_block_sums_calls_turns_sessions_and_days(self):
+        day = 86400
+        since, until = 10 * day, 13 * day - 1          # three whole days
+        rows = [  # day 1: a turn of three calls (tool loop) in s1, measured by the agent
+            {"at": since + 10, "session_id": "s1", "call_index": 1, "client_ms": 120.0, "server_ms": 40.0},
+            {"at": since + 20, "session_id": "s1", "call_index": 2, "client_ms": 100.0, "server_ms": 30.0},
+            {"at": since + 30, "session_id": "s1", "call_index": 3, "client_ms": 80.0, "server_ms": 20.0},
+            # day 2: two turns in s2, server time only (an older plugin), one after a call that got no answer
+            {"at": since + day + 5, "session_id": "s2", "call_index": None, "server_ms": 50.0},
+            {"at": since + day + 9, "session_id": "s2", "call_index": 1, "server_ms": 70.0, "failed_ms": 3000.0},
+            # day 3: a row logged before server_ms, with only the decision's own time
+            {"at": since + 2 * day + 1, "session_id": None, "call_index": None, "took_ms": 9.0},
+        ]
+        t = timetax.block(rows, since, until)
+        self.assertEqual((t["calls"], t["failed_calls"], t["turns"], t["sessions"]), (6, 1, 4, 2))
+        self.assertEqual(t["total_ms"], 120 + 100 + 80 + 50 + 70 + 3000 + 9)
+        self.assertEqual(t["avg_ms_per_call"], round(3429 / 7, 1))
+        self.assertEqual(t["avg_ms_per_turn"], round(3429 / 4, 1))
+        self.assertEqual(t["avg_ms_per_session"], round((300 + 3120) / 2, 1))
+        self.assertEqual(t["calls_per_turn"], 1.5)
+        self.assertEqual((t["measured_by_agent"], t["agent_share"]), (3, 0.5))
+        self.assertEqual(t["avg_network_ms"], 70.0)                   # (80 + 70 + 60) / 3
+        self.assertEqual((t["failed_ms"], t["max_ms"]), (3000.0, 3000.0))
+        self.assertEqual([d["day"] for d in t["by_day"]], ["1970-01-11", "1970-01-12", "1970-01-13"])
+        d1, d2, d3 = t["by_day"]
+        self.assertEqual((d1["calls"], d1["turns"], d1["total_ms"], d1["avg_ms_per_call"], d1["avg_ms_per_turn"]),
+                         (3, 1, 300.0, 100.0, 300.0))
+        self.assertEqual((d2["calls"], d2["failed_calls"], d2["turns"], d2["total_ms"]), (2, 1, 2, 3120.0))
+        self.assertEqual(d3["avg_ms_per_call"], 9.0)
+
+    def test_empty(self):
+        t = timetax.block([], 0, 86399)
+        self.assertEqual((t["calls"], t["total_ms"], t["avg_ms_per_call"], t["avg_ms_per_turn"]), (0, 0, None, None))
+        self.assertEqual(len(t["by_day"]), 1)
+
+
 class ReportEndpointTests(ServerCase):
     MODE = "cloud"
 
@@ -232,16 +283,51 @@ class ReportEndpointTests(ServerCase):
         self.assertEqual((st, v1["requests"]["decided"]), (200, 3))
         st, _, _ = Client(self.port).call("GET", "/v1/choose/report", headers={"Authorization": "Bearer mf_beta_public", "X-Requested-With": ""})
         self.assertEqual(st, 403)
+        tax = rep["time_tax"]                                  # every call is timed by the server, the rejected one too
+        self.assertEqual((tax["calls"], tax["turns"], tax["sessions"], tax["measured_by_agent"]), (4, 4, 3, 0))
+        self.assertGreater(tax["total_ms"], 0)
+        self.assertEqual(sum(d["calls"] for d in tax["by_day"]), 4)
+        self.assertIn("Time tax:", rep["headline"])
         st, csv_text, r = self.c.call("GET", "/api/chooser/report.csv")
         self.assertEqual(st, 200)
         self.assertIn("text/csv", r.getheader("Content-Type"))
         lines = csv_text.strip().splitlines() if isinstance(csv_text, str) else csv_text.decode().strip().splitlines()
         self.assertEqual(lines[0].split(","), list(R.CSV_COLUMNS))
         self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[0].split(",")[-2:], ["time_ms", "time_source"])
         other = Client(self.port)                              # another workspace sees none of it
         other.call("POST", "/api/auth/signup", {"email": f"o{time.time_ns()}@example.com", "password": "correcthorse"})
         self.assertEqual(other.call("GET", "/api/chooser/report")[1]["requests"]["total"], 0)
         self.assertEqual(Client(self.port).call("GET", "/api/chooser/report")[0], 401)
+
+    def test_the_agent_reports_its_time_with_the_next_request(self):
+        self.c.call("POST", "/api/auth/signup", {"email": f"t{time.time_ns()}@example.com", "password": "correcthorse"})
+        key = self.c.call("POST", "/api/keys", {"name": "hermes"})[1]["key"]
+        agent, hdrs = Client(self.port), {"Authorization": f"Bearer {key}", "X-Requested-With": ""}
+        msgs = [{"role": "user", "content": "write a python function to merge two sorted lists"}]
+
+        def ask(**meta):
+            return agent.call("POST", "/v1/choose", {"messages": msgs, "default_model": "acme/alpha-1",
+                                                     "metadata": {"session_id": "s1", **meta}}, headers=hdrs)
+
+        st, a, _ = ask(api_call_index=1)
+        self.assertEqual(st, 200, a)
+        self.assertGreater(a["server_ms"], 0)                  # tells the agent this server takes last_choice
+        self.assertEqual(ask(api_call_index=2, last_choice={"id": a["id"], "ms": 250})[0], 200)
+        self.assertEqual(ask(api_call_index=1, last_choice={"ms": 3000})[0], 200)    # the call before got no answer
+        st, err, _ = ask(last_choice={"ms": "slow"})
+        self.assertEqual((st, err["error"].get("field") if isinstance(err.get("error"), dict) else err.get("field")),
+                         (400, "metadata.last_choice.ms"))
+        ask(last_choice={"id": a["id"], "ms": 999})            # reported twice: the first report stands
+        rows = self.c.call("GET", "/api/chooser/log")[1]["items"][::-1]
+        self.assertEqual((rows[0]["client_ms"], rows[0]["call_index"]), (250.0, 1))
+        self.assertEqual((rows[2]["failed_ms"], rows[1]["call_index"]), (3000.0, 2))
+        self.assertTrue(all(r["server_ms"] is not None for r in rows))
+        tax = self.c.call("GET", "/api/chooser/report")[1]["time_tax"]
+        self.assertEqual((tax["calls"], tax["failed_calls"], tax["measured_by_agent"], tax["turns"]), (5, 1, 1, 4))
+        server = sum(r["server_ms"] for r in rows[1:])
+        self.assertAlmostEqual(tax["total_ms"], 250 + 3000 + server, delta=0.2)
+        self.assertEqual(tax["failed_ms"], 3000.0)
 
 
 if __name__ == "__main__":
