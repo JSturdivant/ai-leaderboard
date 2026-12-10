@@ -1374,9 +1374,9 @@
         const custom = P.weights[name] ? `<span class="badge${can("custom_weights") ? "" : " lock"}" data-wbadge title="${can("custom_weights") ? "Custom weights" : "Custom weights (preview)"}">custom</span>` : `<span class="badge" data-wbadge hidden>custom</span>`;
         return `<div class="card alias-card ${P.dim === "alias:" + name ? "viewing" : ""}" data-alias="${esc(name)}">
             <div class="ac-head"><div class="ac-title"><div class="alias-name">${esc(name)} ${custom}<span class="mode-badges" data-modehead>${modeHead(name)}</span></div><div class="alias-note">${esc(a.note || "")}</div>${reqChips(a)}</div><span data-modestar>${modeStar(name)}</span></div>
+            <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             <div class="ac-cost"><div class="pri-head"><span class="lbl">Price limit ${ptag("both")}</span><span class="pri-hint" title="A hard limit on the blended price per million tokens. Models outside it are never chosen, whatever the priorities say.">hard · never exceeded · blended $/M</span></div>${capUI}${slider}</div>
             <div data-modepri>${triControl(name)}</div>
-            <div class="alias-body" data-body="${esc(name)}">${aliasBody(name)}</div>
             ${weightsDetails(name)}
             <div class="ac-foot"><button class="btn btn-ghost" data-tune="${esc(name)}" aria-expanded="${!!P.wOpen[name]}">${icon("sliders")}Tune</button>
                 <button class="btn btn-ghost" data-view="${esc(name)}">${icon("chart")}Matrix</button>
