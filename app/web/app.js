@@ -2604,6 +2604,7 @@
             <select id="clDecision" aria-label="Decision">${[["", "All decisions"], ["switch", "Switch"], ["stay", "Stay"], ["choose", "Choose"], ["none", "None"], ["error", "Errors"]].map(([v, l]) => opt(v, l, chooserFilter.decision)).join("")}</select>
             <select id="clSession" aria-label="Session">${opt("", "All sessions", chooserFilter.session)}${sessions.map((x) => opt(x.session_id, `${x.agent || "agent"} · …${String(x.session_id).slice(-8)} · ${x.requests} calls`, chooserFilter.session)).join("")}</select>
             <button class="btn btn-sm" data-clrefresh="1">${icon("refresh")}Refresh</button>
+            <a class="btn btn-sm" href="/api/chooser/log/export?${esc(new URLSearchParams({ ...(chooserFilter.decision ? { decision: chooserFilter.decision } : {}), ...(chooserFilter.session ? { session: chooserFilter.session } : {}) }).toString())}" download title="Download the full requests and answers (matching the filters above) as a JSON file to share with Claude Code">${icon("download")}Export</a>
             ${admin ? `<button class="btn btn-sm btn-ghost" data-clclear="1">${icon("trash")}Clear log</button>` : ""}</div>`;
         const items = CHOOSER.items;
         const table = items.length ? `<div class="table-wrapper"><table class="plain cl-table"><tr><th>When</th><th>Agent · session</th><th>Task</th><th>Decision</th><th>Mode</th><th>Constraints</th><th>Model · provider</th><th>Reasoning</th><th class="num">Expected</th><th class="num">Saved</th><th class="num">Took</th></tr>

@@ -139,6 +139,58 @@ def get(wsid, log_id):
     return out
 
 
+EXPORT_MAX = 5000
+EXPORT_ABOUT = (
+    "Chooser log export from League of Models, written for offline analysis (e.g. by Claude Code). Each entry in "
+    "'entries' is one call to POST /v1/choose, oldest first. 'request' is the payload the agent sent (long "
+    "conversations are windowed; 'truncated' is true when content was trimmed for storage) and 'response' is the full "
+    "recommendation. 'decision' is switch|stay|choose|none; 'status' >= 400 marks a rejected request ('error' says why). "
+    "'at' is Unix seconds (UTC) and 'at_iso' the same time as ISO 8601. 'expected_usd' is the expected cost of the "
+    "request on the chosen model and 'saved_usd' the expected saving against the default/incumbent model; 'took_ms' "
+    "is the Chooser's decision time.")
+
+
+def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
+    """Everything an offline analysis needs: full request and response per row, oldest first, plus how it was selected.
+
+    Returns (document, count). Only the newest `limit` rows that match are included.
+    """
+    where, args = ["workspace_id=?"], [wsid]
+    if session:
+        where.append("session_id=?")
+        args.append(session)
+    if decision == "error":
+        where.append("status>=400")
+    elif decision:
+        where.append("decision=?")
+        args.append(decision)
+    limit = max(1, min(EXPORT_MAX, int(limit)))
+    w = " AND ".join(where)
+    total = db.one(f"SELECT COUNT(*) AS n FROM chooser_log WHERE {w}", *args)["n"]
+    rows = db.all_(f"SELECT * FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit)
+    rows.reverse()
+    entries = []
+    for r in rows:
+        e = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
+        e["at_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))
+        for k in ("request", "response"):
+            try:
+                e[k] = json.loads(r[k]) if r[k] else None
+            except ValueError:
+                e[k] = r[k]
+        entries.append(e)
+    now = time.time()
+    doc = {"export": {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,
+                      "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+                      "workspace": wsid, "filters": {"session": session, "decision": decision},
+                      "matching_rows": total, "entries_included": len(entries),
+                      "retention": {"rows": KEEP_ROWS, "days": KEEP_DAYS},
+                      "first_at": entries[0]["at_iso"] if entries else None,
+                      "last_at": entries[-1]["at_iso"] if entries else None},
+           "entries": entries}
+    return doc, len(entries)
+
+
 def stats(wsid, since=None):
     since = since if since is not None else time.time() - 86400
     s = db.one("SELECT COUNT(*) AS requests, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) AS errors, "
