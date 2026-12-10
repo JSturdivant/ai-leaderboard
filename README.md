@@ -101,7 +101,7 @@ docker run -p 8787:8787 --env-file .env -v lom-data:/data lom
 | `integrations/hermes/lom-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
 | `app/lom/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/lom_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md), [Chooser report](docs/CHOOSER_REPORT.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md), [Chooser report](docs/CHOOSER_REPORT.md), [Chooser review](docs/CHOOSER_REVIEW.md) |
 
 Public API reference: `/docs` on any running instance.
 
