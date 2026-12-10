@@ -57,7 +57,7 @@ Agents rely on a *route*, not a ranking, so routing is a separate, deliberately 
 
 ```
 picks (ranked, re-scored per workspace) ──► router.update ──► route per alias: model + ordered fallbacks + reason
-                                              │  auto: switch only when the top pick beats the route by min_gain fit
+                                              │  auto: switch only when the top pick beats the route by min_gain score
                                               │        (or at once if the route is no longer eligible/purchasable)
                                               │  pinned: one model, still scored
                                               └► pick_history(kind='route'), webhook route.changed

@@ -47,22 +47,39 @@ def alias_weights(alias_def, cats, scaled):
 def score_alias(rows, alias_def, cats, scaled, sc_cfg, current_id=None, keep_ranked=15):
     """rows: model rows (snapshot['models'] or the build's rows). Returns (fits, picks).
 
+    Best fit, in two steps: the price limit (cap and floor) and the requirements are a hard filter; the models that
+    pass are ranked by the best-fit score, the alias's fit (its "what matters" weights), cost and latency weighted by
+    its priorities (`tradeoff`; none = automatic, see scoring.AUTO_PRIORITIES).
+
     fits:  {model id: (fit | None, share)}
-    picks: the alias_picks() dict plus `unscored`, `current` and the limits the picks were made under.
+    picks: the alias_picks() dict plus `unscored`, `current`, `fit_of`, `score_of`, the priorities and the limits the
+           picks were made under.
     """
     fits, weights = {}, alias_weights(alias_def, cats, scaled)
+    pri = sc.priorities(alias_def.get("tradeoff"))
     for r in rows:
         fits[r["id"]] = sc.fit_score(alias_cat_scores(r, alias_def, cats, scaled, sc_cfg),
                                      weights, alias_def.get("min_share", 0.6), sc_cfg.get("priors"))
-    allc = [{"id": r["id"], "base": r["base"], "cost": r["cost"]["lowest"]["blended"], "fit": fits[r["id"]][0]}
-            for r in rows if fits[r["id"]][0] is not None]
+    allc = []
+    for r in rows:
+        fit = fits[r["id"]][0]
+        if fit is None:
+            continue
+        cost = r["cost"]["lowest"]["blended"]
+        allc.append({"id": r["id"], "base": r["base"], "cost": cost, "fit": fit,
+                     "score": sc.best_fit_score(fit, cost, sc.speed_points(r), pri)})
     by = {r["id"]: r for r in rows}
     ok = [c for c in allc if sc.eligible(by[c["id"]], alias_def, c["cost"])]
     picks = sc.alias_picks(ok)
     picks["unscored"] = sum(1 for r in rows if fits[r["id"]][0] is None and sc.eligible(r, alias_def, r["cost"]["lowest"]["blended"]))
     picks["current"] = sc.validate_current(current_id, ok, allc, picks)
     picks["ranked"] = picks["ranked"][:keep_ranked]
-    picks["fit_of"] = {mid: fits[mid][0] for mid in sorted({*picks["ranked"], *picks["shortlist"]})}
+    keep = sorted({*picks["ranked"], *picks["shortlist"]})
+    score = {c["id"]: c["score"] for c in ok}
+    picks["fit_of"] = {mid: fits[mid][0] for mid in keep}
+    picks["score_of"] = {mid: score.get(mid) for mid in keep}
+    picks["priorities"] = pri
+    picks["priorities_auto"] = not isinstance(alias_def.get("tradeoff"), dict)
     picks.update(cap=alias_def.get("max_cost"), floor=alias_def.get("min_cost"), require=list(alias_def.get("require") or []),
                  min_context=alias_def.get("min_context"))
     return fits, picks

@@ -41,6 +41,22 @@
 Preset defaults for `tradeoff` live in `config.json` (`aliases.<name>.tradeoff`). Removing an alias drops its mode;
 if it was the default mode, `default_mode` falls back to `Default`.
 
+**Best fit uses the tradeoff too.** A mode's best fit (the picks on its card, `/v1/recommendations`, and the
+Auto-Alias default model) is chosen in two steps:
+
+1. **Price limit, a binary filter.** Models over the price limit (`max_cost`), under the floor, or missing a
+   requirement are never ranked.
+2. **Priorities, the best mix.** Each model left gets a best-fit score:
+   `performance × fit + cost × cost points + speed × latency points`, with the tradeoff's weights. *Fit* is the
+   0–100 score from the mode's "what matters" weights; *cost points* put blended $/M on a fixed log scale
+   ($0.01/M or free = 100, $50/M = 0, ~27 points per 10× cheaper); *latency points* are the model's latency index
+   (measured where possible, otherwise estimated; 50 if unknown). Equal scores go to the cheaper model. A `null`
+   (automatic) tradeoff scores a typical request: the Auto-Chooser's medium-complexity weights, performance 0.55,
+   cost 0.30, latency 0.10 (normalised).
+
+Auto-Alias's switch threshold (`min_gain`) is in best-fit score points. Saving a tradeoff re-ranks the workspace at
+once, so a default model can move.
+
 ## Mode object (as every API returns it)
 
 ```json

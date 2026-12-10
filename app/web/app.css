@@ -147,6 +147,7 @@ body.app { background: var(--bg-primary); min-height: 100vh; }
 .fitlink { color: var(--accent); cursor: pointer; font-weight: 650; font-variant-numeric: tabular-nums; font-size: 0.82rem; }
 .fitlink:hover { text-decoration: underline; text-underline-offset: 3px; }
 .pick-sub { font-size: 0.74rem; color: var(--text-muted); line-height: 1.4; }
+.rank-basis { margin-top: 8px; font-size: 0.72rem; color: var(--text-muted); line-height: 1.4; }
 .pick-empty { padding: 18px; text-align: center; font-size: 0.86rem; color: var(--text-muted); background: var(--bg-input); border-radius: 12px; }
 .verdict { display: flex; gap: 8px; align-items: flex-start; font-size: 0.8rem; line-height: 1.45; padding: 9px 11px; border-radius: 10px; }
 .verdict svg.i { margin-top: 2px; }
