@@ -89,11 +89,11 @@ class BestFitTests(unittest.TestCase):
 
 
 class RouterTests(unittest.TestCase):
-    def test_hysteresis_compares_best_fit_scores(self):
+    def test_the_route_is_the_best_fit_with_no_switch_threshold(self):
+        # candidates arrive ranked by best-fit score; the route takes the #1 however small its lead
         cfg, by = dict(router.DEFAULTS), {"a/top": {}, "a/old": {}}
-        model, why = router._choose(cfg, ["a/top", "a/old"], {"a/top": 70.4, "a/old": 70.0}, {"model": "a/old"}, by)
-        self.assertEqual(model, "a/old")
-        self.assertIn("best-fit", why)
+        model, why = router._choose(cfg, ["a/top", "a/old"], {"model": "a/old"}, by)
+        self.assertEqual((model, why), ("a/top", "switched to the new top pick"))
 
 
 class EffectiveDefsTests(unittest.TestCase):

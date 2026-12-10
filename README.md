@@ -9,18 +9,19 @@ never holds your provider keys.
 
 **Two products, one set of Modes.** A **mode** is one set of criteria (a benchmark mix, a price limit, must-haves,
 a performance/cost/speed tradeoff). The **Auto-Chooser** (a plugin for agents) applies a mode to every LLM call;
-**Auto-Alias** (a subscription) keeps each mode's **default model**, its best fit held steady, behind a stable alias.
+**Auto-Alias** (a subscription) serves each mode's **best fit model** (its #1 fit, the model the Modes card shows) behind
+a stable alias, and the Auto-Chooser uses that same model as the mode's default.
 The app's nav follows that split:
 
 | Nav | What it holds |
 |---|---|
-| **Modes** | define modes once; tags show which criteria each product uses (Both / Auto-Chooser / Auto-Alias) |
+| **Modes** | define modes once (price limit, priorities, best fit model, performance tuning); tags show which product uses each setting (Both / Auto-Chooser) |
 | **Auto-Chooser** | **Controls** (install the plugin, pick the default mode) and **Reporting** (savings report, request log) |
-| **Auto-Alias** | every alias's default model, fallbacks and how it moves (follow best fit or pin, switch threshold), how to subscribe (webhook, config file, REST, MCP), and the history of default-model changes |
+| **Auto-Alias** | every alias's best fit model, fallbacks and pinning (follow best fit or pin), how to subscribe (webhook, config file, REST, MCP), and the history of switches |
 | **The League** | Deals, Matrix and Leaderboard: the market data both products run on |
 | **Methodology** | animated explainers of how the Auto-Chooser and Auto-Alias decide, then how scores are built, sources and glossary |
 
-* **Auto-Alias (stable alias routes):** each alias has a stable route (switches only when a model is clearly better) with ordered
+* **Auto-Alias (alias routes):** each alias routes to its mode's best fit model (switching as soon as the #1 fit changes, or pinned) with ordered
   fallbacks that respect tool calls and context length. Resolve it with `GET /v1/routes/{alias}`, download every
   route with `GET /v1/aliases/config`, or read it over MCP, then call the model with your own provider.
 * **Model Ranking API (beta):** `POST /v1/rank` with an optional prompt, conversation or task description, weights
@@ -47,12 +48,12 @@ The app's nav follows that split:
   `curl -fsSL https://<your instance>/install/hermes | sh -s -- --key mf_live_…`. Docs: [docs/HERMES.md](docs/HERMES.md).
   **How the Auto-Chooser works** is an animated six-step explainer of one decision (ask, triage, filter, weigh, stay
   or switch, direct call) on the landing page and Methodology; **How Auto-Alias works** (define a mode, the market
-  moves, rank, hold or switch, publish, apps follow) sits beside it on Methodology. Both run on the dependency-free
+  moves, rank, the best fit takes over, publish, apps follow) sits beside it on Methodology. Both run on the dependency-free
   engine in `app/web/assets/chooser-flow.js` and `.css` (`ChooserFlow.register(name, def)`); the Auto-Alias flow is
   `alias-flow.js` and `.css`. They mount into any `<div data-chooser-flow>` / `<div data-alias-flow>`, play only
   while on screen and honour reduced motion.
-* **Picks:** for each mode (budget + requirements + what matters), the top three fits, always current. An alias's
-  current route is its mode's default model.
+* **Picks:** for each mode (price limit + requirements + performance tuning), the top three fits, always current. The
+  #1 is the mode's **best fit model**: its alias's route (unless pinned) and the Auto-Chooser's default model for the mode.
 * **Matrix:** every purchasable model on one cost × capability chart with the efficiency frontier.
 * **Leaderboard:** $ per 100 points of capability, per use case.
 * **Blog & Showdown:** `/league`, public and free, both linked from the main nav. **Blog** (`/league/blog`): live-generated posts on current
@@ -140,7 +141,7 @@ The server looks for it in `$LOM_PLUGIN_DIR`, `<app>/../integrations/hermes/`, `
 ## Plans
 
 Free (unlimited aliases and API requests during the beta, 5 fallbacks) · Pro $19/mo (25 aliases, 10k API and Chooser
-requests/day, pinning and switch thresholds, 3 fallbacks, custom weights, webhooks, CSV) · Team $79/mo (shared
+requests/day, pinning, 3 fallbacks, custom weights, webhooks, CSV) · Team $79/mo (shared
 workspace, 5 seats, 100 aliases, 100k requests/day, 5 fallbacks). Limits live in
 `app/lom/plans.py`. Rationale and funnel: [docs/GTM.md](docs/GTM.md).
 

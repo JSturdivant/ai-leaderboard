@@ -1194,7 +1194,7 @@ def _snap_or_503(ws=None):
 
 def _ensure_routes(ws, snap):
     routes, _ = router.load(ws["id"])
-    if not routes:
+    if router.needs_update(routes):
         tenants.recompute(ws, snap)
     return snap
 

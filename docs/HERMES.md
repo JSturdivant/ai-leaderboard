@@ -324,8 +324,8 @@ constraints with the Chooser settings. Edit modes in the web app's **Modes** tab
 * **Constraints:** model, vendor and country lists, cost caps, and the providers the mode may use.
 * **Options:** reasoning level, sufficiency (how much performance is enough; see [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md)),
   and the minimum gain for a switch.
-* **Default model:** the alias's current route primary (its #1 pick, or the pinned model). A Hermes model alias resolves
-  to it, and an agent that does not ask the Chooser uses it.
+* **Default model:** the mode's best fit model: the alias's route primary, which always follows its #1 pick (or the
+  pinned model). A Hermes model alias resolves to it, and an agent that does not ask the Chooser uses it.
 * **Default mode (star):** the mode that applies when a request names none.
 
 The server applies the **default mode** (`chooser.default_mode`) to every `/v1/choose` call that names no `mode` or
@@ -373,8 +373,8 @@ accepted, so `/chooser mode [coding]` works as typed in the docs. A local `confi
 #### Switching modes moves the model
 
 Picking a Chooser mode (`/chooser coding`, `/chooser mode coding`, `/chooser default`, or the tool's `mode` action)
-also moves the session to **that mode's default model** (the `default model` column of `/chooser modes`: the route's
-primary or the pinned model, else the preset's top pick). The command reports which model, and the plugin sends
+also moves the session to **that mode's default model** (the `default model` column of `/chooser modes`: the mode's
+best fit model, i.e. the route's primary, or the pinned model, else the preset's top pick). The command reports which model, and the plugin sends
 `metadata.mode_changed: true` with the next call, once. The Chooser then chooses the default model outright, skipping
 the switch bar and the cache-cost math, because the user asked for it, provided it passes that request's hard filters
 (context window, tools, caps, provider, country). If it does not, or the mode has no default model, the usual rules

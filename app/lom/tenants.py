@@ -8,7 +8,7 @@ Stored settings (ws_settings.data, JSON):
    "floors":         {"Big": 0.25},                                   # sparse overlays, null = no floor
    "current_models": {"Daily": "z-ai/glm-5.3-flash"},                 # what the workspace runs today
    "webhook":        {"url": "...", "secret": "...", "legacy_token": false},
-   "routes":         {"Coding": {"mode": "auto", "pinned": null, "min_gain": 1.0, "fallbacks": 2}},   # see router.py
+   "routes":         {"Coding": {"mode": "auto", "pinned": null, "fallbacks": 2}},   # see router.py
    "approved_providers": ["openrouter", "anthropic"],   # null/absent = every provider the deployment offers
    "chooser":        {"default_mode": "Default",                        # null = the preset Default; see "Chooser modes" below
                       "modes": {"Coding": {"tradeoff": {...}, "constraints": {...}, "options": {...}}}}}
@@ -182,7 +182,8 @@ def clean(data):
     return {**data, "chooser": _clean_chooser(data), "weights": W.parse(data.get("weights"), ctx), "caps": W.parse_caps(data.get("caps"), ctx),
             "floors": W.parse_floors(data.get("floors"), ctx),
             "current_models": {a: m for a, m in (data.get("current_models") or {}).items() if a in data["alias_defs"] and m},
-            "routes": {a: r for a, r in (data.get("routes") or {}).items() if a in data["alias_defs"] and isinstance(r, dict)},
+            "routes": {a: {k: v for k, v in r.items() if k not in router.LEGACY} for a, r in (data.get("routes") or {}).items()
+                       if a in data["alias_defs"] and isinstance(r, dict)},
             "approved_providers": [i for i in data["approved_providers"] if isinstance(i, str)] if isinstance(data.get("approved_providers"), list) else None}
 
 
@@ -301,7 +302,7 @@ def set_current(ws, alias, model_id):
 
 
 def set_route(ws, alias, raw):
-    """Route controls for one alias (mode auto/pinned, switch threshold, fallback count)."""
+    """Route controls for one alias (mode auto/pinned, fallback count)."""
     data, _, _ = get_settings(ws["id"])
     if alias not in data["alias_defs"]:
         raise KeyError(alias)
@@ -457,7 +458,8 @@ def _find(names, name):
 
 
 def _default_model(name, ws, snap, routes, preset_pick=False):
-    """{model, provider, request_model, pinned} for a mode: the route primary (or pinned model), else the preset's top pick."""
+    """{model, provider, request_model, pinned} for a mode: its Best fit model (the route primary, which follows the #1
+    fit exactly), or the pinned model; for a virtual preset, the preset's top pick."""
     from . import chooser  # late import: chooser must not import tenants
     by = {m["id"]: m for m in (snap or {}).get("models", [])}
     mid, pinned = None, False
@@ -499,7 +501,7 @@ def chooser_modes(ws):
     data = clean(get_settings(ws["id"])[0])
     defs = effective_defs(data)
     routes, _ = router.load(ws["id"])
-    if not routes and snap and defs:
+    if router.needs_update(routes) and snap and defs:
         recompute(ws, snap)
         routes, _ = router.load(ws["id"])
     virtual = [n for n in cfg if n == DEFAULT_MODE and _find(defs, n) is None]
@@ -554,7 +556,7 @@ def set_chooser(ws, raw):
     ver = _put(ws["id"], data)
     db.event("chooser.updated", ws["id"], modes=sorted(parsed), default_mode=ch["default_mode"])
     if any("tradeoff" in g for g in parsed.values()):
-        recompute(ws)  # the priorities rank best fit too, so the default models can move
+        recompute(ws)  # the priorities rank best fit too, so the best fit models (and routes) can move
     return data, ver
 
 
@@ -669,7 +671,7 @@ def recompute(ws, snap=None, notify=True):
     alias_picks = picks_mod.score_workspace(snap, defs, data["current_models"])
     # which picks today's deals changed (the picks above are at deal prices; this re-scores at regular prices)
     deal_impact = deals.impact(snap, defs, alias_picks, data["current_models"])
-    router.update(ws, alias_picks, data, snap, notify, deal_impact)  # routes move with hysteresis, independently of the ranking
+    router.update(ws, alias_picks, data, snap, notify, deal_impact)  # routes follow each alias's #1 fit (or its pin)
     recs = recommend.build(snap, alias_picks, custom, deal_impact)
     prev = recommendations(ws["id"])
     same = prev is not None and {k: v for k, v in prev.items() if k != "generated_at"} == {k: v for k, v in recs.items() if k != "generated_at"}

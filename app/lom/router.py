@@ -3,12 +3,12 @@
 League of Models only says which model to use; it never forwards requests (the OpenAI-compatible gateway that did,
 with a stored OpenRouter key, has been retired, and no provider keys are stored).
 
-Agents rely on a route, not on a ranking. So the route for an alias is deliberately sticky:
+A route always serves its mode's Best fit model (the #1 fit the Modes card shows), so the alias, the Auto-Chooser's
+default model for the mode and the card never disagree:
 
-* auto   (default) follow the top pick (the best fit: inside the price limit, ranked by the best-fit score that
-         weighs fit, cost and latency by the mode's priorities), but only switch when a new model beats the current
-         one by at least `min_gain` score points (hysteresis), or when the current one stops being eligible/purchasable;
-* pinned always use one model (it is still scored, so you can see what you are missing).
+* auto   (default) the top pick: the best fit (inside the price limit, ranked by the best-fit score that weighs fit,
+         cost and latency by the mode's priorities), switching as soon as the #1 changes (there is no switch threshold);
+* pinned always use one model, an explicit override (it is still scored, so you can see what you are missing).
 
 Each route carries ordered fallbacks: the next-best distinct models, for the caller to try in order; resolving a
 route with needs (tool use, context) skips models that cannot serve them.
@@ -23,15 +23,16 @@ import time
 
 from . import db, plans
 
-DEFAULTS = {"mode": "auto", "pinned": None, "min_gain": 1.0, "fallbacks": 2}
-MAX_MIN_GAIN = 20
+DEFAULTS = {"mode": "auto", "pinned": None, "fallbacks": 2}
+LEGACY = ("min_gain",)        # the retired switch threshold: ignored when sent, dropped from stored configs
 POOL = 8                      # distinct candidates kept per route (route + fallbacks + spares for request filtering)
 TTL = 300                     # seconds a client may cache a resolved route
 
 
 # ── per-alias route configuration ────────────────────────────────────────────────────
 def parse_config(raw, ws=None):
-    """Validate a route config from the API. Raises ValueError; plans.Upgrade for gated controls."""
+    """Validate a route config from the API. Raises ValueError; plans.Upgrade for gated controls. A legacy
+    `min_gain` (the retired switch threshold) is ignored."""
     if not isinstance(raw, dict):
         raise ValueError("expected an object")
     out = dict(DEFAULTS)
@@ -44,16 +45,12 @@ def parse_config(raw, ws=None):
         if "/" not in pinned:
             raise ValueError("pin a model id like vendor/model")
         out["pinned"] = pinned
-    gain = raw.get("min_gain", DEFAULTS["min_gain"])
-    if not isinstance(gain, (int, float)) or isinstance(gain, bool) or not 0 <= gain <= MAX_MIN_GAIN:
-        raise ValueError(f"min_gain must be 0-{MAX_MIN_GAIN} best-fit score points")
-    out["min_gain"] = float(gain)
     fb = raw.get("fallbacks", DEFAULTS["fallbacks"])
     if not isinstance(fb, int) or isinstance(fb, bool) or not 0 <= fb <= 5:
         raise ValueError("fallbacks must be 0-5")
     out["fallbacks"] = fb
     if ws is not None:
-        if (mode == "pinned" or out["min_gain"] != DEFAULTS["min_gain"]) and not plans.allows(ws, "routing_controls"):
+        if mode == "pinned" and not plans.allows(ws, "routing_controls"):
             plans.require(ws, "routing_controls")
         lim = plans.limit(ws, "fallbacks")
         if lim is not None and fb > lim:
@@ -63,9 +60,9 @@ def parse_config(raw, ws=None):
 
 def effective_config(ws, raw):
     """A stored config clamped to what the plan allows today (a downgrade must not break routing)."""
-    cfg = {**DEFAULTS, **(raw or {})}
+    cfg = {**DEFAULTS, **{k: v for k, v in (raw or {}).items() if k not in LEGACY}}
     if not plans.allows(ws, "routing_controls"):
-        cfg.update(mode="auto", pinned=None, min_gain=DEFAULTS["min_gain"])
+        cfg.update(mode="auto", pinned=None)
     lim = plans.limit(ws, "fallbacks")
     if lim is not None:
         cfg["fallbacks"] = min(cfg["fallbacks"], lim)
@@ -76,6 +73,12 @@ def effective_config(ws, raw):
 def load(wsid):
     r = db.one("SELECT data, version, updated_at FROM ws_routes WHERE workspace_id=?", wsid)
     return (json.loads(r["data"]), r["version"]) if r else ({}, 0)
+
+
+def needs_update(routes):
+    """True when routes must be recomputed before serving: none yet, or written under the retired switch threshold
+    (a route from then can still be holding a model that is no longer the best fit)."""
+    return not routes or any(isinstance(r, dict) and "min_gain" in r for r in routes.values())
 
 
 def _distinct(p, by):
@@ -89,8 +92,8 @@ def _distinct(p, by):
     return out
 
 
-def _choose(cfg, cands, score_of, old, by):
-    """(model, reason). score_of: {model: best-fit score} (picks made before scores existed carry only fits)."""
+def _choose(cfg, cands, old, by):
+    """(model, reason): the pinned model, else the top pick (the mode's Best fit model)."""
     if cfg["mode"] == "pinned":
         if cfg["pinned"] in by:
             return cfg["pinned"], "pinned"
@@ -101,10 +104,6 @@ def _choose(cfg, cands, score_of, old, by):
         return None, "no eligible model with enough benchmark data"
     top = cands[0]
     cur = (old or {}).get("model")
-    if cur and cur != top and cur in score_of and score_of[cur] is not None and cur in cands:
-        gain = (score_of[top] or 0) - score_of[cur]
-        if gain < cfg["min_gain"]:
-            return cur, f"holding: the top pick is only +{gain:.1f} best-fit points (switch threshold {cfg['min_gain']:g})"
     if cur and cur != top:
         return top, "switched to the new top pick" if cur in by else "previous model left the market; switched to the top pick"
     return top, "top pick"
@@ -130,14 +129,14 @@ def update(ws, alias_picks, data, snap, notify=True, deal_impact=None):
         cands = _distinct(p, by)
         old = prev.get(alias) or {}
         score_of = p.get("score_of") or p.get("fit_of") or {}
-        model, reason = _choose(cfg, cands, score_of, old, by)
+        model, reason = _choose(cfg, cands, old, by)
         deal = (((deal_impact or {}).get(alias) or {}).get("driven") or {}).get(model) if cfg["mode"] == "auto" else None
         if deal:
             d = deal["deal"]
             reason += f" (on a deal: {d['pct']:g}% off via {d['provider']}" + (f" until {d['ends']}" if d.get("ends") else "") + ")"
         fallbacks = [c for c in cands if c != model][:cfg["fallbacks"]]
         out[alias] = {
-            "model": model, "reason": reason, "mode": cfg["mode"], "pinned": cfg["pinned"], "min_gain": cfg["min_gain"],
+            "model": model, "reason": reason, "mode": cfg["mode"], "pinned": cfg["pinned"],
             "fit": (p.get("fit_of") or {}).get(model), "top_pick": cands[0] if cands else None,
             "since": old.get("since") if old.get("model") == model and old.get("since") else now,
             "fallbacks": fallbacks, "pool": [c for c in cands if c != model][:POOL],

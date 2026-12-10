@@ -48,7 +48,7 @@ def score_alias(rows, alias_def, cats, scaled, sc_cfg, current_id=None, keep_ran
     """rows: model rows (snapshot['models'] or the build's rows). Returns (fits, picks).
 
     Best fit, in two steps: the price limit (cap and floor) and the requirements are a hard filter; the models that
-    pass are ranked by the best-fit score, the alias's fit (its "what matters" weights), cost and latency weighted by
+    pass are ranked by the best-fit score, the alias's fit (its performance tuning weights), cost and latency weighted by
     its priorities (`tradeoff`; none = automatic, see scoring.AUTO_PRIORITIES).
 
     fits:  {model id: (fit | None, share)}

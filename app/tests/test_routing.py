@@ -1,10 +1,12 @@
-"""Alias routes: sticky routes, pinning, fallbacks and request filtering; the retired gateway answers 410 and holds no keys."""
+"""Alias routes: best-fit routes, pinning, fallbacks and request filtering; the retired gateway answers 410 and holds no keys."""
 
+import json
 import sqlite3
 import time
 import unittest
 
 from lom import db, plans, router, tenants
+from lom import picks as picks_mod
 from tests import helpers
 from tests.test_server import Client, ServerCase
 
@@ -20,28 +22,33 @@ class ChooseTests(unittest.TestCase):
     CFG = dict(router.DEFAULTS)
 
     def test_first_route_is_the_top_pick(self):
-        self.assertEqual(router._choose(self.CFG, ["a/top", "a/old"], {"a/top": 80, "a/old": 70}, {}, self.BY), ("a/top", "top pick"))
+        self.assertEqual(router._choose(self.CFG, ["a/top", "a/old"], {}, self.BY), ("a/top", "top pick"))
 
-    def test_hysteresis_holds_a_route_until_the_gain_is_worth_a_switch(self):
-        model, why = router._choose(self.CFG, ["a/top", "a/old"], {"a/top": 80.5, "a/old": 80.0}, {"model": "a/old"}, self.BY)
-        self.assertEqual(model, "a/old")
-        self.assertIn("holding", why)
-        model, why = router._choose(self.CFG, ["a/top", "a/old"], {"a/top": 81.5, "a/old": 80.0}, {"model": "a/old"}, self.BY)
+    def test_a_route_follows_the_best_fit_however_small_the_gain(self):
+        # no switch threshold: the route is always the mode's #1 fit, so the alias, the Auto-Chooser's default model and
+        # the Modes card's Best fit model agree
+        model, why = router._choose(self.CFG, ["a/top", "a/old"], {"model": "a/old"}, self.BY)
         self.assertEqual((model, why), ("a/top", "switched to the new top pick"))
+        self.assertEqual(router._choose(self.CFG, ["a/top", "a/old"], {"model": "a/top"}, self.BY), ("a/top", "top pick"))
 
     def test_a_route_that_is_no_longer_eligible_switches_immediately(self):
-        model, _ = router._choose(self.CFG, ["a/top", "a/third"], {"a/top": 80, "a/third": 79.9}, {"model": "a/old"}, self.BY)
+        model, _ = router._choose(self.CFG, ["a/top", "a/third"], {"model": "a/old"}, self.BY)
         self.assertEqual(model, "a/top")
 
     def test_pinned_routes_and_their_safety_net(self):
         cfg = {**self.CFG, "mode": "pinned", "pinned": "a/third"}
-        self.assertEqual(router._choose(cfg, ["a/top"], {"a/top": 80}, {}, self.BY), ("a/third", "pinned"))
-        model, why = router._choose({**cfg, "pinned": "gone/model"}, ["a/top"], {"a/top": 80}, {}, self.BY)
+        self.assertEqual(router._choose(cfg, ["a/top"], {}, self.BY), ("a/third", "pinned"))
+        model, why = router._choose({**cfg, "pinned": "gone/model"}, ["a/top"], {}, self.BY)
         self.assertEqual(model, "a/top")
         self.assertIn("not purchasable", why)
 
     def test_no_candidates(self):
-        self.assertEqual(router._choose(self.CFG, [], {}, {}, self.BY)[0], None)
+        self.assertEqual(router._choose(self.CFG, [], {}, self.BY)[0], None)
+
+    def test_routes_from_the_switch_threshold_era_are_recomputed(self):
+        self.assertTrue(router.needs_update({}))
+        self.assertTrue(router.needs_update({"Coding": {"model": "a/old", "min_gain": 1.0}}))
+        self.assertFalse(router.needs_update({"Coding": {"model": "a/top"}}))
 
 
 class ChainTests(unittest.TestCase):
@@ -60,8 +67,10 @@ class ChainTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_validation(self):
         self.assertEqual(router.parse_config({}), router.DEFAULTS)
-        self.assertEqual(router.parse_config({"mode": "pinned", "pinned": "a/b", "min_gain": 3, "fallbacks": 4})["pinned"], "a/b")
-        for bad in ({"mode": "x"}, {"mode": "pinned"}, {"min_gain": -1}, {"min_gain": 50}, {"fallbacks": 9}, {"fallbacks": True}, []):
+        self.assertEqual(router.parse_config({"mode": "pinned", "pinned": "a/b", "fallbacks": 4})["pinned"], "a/b")
+        # the retired switch threshold is ignored, not an error, so older clients keep working
+        self.assertEqual(router.parse_config({"min_gain": 3}), router.DEFAULTS)
+        for bad in ({"mode": "x"}, {"mode": "pinned"}, {"fallbacks": 9}, {"fallbacks": True}, []):
             with self.assertRaises(ValueError, msg=bad):
                 router.parse_config(bad)
 
@@ -75,7 +84,7 @@ class ConfigTests(unittest.TestCase):
         router.parse_config({"mode": "pinned", "pinned": "a/b", "fallbacks": 3}, pro)
         # a downgrade clamps stored controls instead of breaking the route
         eff = router.effective_config(free, {"mode": "pinned", "pinned": "a/b", "min_gain": 5, "fallbacks": 3})
-        self.assertEqual((eff["mode"], eff["min_gain"], eff["fallbacks"]), ("auto", 1.0, 3))
+        self.assertEqual(eff, {"mode": "auto", "pinned": None, "fallbacks": 3})
 
 
 class RouteStateTests(unittest.TestCase):
@@ -97,6 +106,31 @@ class RouteStateTests(unittest.TestCase):
         self.assertEqual((r["model"], r["reason"], r["fallbacks"]), ("acme/gamma-2", "pinned", ["acme/alpha-1"]))
         hist = [h for h in tenants.history(self.ws) if h["kind"] == "route"]
         self.assertEqual((hist[0]["from_model"], hist[0]["to_model"]), ("acme/alpha-1", "acme/gamma-2"))
+
+    def test_every_mode_default_model_is_its_best_fit(self):
+        # the model the Modes card shows as Best fit model (the #1 of the picks) is the alias route and the Auto-Chooser's
+        # default model for the mode, for every mode
+        tenants.recompute(self.ws)
+        defs = tenants.effective_defs(tenants.clean(tenants.get_settings("ws_r")[0]))
+        picks = picks_mod.score_workspace(tenants.view_for(self.ws), defs)
+        routes = router.load("ws_r")[0]
+        for m in tenants.chooser_modes(self.ws)[1]:
+            if m["source"] != "workspace":
+                continue
+            best = (picks[m["name"]]["shortlist"] or [None])[0]
+            self.assertEqual(routes[m["name"]]["model"], best, m["name"])
+            self.assertEqual((m["default_model"] or {}).get("model"), best, m["name"])
+
+    def test_a_route_held_under_the_old_switch_threshold_moves_to_the_best_fit(self):
+        tenants.recompute(self.ws)
+        routes, _ = router.load("ws_r")
+        routes["Cheap"].update(model="acme/gamma-2", min_gain=1.0, reason="holding: the top pick is only +0.5 fit (switch threshold 1)")
+        db.run("UPDATE ws_routes SET data=? WHERE workspace_id='ws_r'", json.dumps(routes))
+        dm = next(m for m in tenants.chooser_modes(self.ws)[1] if m["name"] == "Cheap")["default_model"]
+        self.assertEqual(dm["model"], "acme/alpha-1")
+        r = router.load("ws_r")[0]["Cheap"]
+        self.assertEqual(r["model"], "acme/alpha-1")
+        self.assertNotIn("min_gain", r)
 
     def test_resolve_and_request_constraints(self):
         tenants.recompute(self.ws)

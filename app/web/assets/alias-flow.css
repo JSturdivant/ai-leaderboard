@@ -34,9 +34,8 @@
 .af-fit { display: flex; align-items: center; }
 .cf-m small.new { color: var(--good); }
 
-/* 4 · hold or switch */
-.af-s-hold .cf-verdict { align-self: end; padding-bottom: 6px; }
-.af-tick-l { color: var(--text-muted); }
+/* 4 · the best fit takes over */
+.af-s-switch .cf-verdict { align-self: end; padding-bottom: 6px; }
 
 /* 5 · publish */
 .af-s-pub { grid-template-columns: 1.1fr 1fr; align-items: start; }

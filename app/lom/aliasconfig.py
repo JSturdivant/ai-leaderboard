@@ -1,7 +1,7 @@
 """The alias config: one downloadable document mapping every alias in a workspace to the model it uses right now.
 
 Served by GET /v1/aliases/config (JSON or dotenv) and by the MCP server's tools and resources. It is built from the
-live routes (sticky, see router.py), so every agent that loads it gets the same model per alias, plus the
+live routes (each alias's Best fit model, or its pin; see router.py), so every agent that loads it gets the same model per alias, plus the
 fallbacks, cost and capability of each model and the alias's requirements.
 """
 
@@ -23,7 +23,7 @@ def _iso(ts):
 def build(ws, snap, base_url="", only=None):
     """{alias: entry} for the workspace (or only the named aliases, any case), with version, etag and timestamps."""
     routes, ver = router.load(ws["id"])
-    if not routes:
+    if router.needs_update(routes):
         tenants.recompute(ws, snap)
         routes, ver = router.load(ws["id"])
     want = {a.lower() for a in only} if only else None

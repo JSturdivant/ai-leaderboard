@@ -1,4 +1,4 @@
-// "How Auto-Alias works": an animated, six-step explainer of how a mode's default model is kept current and published.
+// "How Auto-Alias works": an animated, six-step explainer of how a mode's best fit model is kept current and published.
 // Registers with the shared engine in assets/chooser-flow.js (load this after it) and mounts into every
 // [data-alias-flow] element (app Methodology, the Auto-Alias page). Same behaviour as the Auto-Chooser flow: it plays
 // only while on screen, and with prefers-reduced-motion each step shows its finished state.
@@ -10,8 +10,8 @@
     const icon = F.icon;
     const code = (lines) => lines.map((l) => `<span class="cf-ln">${l}</span>`).join("");
 
-    // ── the example: the Coding mode's default model moves from Atlas Pro to a new, cheaper, better Quill Coder 2 ──
-    const THRESHOLD = 1.0, GAIN = 2.6, GAUGE_MAX = 4;          // fit points
+    // ── the example: the Coding mode's best fit model moves from Atlas Pro to a new, cheaper, better Quill Coder 2 ──
+    const GAIN = 2.6;                                          // fit points
     const RANKED = [                                           // order before the refresh, then by fit
         { name: "Atlas Pro", tag: "today", cls: "cur", fit: 86.0, price: "$2.40" },
         { name: "Kestrel 70B", fit: 81.2, price: "$0.60" },
@@ -27,10 +27,10 @@
           text: "Every refresh pulls live prices from the providers you approve and scores from nine evaluators. A new model or a price cut can change the answer." },
         { title: "It ranks every model", dur: 8000, scene: sceneRank,
           text: "Models over the price limit or missing a must-have drop out. The rest get a fit score: every benchmark weighted by your mix." },
-        { title: "Hold or switch", dur: 7600, scene: sceneHold,
-          text: "The default model is sticky: it moves only when the top pick beats it by more than your switch threshold, so noise never churns your apps." },
+        { title: "The best fit takes over", dur: 7600, scene: sceneSwitch,
+          text: "The mode's best fit model is its #1 fit. When a new model takes #1, the alias and the Auto-Chooser's default move to it at once, unless you pinned a model." },
         { title: "It publishes the change", dur: 7400, scene: scenePublish,
-          text: "The new default goes live with ordered fallbacks, lands in your history and reaches your webhook as a signed route.changed event." },
+          text: "The new best fit goes live with ordered fallbacks, lands in your history and reaches your webhook as a signed route.changed event." },
         { title: "Your apps follow", dur: 7600, scene: sceneFollow,
           text: "Apps subscribe by webhook, config file, REST or MCP, and call the provider with their own keys. League of Models never sees the traffic." },
     ];
@@ -39,7 +39,7 @@
         const mix = [["Coding", 50, "#7c5cff"], ["Agentic", 30, "#5b8cff"], ["Reasoning", 20, "#22d3ee"]];
         el.innerHTML = `<div class="cf-s af-s-mode">
             <div class="cf-box cf-tri cf-a" data-k="mode"><div class="cf-box-h">${icon("target")}Mode · Coding</div>
-                <div class="cf-tri-row cf-a" data-k="mix"><span>What matters</span><div><div class="cf-stack">${mix.map(([, , c]) => `<i style="background:${c}"></i>`).join("")}</div>
+                <div class="cf-tri-row cf-a" data-k="mix"><span>Performance tuning</span><div><div class="cf-stack">${mix.map(([, , c]) => `<i style="background:${c}"></i>`).join("")}</div>
                     <div class="cf-legend">${mix.map(([n, p, c]) => `<span style="--c:${c}">${n} ${p}%</span>`).join("")}</div></div></div>
                 <div class="cf-tri-row cf-a" data-k="cap"><span>Price limit</span><div class="cf-v"><span class="cf-chip">≤ $3.00 per M tokens</span></div></div>
                 <div class="cf-tri-row cf-a" data-k="needs"><span>Must have</span><div class="cf-v"><span class="cf-chip ok">${icon("check")}Tool calls</span><span class="cf-chip ok">${icon("check")}128k context</span></div></div></div>
@@ -48,7 +48,7 @@
                     `<span class="c"># your app reads the alias, not a model ID</span>`,
                     `<span class="k">LOM_ALIAS_CODING</span>=<span class="s">atlas-pro</span>`,
                     `<span class="k">LOM_ALIAS_CODING_FALLBACKS</span>=<span class="s">kestrel-70b</span>`])}</pre></div>
-                <div class="af-today cf-a" data-k="today"><span class="cf-lbl">Default model today</span><b>Atlas Pro</b><span>fit 86.0 · $2.40 / M · for 41 days</span></div></div></div>`;
+                <div class="af-today cf-a" data-k="today"><span class="cf-lbl">Best fit model today</span><b>Atlas Pro</b><span>fit 86.0 · $2.40 / M · for 41 days</span></div></div></div>`;
         T.pipe("mode");
         T.at(0, () => T.on("mode"));
         T.at(500, () => { T.on("mix"); el.querySelectorAll(".cf-stack i").forEach((b, i) => { b.style.width = mix[i][1] + "%"; }); });
@@ -121,17 +121,14 @@
         T.at(6000, () => T.on("capn"));
     }
 
-    function sceneHold(el, T) {
-        const at = (v) => (v / GAUGE_MAX) * 100;
-        el.innerHTML = `<div class="cf-s cf-s-switch af-s-hold">
+    function sceneSwitch(el, T) {
+        el.innerHTML = `<div class="cf-s cf-s-switch af-s-switch">
             <div class="cf-box cf-opt cf-a" data-k="cur"><h4><span class="cf-chip muted">Today</span>Atlas Pro</h4><ul>
                 <li class="cf-a" data-k="c1">Fit for Coding<b>86.0</b></li><li class="cf-a" data-k="c2">Price<b>$2.40 / M</b></li></ul></div>
-            <div class="cf-box cf-opt cf-a" data-k="new"><h4><span class="cf-chip">Top pick</span>Quill Coder 2</h4><ul>
+            <div class="cf-box cf-opt cf-a" data-k="new"><h4><span class="cf-chip">New #1 fit</span>Quill Coder 2</h4><ul>
                 <li class="cf-a" data-k="n1">Fit for Coding<b>88.6</b></li><li class="cf-a hl" data-k="n2">Price, on a deal<b>$1.20 / M</b></li></ul></div>
             <div class="cf-verdict">
-                <div class="cf-a" data-k="gauge"><div class="cf-gauge-l"><span>Fit gain over today's model</span><b data-k="gain">+0.0</b></div>
-                    <div class="cf-gauge"><i data-k="fill"></i><span class="cf-tick" style="left:${at(THRESHOLD)}%"><span>switch threshold ${THRESHOLD.toFixed(1)}</span></span>
-                        <span class="cf-tick faint cf-hide-sm" style="left:${at(0.4)}%"><span class="af-tick-l">+0.4 would hold</span></span></div></div>
+                <div class="cf-a" data-k="gauge"><div class="cf-gauge-l"><span>Fit ahead of today's model</span><b data-k="gain">+0.0</b></div></div>
                 <div class="cf-stamp cf-a" data-k="stamp"><span class="cf-big">${icon("check")}Switch · Coding → Quill Coder 2</span><span class="cf-chip">Better and half the price</span></div></div></div>`;
         T.pipe("think");
         T.at(0, () => T.on("cur"));
@@ -139,9 +136,8 @@
         T.at(700, () => T.on("c1")); T.at(1000, () => T.on("c2"));
         T.at(1400, () => T.on("n1")); T.at(1700, () => T.on("n2"));
         T.at(2400, () => T.on("gauge"));
-        T.at(2700, () => { T.q("fill").style.width = at(GAIN) + "%"; });
         T.count(2700, T.q("gain"), 0, GAIN, 900, (v) => "+" + v.toFixed(1));
-        T.at(4100, () => T.on("stamp"));
+        T.at(3900, () => T.on("stamp"));
     }
 
     function scenePublish(el, T) {
@@ -188,9 +184,9 @@
     }
 
     F.register("alias", {
-        selector: "[data-alias-flow]", label: "How Auto-Alias keeps a mode's default model current, step by step", steps: STEPS, cls: "af",
+        selector: "[data-alias-flow]", label: "How Auto-Alias keeps a mode's best fit model current, step by step", steps: STEPS, cls: "af",
         nodes: [{ k: "market", icon: "chart", label: "Market data" }, { k: "alias", icon: "route", label: "Auto-Alias", hub: true }, { k: "apps", icon: "terminal", label: "Your apps" }],
-        links: [{ k: "feed", tag: "every refresh" }, { k: "pub", tag: "default model" }],
+        links: [{ k: "feed", tag: "every refresh" }, { k: "pub", tag: "best fit model" }],
         arc: null,
         states: {
             mode: { on: ["alias"] },

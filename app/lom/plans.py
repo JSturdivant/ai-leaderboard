@@ -17,7 +17,7 @@ PLANS = {
         # TEMPORARY (with the limits above): routing controls and webhooks are open on Free so nothing blocks saving a mode.
         "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
                      "pick_history": True, "team": False, "priority_support": False, "audit_export": False},
-        "highlights": ["Live price × benchmark matrix", "Unlimited model aliases", "Stable routes + fallbacks per alias",
+        "highlights": ["Live price × benchmark matrix", "Unlimited model aliases", "Best-fit routes + fallbacks per alias",
                        "Unlimited API and Chooser requests", "Custom weights, CSV export, full history"],
     },
     "pro": {
@@ -27,7 +27,7 @@ PLANS = {
                    "members": 1, "history_days": 90},
         "features": {"routing_controls": True, "custom_weights": True, "custom_aliases": True, "webhooks": True, "csv_export": True,
                      "pick_history": True, "team": False, "priority_support": False, "audit_export": False},
-        "highlights": ["Everything in Free", "Up to 25 aliases", "Pin models, set switch thresholds, 3 fallbacks",
+        "highlights": ["Everything in Free", "Up to 25 aliases", "Pin models, 3 fallbacks",
                        "Tune every benchmark weight", "Webhooks when a route changes",
                        "10k API and Chooser requests / day", "CSV · 90-day history"],
     },
@@ -56,7 +56,7 @@ PLANS = {
 
 PAID = ("pro", "team")
 FEATURE_LABELS = {
-    "routing_controls": "Route pinning & switch thresholds", "custom_weights": "Custom fit weights", "custom_aliases": "Custom aliases", "webhooks": "Pick-change webhooks",
+    "routing_controls": "Route pinning", "custom_weights": "Custom fit weights", "custom_aliases": "Custom aliases", "webhooks": "Pick-change webhooks",
     "csv_export": "CSV export", "pick_history": "Pick history", "team": "Team workspace",
     "priority_support": "Priority support", "audit_export": "Audit log export (CSV / JSON)",
 }

@@ -18,8 +18,9 @@
     `exclude_countries`, `max_cost_per_request` (USD), `providers` (subset of the workspace's approved providers).
   * `options`: `reasoning_effort` (`auto`|`off`|level), `max_reasoning_effort`, `min_switch_gain`, `sufficiency`
     (`auto` | `off` | number 0–1 strictness; see the algorithm doc).
-* **Default model** of a mode = the alias's current route primary (the #1 pick, or the pinned model). It is what a
-  Hermes model alias resolves to, and what an agent uses when it does not ask the Chooser.
+* **Default model** of a mode = its **best fit model**: the alias's route primary, which always follows the #1 pick (the
+  model the Modes card shows as Best fit model; there is no switch threshold), or the pinned model. It is what a Hermes
+  model alias resolves to, and what an agent uses when it does not ask the Chooser.
 * **Default mode**: `chooser.default_mode` (a mode name) applies to every `/v1/choose` call that names no mode.
   Built-in preset **`Default`** (new in `config.json` `aliases`, first in `starter_aliases`): a balanced
   coding / reasoning / chat mix. A workspace without a `Default` alias still lists the preset (`source: "preset"`);
@@ -41,21 +42,21 @@
 Preset defaults for `tradeoff` live in `config.json` (`aliases.<name>.tradeoff`). Removing an alias drops its mode;
 if it was the default mode, `default_mode` falls back to `Default`.
 
-**Best fit uses the tradeoff too.** A mode's best fit (the picks on its card, `/v1/recommendations`, and the
-Auto-Alias default model) is chosen in two steps:
+**Best fit uses the tradeoff too.** A mode's best fit model (the hero of its card, `/v1/recommendations`, the
+Auto-Alias route and the Auto-Chooser's default model for the mode) is chosen in two steps:
 
 1. **Price limit, a binary filter.** Models over the price limit (`max_cost`), under the floor, or missing a
    requirement are never ranked.
 2. **Priorities, the best mix.** Each model left gets a best-fit score:
    `performance × fit + cost × cost points + speed × latency points`, with the tradeoff's weights. *Fit* is the
-   0–100 score from the mode's "what matters" weights; *cost points* put blended $/M on a fixed log scale
+   0–100 score from the mode's performance tuning weights; *cost points* put blended $/M on a fixed log scale
    ($0.01/M or free = 100, $50/M = 0, ~27 points per 10× cheaper); *latency points* are the model's latency index
    (measured where possible, otherwise estimated; 50 if unknown). Equal scores go to the cheaper model. A `null`
    (automatic) tradeoff scores a typical request: the Auto-Chooser's medium-complexity weights, performance 0.55,
    cost 0.30, latency 0.10 (normalised).
 
-Auto-Alias's switch threshold (`min_gain`) is in best-fit score points. Saving a tradeoff re-ranks the workspace at
-once, so a default model can move.
+There is no switch threshold: an unpinned alias serves the #1 as soon as it changes. Saving a tradeoff re-ranks the
+workspace at once, so a best fit model (and its alias) can move.
 
 ## Mode object (as every API returns it)
 
