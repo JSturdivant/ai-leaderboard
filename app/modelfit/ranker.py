@@ -789,14 +789,32 @@ def _thinker(think, m):
     return lambda c: think(m, c)
 
 
+def _find_model(snapshot, model_id):
+    return next((x for x in snapshot["models"] if x["id"] == model_id), None) or \
+        next((x for x in snapshot["models"] if x["base"] == model_id.split(":")[0]), None)
+
+
+def performance_of(snapshot, model_id, mix, cover_mix=None):
+    """Benchmark performance (0-100) of one model on a performance mix, scored exactly as rank() scores a candidate
+    (cover_mix: the mode's prior, when the mix is a blend). None if the model is unknown or lacks the data."""
+    m = _find_model(snapshot, model_id) if model_id and mix else None
+    if m is None:
+        return None
+    cat = {d: (m["scores"].get(d) or {}).get("s") for d in DIMENSIONS}
+    priors = (snapshot["config"].get("scoring") or {}).get("priors")
+    if cover_mix:
+        _, share = sc.fit_score(cat, cover_mix, 0.0)
+        return sc.fit_score(cat, mix, 0.0, priors)[0] if share >= 0.5 else None
+    return sc.fit_score(cat, mix, 0.5, priors)[0]
+
+
 def quote(snapshot, req, tri, model_id, warm=False):
     """Price one model for this request regardless of filters (a baseline, e.g. the agent's configured default model).
 
     warm=True prices it with the conversation's warm prompt cache, as if it served the last turn. None if the model is
     unknown or has no price.
     """
-    m = next((x for x in snapshot["models"] if x["id"] == model_id), None) or \
-        next((x for x in snapshot["models"] if x["base"] == model_id.split(":")[0]), None)
+    m = _find_model(snapshot, model_id)
     if m is None:
         return None
     plan = conversation_plan({**req, "current_model": m["id"]}, tri, snapshot["config"].get("cache") or {}, snapshot)

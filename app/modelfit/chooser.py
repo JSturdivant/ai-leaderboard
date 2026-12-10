@@ -760,9 +760,16 @@ def choose(snapshot, req, ctx):
         r = recommend_reasoning(idx.get(model_id), q["via"], tri, ctx, answer_tokens, (q["prices_per_m"] or {}).get("output"))
         return q["estimated_request_usd"], q["horizon_usd"], r
     inc_req, inc_h, inc_r = baseline(inc_quote, inc_id)
+    fit = out["fit"]
+    cover = fit["prior_mix"] if fit.get("mix_basis") == "blend" else None
+
+    def perf(model_id):
+        """Benchmark performance of a baseline model on this request's mix (same scale as the chosen model's)."""
+        return ranker.performance_of(snapshot, model_id, fit["blended_mix"], cover)
     if inc_id:
         resp["incumbent"] = {"model": inc_id, "eligible": cur is not None, "excluded_reason": excluded_reason,
                              "score": cur["score"] if cur else None,
+                             "performance": cur["performance"]["score"] if cur else perf(inc_id),
                              "expected_request_usd": inc_req, "expected_horizon_usd": inc_h,
                              "reasoning_effort": (inc_r or {}).get("effort"),
                              "provider": inc_quote["via"] if inc_quote else None,
@@ -779,11 +786,12 @@ def choose(snapshot, req, ctx):
     if chosen and default:
         if default == inc_id and inc_quote:
             dq = inc_quote
-        else:
-            dq = ranker.quote(view, req, tri, default) or ranker.quote(snapshot, req, tri, default)
+        else:  # priced as if it had served the session all along: its prompt cache would be warm too
+            dq = ranker.quote(view, req, tri, default, warm=True) or ranker.quote(snapshot, req, tri, default, warm=True)
         if dq:
             d_req, d_h, d_r = baseline(dq, default)
             resp["default"] = {"model": default, "expected_request_usd": d_req, "expected_horizon_usd": d_h,
+                               "performance": resp["incumbent"]["performance"] if default == inc_id else perf(default),
                                "reasoning_effort": (d_r or {}).get("effort"), "provider": dq["via"],
                                "prices_per_m": dq["prices_per_m"]}
             savings["vs_default"] = _savings(d_req, d_h, req_usd, h_usd)

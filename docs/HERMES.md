@@ -455,11 +455,11 @@ field is optional. `POST /v1/select`, the original name, is an alias.
   "reasoning": {"supported": true, "effort": "low", "effort_requested": "low", "levels": ["minimal", "low", "medium", "high"],
                 "source": "auto", "reason": "medium complexity; inside a tool loop", "expected_tokens": 150,
                 "expected_usd": 0.0006, "parameters": {"reasoning": {"effort": "low"}}},
-  "incumbent": {"model": "anthropic/claude-opus-5.5", "eligible": true, "excluded_reason": null, "score": 63.12,
+  "incumbent": {"model": "anthropic/claude-opus-5.5", "eligible": true, "excluded_reason": null, "score": 63.12, "performance": 92.4,
                 "expected_request_usd": 0.021644, "expected_horizon_usd": 0.133258, "reasoning_effort": "low", "provider": "openrouter",
                 "prices_per_m": {"input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_write": 6.25},
                 "cache": {"warm": true, "cached_tokens": 3200, "expires_in_seconds": 260}},
-  "default": {"model": "anthropic/claude-opus-5.5", "expected_request_usd": 0.021644, "expected_horizon_usd": 0.133258,
+  "default": {"model": "anthropic/claude-opus-5.5", "expected_request_usd": 0.021644, "expected_horizon_usd": 0.133258, "performance": 92.4,
               "reasoning_effort": "low", "provider": "openrouter", "prices_per_m": {"input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_write": 6.25}},
   "savings": {
     "vs_incumbent": {"request_usd": 0.015237, "horizon_usd": 0.108628, "percent": 81.5},
@@ -495,8 +495,8 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `upstream` | The host behind an aggregator that was priced cheapest, e.g. the OpenRouter endpoint provider. Use it with `pin_upstream`. |
 | `reasoning` | The reasoning level for this model and provider, or `{"supported": false}`. See [Reasoning levels](#reasoning-levels). |
 | `cost` | The expected cost of this call and of `horizon_turns` turns, with token and USD breakdown (thinking tokens under `reasoning`) and the $/M prices used. Cached input is priced at the provider's cache-read rate when the cache is warm. |
-| `incumbent` | The incumbent priced for this call, including whether its cache is warm, and whether it passes the constraints (`eligible`, `excluded_reason`). |
-| `default` | The default model priced for this call, when it differs from the incumbent or is the baseline. Baselines that reason are priced at the same level. |
+| `incumbent` | The incumbent priced for this call, including whether its cache is warm, and whether it passes the constraints (`eligible`, `excluded_reason`). `performance` is its benchmark score on this request's mix, on the same scale as `fit.sufficiency.chosen_performance` (`null` without the data). |
+| `default` | The default model priced for this call, as if it had served the session all along (its prompt cache is warm when the session's is), with `performance` as for `incumbent`. Baselines that reason are priced at the same level. |
 | `profile` | `null`, or the profile applied: `{"name", "source": "picks", "applied": {...}}` lists what the alias set. |
 | `savings.vs_incumbent` / `vs_default` | Expected savings for this call and over the horizon: baseline minus chosen. Negative means the chosen model costs more because it is better enough to be worth it under your weights. |
 | `savings.switching_cost_usd` | What leaving a warm cache costs on the first turn: the new model's cold price minus what it would cost with the same prefix cached. Already included in `cost` and the savings. |
@@ -529,6 +529,7 @@ curl -s https://modelfit.ai/v1/choose \
 |---|---|---|
 | `GET /v1/choose/modes` | API key (the beta key sees the presets only) | The workspace's modes and default mode: `{"object": "list", "default_mode", "data": [mode…], "poll_seconds": 900, "client": {…}}`. Sends an `ETag`; answers `304` to a matching `If-None-Match`. The plugin polls it. |
 | `POST /v1/choose/modes` | Workspace key (the beta key gets `403`) | Save a mode from an agent: `{"name", "note"?, "base"?, "performance"?, "tradeoff"?, "constraints"?, "options"?, "overwrite"?}`. `base` copies an existing mode first. Creates the alias if it is new (plan limits apply). Returns `201` and the mode. `409` when the name exists and `overwrite` is not true. |
+| `GET /v1/choose/report` | Workspace key (the beta key gets `403`) | The Chooser performance report for the workspace: savings against the agents' default models, upgrades and their cost, benchmark performance against the baseline. `?days=1..30`, optional `mode`, `agent`, `session`. See [CHOOSER_REPORT.md](CHOOSER_REPORT.md). |
 | `GET /v1/choose/client` | None | The plugin manifest: `{"name", "version", "min_hermes", "tarball": {"url", "sha256"}, "files": [{"path", "sha256"}]}`. The installer and the auto-update read it. |
 
 `GET /install/hermes` serves the one-line installer with this server's address filled in. The tarball of the plugin
