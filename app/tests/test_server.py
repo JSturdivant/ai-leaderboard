@@ -266,23 +266,27 @@ class CloudTests(ServerCase):
         guard = mock.patch.object(tenants, "check_webhook_url")  # no DNS in tests
         guard.start()
         self.addCleanup(guard.stop)
-        self.assertEqual(self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/hook"})[0], 200)
-        with mock.patch.object(tenants.urllib.request, "urlopen", side_effect=OSError("connection refused")):
+        st, hook, _ = self.c.call("PUT", "/api/workspace/webhook", {"url": "https://example.com/hook"})
+        self.assertEqual(st, 200)
+        with mock.patch.object(tenants, "_post", side_effect=OSError("connection refused")):
             out = self.c.call("POST", "/api/workspace/webhook/test")[1]
         self.assertFalse(out["ok"])
         log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
         self.assertEqual((len(log), log[0]["event"], log[0]["ok"]), (1, "test", False))
         self.assertIn("connection refused", log[0]["error"])
-        resp = mock.MagicMock()
-        resp.__enter__.return_value.status = 200
-        with mock.patch.object(tenants.urllib.request, "urlopen", return_value=resp) as op:
+        with mock.patch.object(tenants, "_post", return_value=(200, "OK")) as op:
             out = self.c.call("POST", f"/api/workspace/webhook/deliveries/{log[0]['id']}/redeliver")[1]
         self.assertTrue(out["ok"])
-        req = op.call_args[0][0]
-        self.assertTrue(req.get_header("X-lom-signature").startswith("v1="))
+        url, body, headers = op.call_args[0][:3]
+        ts = headers["X-LOM-Timestamp"]
+        self.assertEqual(headers["X-LOM-Signature"], tenants.sign(hook["secret"], ts, body))  # signed with the plaintext secret
+        with mock.patch.object(tenants, "_post", return_value=(302, "Found")):  # redirects are refused, not followed
+            out = self.c.call("POST", "/api/workspace/webhook/test")[1]
+        self.assertFalse(out["ok"])
+        self.assertIn("redirects are not followed", out["error"])
         log = self.c.call("GET", "/api/workspace/webhook/deliveries")[1]["deliveries"]
-        self.assertEqual([d["ok"] for d in log], [True, False])
-        self.assertEqual(log[0]["status"], 200)
+        self.assertEqual([d["ok"] for d in log], [False, True, False])  # newest first: the redirect, the redelivery, the refusal
+        self.assertEqual([log[0]["status"], log[1]["status"]], [302, 200])
         self.assertEqual(self.c.call("POST", "/api/workspace/webhook/deliveries/999999/redeliver")[0], 404)
 
     def test_workspaces_are_isolated(self):

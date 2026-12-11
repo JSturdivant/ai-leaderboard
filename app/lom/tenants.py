@@ -7,7 +7,7 @@ Stored settings (ws_settings.data, JSON):
    "caps":           {"Cheap": 0.2},                                  # sparse overlays, null = no cap
    "floors":         {"Big": 0.25},                                   # sparse overlays, null = no floor
    "current_models": {"Daily": "z-ai/glm-5.3-flash"},                 # what the workspace runs today
-   "webhook":        {"url": "...", "secret": "...", "legacy_token": false},
+   "webhook":        {"url": "...", "secret": "sb1....", "legacy_token": false},   # secret sealed (secretbox.py)
    "routes":         {"Coding": {"mode": "auto", "pinned": null, "fallbacks": 2}},   # see router.py
    "approved_providers": ["openrouter", "anthropic"],   # null/absent = every provider the deployment offers
    "chooser":        {"default_mode": "Default",                        # null = the preset Default; see "Chooser modes" below
@@ -20,17 +20,16 @@ workspace against the current market snapshot. Every new snapshot re-scores ever
 import copy
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import secrets
 import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 from urllib.parse import urlparse
 
-from . import LATEST, db, deals, plans, providers, recommend, router, settings, view
+from . import LATEST, db, deals, plans, providers, recommend, router, secretbox, settings, view
 from . import picks as picks_mod
 from . import weights as W
 from .store import load_config
@@ -214,9 +213,10 @@ def public_settings(ws, data, ver):
     """What the UI and API see (the webhook secret only as a hint)."""
     data = clean(data)
     hook = data.get("webhook") or {}
+    secret = webhook_secret(hook)
     return {"alias_defs": data["alias_defs"], "weights": data["weights"], "caps": data["caps"],
             "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "chooser": data["chooser"], "version": ver,
-            "webhook": {"url": hook.get("url") or "", "secret_hint": (hook.get("secret") or "")[-4:], "has_secret": bool(hook.get("secret"))}}
+            "webhook": {"url": hook.get("url") or "", "secret_hint": (secret or "")[-4:], "has_secret": bool(secret)}}
 
 
 def save_tuning(ws, raw_weights, raw_caps=None, raw_floors=None):
@@ -637,7 +637,13 @@ def save_mode(ws, raw):
     return next(m for m in chooser_modes(ws)[1] if m["name"] == name), not existing
 
 
+def webhook_secret(hook):
+    """The plaintext signing secret of a stored webhook (sealed at rest; settings written before sealing are plain)."""
+    return secretbox.reveal((hook or {}).get("secret")) or ""
+
+
 def set_webhook(ws, url, rotate=False):
+    """Save the URL (and a new secret on first use or `rotate`). Returns ({url, secret (plaintext)}, version)."""
     plans.require(ws, "webhooks")
     data, _, _ = get_settings(ws["id"])
     url = (url or "").strip()
@@ -645,12 +651,14 @@ def set_webhook(ws, url, rotate=False):
         check_webhook_url(url)
     hook = dict(data.get("webhook") or {})
     hook["url"] = url
-    if rotate or not hook.get("secret"):
-        hook["secret"] = "whsec_" + secrets.token_urlsafe(24)
+    secret = webhook_secret(hook)
+    if rotate or not secret:
+        secret = "whsec_" + secrets.token_urlsafe(24)
+    hook["secret"] = secretbox.seal(secret)  # also seals a secret stored before sealing existed
     data["webhook"] = hook
     ver = _put(ws["id"], data)
     db.event("webhook.updated", ws["id"])
-    return hook, ver
+    return {**hook, "secret": secret}, ver
 
 
 # ── recommendations ──────────────────────────────────────────────────────────────────
@@ -732,23 +740,62 @@ def on_snapshot(snap):
 
 
 # ── webhooks ─────────────────────────────────────────────────────────────────────────
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _public_ip(ip):
+    """True for a globally routable unicast address (IPv4 inside IPv4-mapped / NAT64 IPv6 is judged as IPv4)."""
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip.is_global and not ip.is_multicast
+
+
 def check_webhook_url(url):
-    """Webhooks go to public https endpoints in the cloud (no SSRF into our own network)."""
+    """Webhooks go to public https endpoints in the cloud (no SSRF into our own network).
+
+    Returns the vetted IP address to connect to (cloud), so delivery cannot be re-pointed by a second DNS answer
+    (DNS rebinding), or None (self-hosted, where a webhook on the LAN or this machine is the point)."""
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ValueError("Webhook URL must start with https://")
     if not settings.get().cloud:
-        return
+        return None
     if p.scheme != "https":
         raise ValueError("Webhook URL must use https")
+    if p.username or p.password:
+        raise ValueError("Webhook URL must not contain credentials")
     try:
-        addrs = {ai[4][0] for ai in socket.getaddrinfo(p.hostname, p.port or 443, proto=socket.IPPROTO_TCP)}
-    except OSError:
+        addrs = [ai[4][0] for ai in socket.getaddrinfo(p.hostname, p.port or 443, proto=socket.IPPROTO_TCP)]
+    except (OSError, UnicodeError, ValueError):
         raise ValueError("Webhook host does not resolve") from None
+    if not addrs:
+        raise ValueError("Webhook host does not resolve")
     for a in addrs:
-        ip = ipaddress.ip_address(a.split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        if not _public_ip(ipaddress.ip_address(a.split("%")[0])):
             raise ValueError("Webhook URL must be a public address")
+    return addrs[0]
+
+
+def _post(url, body, headers, pin=None, timeout=HOOK_TIMEOUT):
+    """POST `body` to `url` and return (status, reason). Redirects are never followed (a public endpoint must not be
+    able to bounce us into our own network); with `pin`, the TCP connection goes to that vetted address while TLS
+    still verifies the certificate for the URL's host name."""
+    p = urlparse(url)
+    cls = http.client.HTTPSConnection if p.scheme == "https" else http.client.HTTPConnection
+    conn = cls(p.hostname, p.port, timeout=timeout)
+    if pin:
+        conn._create_connection = lambda addr, t=None, src=None: socket.create_connection((pin, addr[1]), t, src)
+    try:
+        path = (p.path or "/") + (f"?{p.query}" if p.query else "")
+        conn.request("POST", path, body=body, headers=headers)
+        r = conn.getresponse()
+        r.read(65536)
+        return r.status, r.reason
+    finally:
+        conn.close()
 
 
 def sign(secret, ts, body):
@@ -783,18 +830,19 @@ def deliver(hook, wsid, event, body, attempt=1):
     """One signed POST of `body`, logged to webhook_deliveries. Returns (ok, error)."""
     status, err, started = None, None, time.time()
     try:
-        check_webhook_url(hook["url"])
+        pin = check_webhook_url(hook["url"])
+        secret = webhook_secret(hook)
         ts = str(int(time.time()))
         headers = {"Content-Type": "application/json", "User-Agent": "LOM-Webhooks/1.0",
-                   "X-LOM-Timestamp": ts, "X-LOM-Signature": sign(hook.get("secret") or "", ts, body),
+                   "X-LOM-Timestamp": ts, "X-LOM-Signature": sign(secret, ts, body),
                    "X-LOM-Event": event}
         if hook.get("legacy_token") and not settings.get().cloud:  # receivers built for the old local sync hook
-            headers["X-Sync-Token"] = hook.get("secret") or ""
-        with urllib.request.urlopen(urllib.request.Request(hook["url"], data=body, headers=headers), timeout=HOOK_TIMEOUT) as r:
-            status = r.status
-            r.read(65536)
-    except urllib.error.HTTPError as exc:
-        status, err = exc.code, f"HTTP {exc.code} {exc.reason}"
+            headers["X-Sync-Token"] = secret
+        status, reason = _post(hook["url"], body, headers, pin=pin if isinstance(pin, str) else None)
+        if 300 <= status < 400:
+            err = f"HTTP {status} {reason}: redirects are not followed; use the final URL"
+        elif status >= 400:
+            err = f"HTTP {status} {reason}"
     except Exception as exc:  # noqa: BLE001
         err = str(exc)[:200] or exc.__class__.__name__
     ok = err is None
@@ -854,6 +902,7 @@ def selfhost_workspace():
     old_hook = cfg.get("webhook") or {}
     url, secret = s.webhook_url or old_hook.get("url"), s.webhook_secret or old_hook.get("token")
     if url:
-        data["webhook"] = {"url": url, "secret": secret or "whsec_" + secrets.token_urlsafe(24), "legacy_token": bool(secret)}
+        data["webhook"] = {"url": url, "secret": secretbox.seal(secret or "whsec_" + secrets.token_urlsafe(24)),
+                           "legacy_token": bool(secret)}
     init_workspace(SELFHOST_WS, data=data)
     return db.one("SELECT * FROM workspaces WHERE id=?", SELFHOST_WS)

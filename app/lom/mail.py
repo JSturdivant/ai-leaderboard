@@ -1,8 +1,10 @@
 """Outgoing service email: verification, password resets, invitations and quota notices.
 
 With LOM_SMTP_HOST set, mail goes out over SMTP (STARTTLS on 587, implicit TLS on 465) on a background thread,
-so a slow mail server never holds up a request. Without one, the message is written to the server log, so the links
-can still be followed when developing locally. `OUTBOX` keeps the last messages for tests.
+so a slow mail server never holds up a request. Without one, in local development (not LOM_ENV=production and no
+https LOM_BASE_URL) the message is written to the server log so the links can still be followed; anywhere else only
+the recipient and subject are logged, because the bodies carry single-use secrets (password-reset, verification and
+invitation links). `OUTBOX` keeps the last messages for tests.
 """
 
 import logging
@@ -50,8 +52,12 @@ def send(to, subject, text, sync=False):
     msg["Subject"] = subject
     msg.set_content(text)
     OUTBOX.append({"to": to, "subject": subject, "text": text})
-    if not settings.get().smtp_host:
-        log.warning("mail (no SMTP configured) to %s: %s\n%s", to, subject, text)
+    s = settings.get()
+    if not s.smtp_host:
+        if s.production or s.secure_cookies:
+            log.error("mail not sent (set LOM_SMTP_HOST): to %s: %s", to, subject)
+        else:
+            log.warning("mail (no SMTP configured) to %s: %s\n%s", to, subject, text)
         return
     if sync:
         _deliver(msg)

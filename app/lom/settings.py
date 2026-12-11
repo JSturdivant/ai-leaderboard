@@ -7,6 +7,8 @@ LOM_BASE_URL       public URL in cloud mode, e.g. https://modelfit.ai (used for 
 LOM_DB             SQLite path (default app/var/lom.db)
 LOM_SECRET_KEY     random string; required in production (signs webhook test payloads, salts tokens)
 LOM_ALLOWED_HOSTS  extra comma-separated Host values to accept (selfhost LAN access, proxies)
+LOM_PROXY_HOPS     cloud mode: how many trusted reverse proxies append to X-Forwarded-For in front of the app
+                        (default 1, e.g. Caddy or nginx; 2 for a CDN in front of it; 0 to ignore the header)
 STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO_MONTHLY, STRIPE_PRICE_PRO_YEARLY,
 STRIPE_PRICE_TEAM_MONTHLY, STRIPE_PRICE_TEAM_YEARLY      billing (without them, cloud mode in development
                         switches plans instantly so the upgrade flow can be exercised locally)
@@ -40,6 +42,7 @@ class Settings:
     db_path: Path = ROOT / "var" / "lom.db"
     secret_key: str = ""
     allowed_hosts: list = field(default_factory=list)
+    proxy_hops: int = 1
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
     stripe_prices: dict = field(default_factory=dict)  # price id -> (plan, interval)
@@ -93,6 +96,7 @@ def load(env=None):
         db_path=Path(e.get("LOM_DB") or ROOT / "var" / "lom.db"),
         secret_key=e.get("LOM_SECRET_KEY") or "",
         allowed_hosts=[h.strip().lower() for h in (e.get("LOM_ALLOWED_HOSTS") or "").split(",") if h.strip()],
+        proxy_hops=max(0, int(e.get("LOM_PROXY_HOPS") or 1)),
         stripe_secret_key=e.get("STRIPE_SECRET_KEY") or "",
         stripe_webhook_secret=e.get("STRIPE_WEBHOOK_SECRET") or "",
         webhook_url=e.get("LOM_WEBHOOK_URL") or "",
@@ -133,8 +137,10 @@ def load(env=None):
             s.secret_key = ""
         if len(s.secret_key) < 32:
             s.secret_key = secrets.token_urlsafe(32)
-            key_file.parent.mkdir(parents=True, exist_ok=True)
-            key_file.write_text(s.secret_key)
+            key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # never readable by others, not even briefly
+            with os.fdopen(fd, "w") as f:
+                f.write(s.secret_key)
             os.chmod(key_file, 0o600)
     if s.base_url:
         s.allowed_hosts.append(urlparse(s.base_url).netloc.lower())

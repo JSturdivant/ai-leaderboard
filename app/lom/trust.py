@@ -75,7 +75,9 @@ def privacy_page():
          "<li><b>Workspace data:</b> alias definitions, weights, caps, approved providers, webhook URL, members and roles.</li>"
          "<li><b>API usage:</b> per-day request counts per workspace, and per-key metadata (name, prefix, created and last-used times). "
          "API keys are stored only as an HMAC; the full key is shown once.</li>"
-         "<li><b>Chooser log:</b> the requests your agents send to the Chooser and its answers, kept for audit in your workspace.</li>"
+         "<li><b>Chooser log:</b> the requests your agents send to the Chooser and its answers, kept for audit in your workspace. "
+         "Credentials they contain (API keys, tokens, passwords, private keys) are removed before storage, and the stored "
+         "requests and answers are encrypted at rest.</li>"
          "<li><b>Audit log:</b> who changed what in a workspace (members, keys, providers, webhooks, plan).</li>"
          "<li><b>Billing:</b> handled by Stripe; we keep your Stripe customer id and plan, never card numbers.</li>"
          "<li><b>Analytics:</b> on the hosted service, Google Tag Manager measures page views. Self-hosted instances send no analytics.</li>"
@@ -137,7 +139,10 @@ def security_page():
         ("users", "Access control", "Workspaces are isolated tenants. Roles (owner, admin, member, viewer) control who can "
          "change providers, keys, webhooks and membership; every such change is written to the workspace audit log."),
         ("zap", "Signed webhooks", "Route-change events are signed with HMAC-SHA256 over a timestamp and the body, "
-         "with a per-workspace secret you can rotate."),
+         "with a per-workspace secret you can rotate. Webhooks go only to public HTTPS addresses and never follow redirects."),
+        ("layers", "Data at rest", "Chooser log requests and answers and webhook signing secrets are encrypted with "
+         "authenticated encryption; credentials an agent's request happens to contain are removed before it is stored. "
+         "The database files are readable only by the service, and retention limits are enforced on a schedule."),
     ]
     grid = "".join(f'<div class="card trust-card"><svg class="i"><use href="/assets/icons.svg#{i}"/></svg><h3>{esc(h)}</h3><p>{esc(p)}</p></div>'
                    for i, h, p in cards)

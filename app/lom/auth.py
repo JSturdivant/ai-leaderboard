@@ -2,7 +2,7 @@
 
 * Passwords: scrypt (N=2^14, r=8, p=1) with a per-user salt, compared in constant time.
 * Sessions: 256-bit random tokens in an HttpOnly, SameSite=Lax cookie; only an HMAC of the token is stored.
-* API keys: "mf_live_" + 32 random characters, shown once; stored as an HMAC with a short display prefix.
+* API keys: "mf_live_" + 43 random characters (256 bits), shown once; stored as an HMAC with a short display prefix.
 * CSRF: every state-changing browser request must carry X-Requested-With (a custom header a cross-site form
   cannot send) and, when present, an Origin on the allowed list. Enforced in server.py.
 """
@@ -205,7 +205,7 @@ def create_key(workspace_id, name, scopes=None, expires_days=None, created_by=No
         raise AuthError("Expiry must be 30, 90 or 365 days, or never")
     now = time.time()
     expires_at = now + expires_days * 86400 if expires_days else None
-    raw = "mf_live_" + secrets.token_urlsafe(24)
+    raw = "mf_live_" + secrets.token_urlsafe(32)
     kid = db.new_id("key")
     db.run("INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, created_at, scopes, expires_at, created_by) "
            "VALUES (?,?,?,?,?,?,?,?,?)", kid, workspace_id, name, raw[:12], _token_hash(raw), now, ",".join(scopes),
@@ -292,6 +292,15 @@ def use_token(tid):
 def claim_token(tid):
     """Mark a token used, once: False if another request used it first."""
     return db.run("UPDATE auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL", time.time(), tid).rowcount > 0
+
+
+def purge_expired(now=None, keep_days=30):
+    """Delete sessions past their expiry, and single-use tokens `keep_days` after they expired (with them go the IP
+    addresses, user agents and invitees' email addresses they held). Returns (sessions, tokens) deleted."""
+    now = now or time.time()
+    s = db.run("DELETE FROM sessions WHERE expires_at<?", now).rowcount
+    t = db.run("DELETE FROM auth_tokens WHERE expires_at<?", now - keep_days * 86400).rowcount
+    return s, t
 
 
 def is_verified(user_id):

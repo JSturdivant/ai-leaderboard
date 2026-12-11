@@ -141,7 +141,10 @@ body (prompt? messages? task? weights? limits? filters?)
 | `weights.py` | validation of tuning overlays and alias definitions; reads a legacy `weights.json` once |
 | `settings.py` | environment configuration; refuses insecure settings when `LOM_ENV=production` |
 | `db.py` | SQLite (WAL), append-only migrations, usage metering, audit/events |
-| `auth.py` | scrypt passwords, HMAC'd session tokens and API keys |
+| `auth.py` | scrypt passwords, HMAC'd session tokens and API keys, expired-session purge |
+| `secretbox.py` | authenticated encryption at rest (webhook secrets, Chooser log bodies) under `LOM_SECRET_KEY` |
+| `redact.py` | credential scrubbing for the Chooser log (API keys, tokens, passwords, private keys) |
+| `housekeeping.py` | retention sweeps: Chooser log age limit, expired sessions and one-time tokens |
 | `plans.py` | **the** source of truth for plans, limits and feature flags |
 | `tenants.py` | workspace settings, re-scoring, pick history, signed webhooks (SSRF-guarded), the self-host workspace |
 | `triage.py`, `triage_corpus.py` | NLP request classifier for the ranking API |
@@ -181,11 +184,34 @@ Settings are JSON in one row per workspace with a monotonically increasing `vers
 * Sessions: 256-bit tokens, HttpOnly + SameSite=Lax (+ Secure behind https); only an HMAC is stored.
 * CSRF: every write needs `X-Requested-With: lom` (cross-site forms cannot send it) and an allowed `Origin`.
 * DNS rebinding: requests must carry an allowed `Host`.
-* CSP `default-src 'self'` (no third-party scripts, fonts are self-hosted), `frame-ancestors 'none'`, HSTS on https.
-* Webhooks: HMAC-SHA256 signed with a per-workspace secret; in the cloud only to public https addresses.
+* CSP `default-src 'self'` (fonts are self-hosted; Google Tag Manager's hosts only when analytics is on, see
+  `tracking.py`), `frame-ancestors 'none'`, HSTS on https.
+* One-time links (`/reset`, `/verify`, `/invite`, `?token=`): their pages send `Referrer-Policy: no-referrer`, analytics
+  never loads on a URL (or after a referrer) carrying a token, and outside local development mail bodies are never
+  written to the log.
+* Webhooks: HMAC-SHA256 signed with a per-workspace secret (sealed at rest); in the cloud only to public https
+  addresses (`is_global`, IPv4-in-IPv6 judged as IPv4), connected to the address that was vetted (no DNS rebinding),
+  and redirects are never followed.
 * Stripe: signature + timestamp tolerance, idempotent by event id; the webhook is the only thing that changes plans.
-* Login: constant-work password check for unknown emails, per-IP rate limit.
+* Login: constant-work password check for unknown emails, per-IP rate limit. The client IP behind the proxy is the
+  `X-Forwarded-For` entry `LOM_PROXY_HOPS` from the right (default 1), never the client-written leftmost one.
 * No secrets in `config.json`: everything sensitive comes from the environment (`.env.example`).
+
+### Sensitive data at rest
+
+| Data | Where | Protection |
+|---|---|---|
+| Passwords | `users.pw_hash` | scrypt (N=2^14, r=8, p=1), per-user salt |
+| Session tokens, API keys, one-time tokens | `sessions`, `api_keys`, `auth_tokens` | only an HMAC-SHA256 under `LOM_SECRET_KEY` |
+| Webhook signing secrets | `ws_settings.data` | sealed (`secretbox.py`: SHAKE-256 stream + HMAC-SHA256, encrypt-then-MAC) |
+| Chooser log request / response bodies (agents' conversations) | `chooser_log` | credentials scrubbed (`redact.py`), then sealed |
+| Emails, names, IPs, user agents, audit events | `users`, `sessions`, `events` | plaintext: rely on volume encryption |
+| The whole database (and `-wal` / `-shm`), the generated `secret_key` | the state directory | files `0600`, directory `0700` when we create it |
+
+Keep `LOM_SECRET_KEY` out of the database's backups and snapshots: with it, sealed values can be opened. Rotating it
+signs everyone out, revokes every API key and makes sealed values unreadable (rotate webhook secrets afterwards).
+Retention is enforced by `housekeeping.py` (hourly, from the scheduler): Chooser log rows past 30 days in every
+workspace, expired sessions, and single-use tokens 30 days after expiry.
 
 ## Running in production
 

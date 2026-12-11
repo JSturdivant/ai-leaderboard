@@ -4,14 +4,19 @@ What is stored: the request body as received (large conversations are cut down t
 see chooser._window, and anything still over MAX_STORED is clipped and flagged) and the full response. Rows belong
 to the workspace whose key (or session) made the call; the public beta key has no workspace and is not logged.
 
-Retention: the newest KEEP_ROWS rows per workspace, and nothing older than KEEP_DAYS.
+At rest: credentials in the request and the response (API keys, tokens, passwords, private keys an agent's
+conversation happened to quote) are scrubbed before storage (redact.py), and both bodies are sealed with the
+deployment's secret key (secretbox.py), so a copy of the database alone does not reveal what agents sent.
+
+Retention: the newest KEEP_ROWS rows per workspace, and nothing older than KEEP_DAYS (housekeeping.py sweeps every
+workspace, including ones that stopped calling).
 """
 
 import json
 import random
 import time
 
-from . import chooser, db
+from . import chooser, db, redact, secretbox
 
 MAX_STORED = 128 * 1024    # bytes of request JSON kept per row
 KEEP_ROWS = 5000
@@ -26,6 +31,24 @@ SUMMARY_COLS = ("id", "at", "status", "via", "agent", "session_id", "profile", "
 
 def _dump(obj):
     return json.dumps(obj, separators=(",", ":"), default=str)
+
+
+def _protect(text):
+    """What goes into a body column: credentials scrubbed, then sealed."""
+    return secretbox.seal(redact.scrub(text)[0])
+
+
+def _body(stored):
+    """A stored body as a value: sealed bodies are opened (legacy rows were stored as plain JSON)."""
+    if stored is None:
+        return None
+    text = secretbox.reveal(stored)
+    if text is None:  # sealed under a previous LOM_SECRET_KEY
+        return {"_unavailable": "this entry was stored under a previous secret key and can no longer be read"}
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
 
 
 def _stored_request(body):
@@ -89,7 +112,7 @@ def record(wsid, *, body, response=None, status=200, error=None, via=None, serve
                str(body.get("default_model"))[:120] if isinstance(body, dict) and isinstance(body.get("default_model"), str) else None,
                (r.get("reasoning") or {}).get("effort"), task.get("category"), task.get("complexity"),
                (r.get("cost") or {}).get("expected_request_usd"), sv.get("request_usd"), r.get("took_ms"),
-               (error or "")[:500] or None, req_text, _dump(response if response is not None else {"error": error}),
+               (error or "")[:500] or None, _protect(req_text), _protect(_dump(response if response is not None else {"error": error})),
                size, int(cut), task.get("task_type"), task.get("confidence"), tri.get("complexity_score"),
                sc.get("dependence"), sc.get("context_weight"), ledger.get("transport_usd"), ledger.get("net_usd"),
                str(mode.get("name"))[:60] if mode.get("name") else None, _dump(applied) if applied else None,
@@ -107,6 +130,11 @@ def prune(wsid):
     cut = db.one("SELECT id FROM chooser_log WHERE workspace_id=? ORDER BY id DESC LIMIT 1 OFFSET ?", wsid, KEEP_ROWS)
     if cut:
         db.run("DELETE FROM chooser_log WHERE workspace_id=? AND id<=?", wsid, cut["id"])
+
+
+def prune_all(now=None):
+    """The age limit across every workspace (record() prunes only the workspace that is writing). Returns rows deleted."""
+    return db.run("DELETE FROM chooser_log WHERE at<?", (now or time.time()) - KEEP_DAYS * 86400).rowcount
 
 
 def _with_constraints(row):
@@ -146,10 +174,7 @@ def get(wsid, log_id):
         return None
     out = _with_constraints({k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")})
     for k in ("request", "response"):
-        try:
-            out[k] = json.loads(r[k]) if r[k] else None
-        except ValueError:
-            out[k] = r[k]
+        out[k] = _body(r[k])
     return out
 
 
@@ -190,10 +215,7 @@ def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
         e = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
         e["at_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))
         for k in ("request", "response"):
-            try:
-                e[k] = json.loads(r[k]) if r[k] else None
-            except ValueError:
-                e[k] = r[k]
+            e[k] = _body(r[k])
         entries.append(e)
     now = time.time()
     doc = {"export": {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,

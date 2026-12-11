@@ -6,6 +6,7 @@ TEXT ids and JSON columns so it ports to Postgres unchanged when the app runs as
 """
 
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -178,8 +179,24 @@ def new_id(prefix):
     return f"{prefix}_{secrets.token_hex(8)}"
 
 
+def _private(path):
+    """The database holds password hashes, emails, sessions and agents' Chooser requests: owner-only (0600) for the
+    file and its -wal / -shm companions (SQLite creates those with the database file's permissions)."""
+    if str(path) == ":memory:":
+        return
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not path.exists():
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+    for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+        try:
+            if p.exists() and p.stat().st_mode & 0o077:
+                os.chmod(p, 0o600)
+        except OSError:  # not ours to change (e.g. a read-only mount): never refuse to start over it
+            pass
+
+
 def _connect(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private(path)
     conn = sqlite3.connect(str(path), timeout=10, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
