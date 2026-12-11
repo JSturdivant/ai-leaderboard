@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import inspect
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -48,6 +49,9 @@ log = logging.getLogger("server")
 PAGES = {"/": "index.html", "/pricing": "pricing.html", "/login": "auth.html", "/signup": "auth.html",
          "/forgot": "auth.html", "/reset": "auth.html", "/verify": "auth.html", "/invite": "auth.html",
          "/app": "app.html", "/docs": "docs.html", "/developers": "developers.html"}
+# pages that receive one-time secrets in their URL (?token=): no Referer leaves them, so the token cannot travel
+# to the next page's analytics or to another site
+NO_REFERRER_PAGES = ("/login", "/signup", "/forgot", "/reset", "/verify", "/invite")
 # paths a read-only viewer may still POST/PUT/DELETE: their own account, sessions and workspace membership
 VIEWER_WRITABLE = ("/api/auth/", "/api/me/", "/api/invites/accept", "/api/workspaces")
 QUOTA_WARN = 0.8  # share of the daily API quota that triggers the warning email and banner
@@ -106,13 +110,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        path = urlparse(self.path).path
+        self.send_header("Referrer-Policy", "no-referrer" if path.rstrip("/") in NO_REFERRER_PAGES else "strict-origin-when-cross-origin")
         framed = getattr(self, "_framed_csp", None)  # a sandboxed Showdown app, framed by our own pages
         self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
         self.send_header("Content-Security-Policy", framed or tracking.csp(CSP))
         if settings.get().secure_cookies:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        path = urlparse(self.path).path
         static = path.startswith(("/assets/", "/vendor/", "/fonts/")) or path.endswith((".css", ".js", ".svg", ".woff2", ".png", ".ico"))
         self.send_header("Cache-Control", "public, max-age=300" if static else "no-store")
         super().end_headers()
@@ -157,9 +161,19 @@ class Handler(SimpleHTTPRequestHandler):
         return f"{proto}://{self.headers.get('Host') or 'localhost'}"
 
     def client_ip(self):
-        # behind a proxy, trust its X-Forwarded-For only in cloud mode (where we deploy behind one)
-        if settings.get().cloud and self.headers.get("X-Forwarded-For"):
-            return self.headers["X-Forwarded-For"].split(",")[0].strip()
+        """The caller's address. In cloud mode we sit behind LOM_PROXY_HOPS trusted proxies (default 1) that append to
+        X-Forwarded-For, so the address is the entry that many from the right: entries further left were written by the
+        client and are not trusted (else anyone could dodge the per-IP sign-in limits and forge audit-log addresses)."""
+        s = settings.get()
+        xff = self.headers.get("X-Forwarded-For") if s.cloud and s.proxy_hops > 0 else None
+        if xff:
+            hops = [p.strip() for p in xff.split(",") if p.strip()]
+            if hops:
+                cand = hops[-min(s.proxy_hops, len(hops))]
+                try:
+                    return str(ipaddress.ip_address(cand))
+                except ValueError:
+                    pass
         return self.client_address[0]
 
     def body(self, max_bytes=MAX_BODY):
@@ -1612,6 +1626,8 @@ def v1_choose_modes_save(h, ctx):
     """Save a mode from an agent (workspace keys only): {name, note?, base?, performance?, tradeoff?, constraints?, options?, overwrite?}."""
     if ctx.ws is None:
         raise ApiError(HTTPStatus.FORBIDDEN, "the public beta key cannot save modes; use your workspace API key", signup="/signup")
+    if ctx.viewer:  # a viewer's browser session reaches this API route too: it stays read-only
+        raise ApiError(HTTPStatus.FORBIDDEN, "Viewers have read-only access to this workspace")
     hdrs = rank_metered(h, ctx)
     write_limit(ctx)
     try:

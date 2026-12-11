@@ -28,7 +28,7 @@ asking the Chooser, per call, per user turn and per session, and by day.
 import json
 import time
 
-from . import chooserlog, context as context_mod, db, ranker, timetax
+from . import chooserlog, context as context_mod, db, ranker, secretbox, timetax
 
 MAX_DAYS = chooserlog.KEEP_DAYS
 OUTCOMES = ("cheaper", "upgraded", "kept", "other")
@@ -181,7 +181,8 @@ def load(wsid, since, agent=None, session=None, mode=None, snapshot=None):
     out, counts, took, timed = [], {"total": 0, "errors": 0, "none": 0}, [], []
     for r in rows:
         try:
-            resp = json.loads(r["response"]) if r["response"] else None
+            text = secretbox.reveal(r["response"])  # sealed at rest (chooserlog.py); legacy rows are plain JSON
+            resp = json.loads(text) if text else None
         except ValueError:
             resp = None
         if want:

@@ -32,9 +32,13 @@ def script():
     gid = gtm_id()
     if not gid:
         return "/* analytics off */\n"
-    return ("window.dataLayer=window.dataLayer||[];"
+    # never on a page whose URL (or the page it came from) carries a one-time secret: page views report the full URL,
+    # and password-reset, verification and invitation links put their token in the query string
+    return ("(function(){var t=/[?&](token|code)=/i;"
+            "if(t.test(location.search)||t.test(document.referrer||''))return;"
+            "window.dataLayer=window.dataLayer||[];"
             "window.dataLayer.push({'gtm.start':Date.now(),event:'gtm.js'});"
-            "(function(){var s=document.createElement('script');s.async=true;"
+            "var s=document.createElement('script');s.async=true;"
             f"s.src='https://www.googletagmanager.com/gtm.js?id={gid}';"
             "document.head.appendChild(s);})();\n")
 

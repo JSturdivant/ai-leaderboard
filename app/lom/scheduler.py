@@ -67,5 +67,7 @@ class Scheduler(threading.Thread):
                 cfg = {"refresh": {"check_seconds": 60}}
             finally:
                 self.state.update(running=False, step=None)
+            from . import housekeeping  # retention sweeps (hourly) ride on this loop; imported late: it needs the db layer
+            housekeeping.maybe_run()
             self._wake.wait(timeout=float(cfg["refresh"].get("check_seconds", 60)))
             self._wake.clear()
