@@ -33,7 +33,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lom import DATA_DIR, LATEST, ROOT
-from lom import aliasconfig, auth, billing, blog, build, calibration, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust
+from lom import aliasconfig, auth, billing, blog, build, calibration, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust, workload
 from lom.scheduler import Scheduler
 from lom.store import load_config, load_status
 
@@ -1475,10 +1475,14 @@ def v1_choose(h, ctx):
         try:
             if sctx.get("last_call"):
                 calibration.observe(wsid, sctx["last_call"])
+            # the session's own answers so far (and the workspace's answer-length factor, from the last one)
+            sctx["answer_history"] = workload.session_before(wsid, sctx.get("session_id"), sctx.get("last_call"))
             sctx["calibration"] = calibration.load(wsid)
         except Exception:  # calibration is a refinement: never fail a decision over it
             log.exception("chooser calibration failed")
     out = chooser.choose(snap, req, sctx)
+    if wsid:
+        learn_workload(ctx.ws, req, sctx, out, snap)
     sv = out["savings"]["vs_default"] or out["savings"]["vs_incumbent"] or {}
     agent = sctx["agent"]["name"] if isinstance(sctx["agent"], dict) else sctx["agent"]
     db.event("choose", wsid, None, via=ctx.via, agent=str(agent or "")[:40] or None,
@@ -1489,6 +1493,98 @@ def v1_choose(h, ctx):
     if wsid:
         chooserlog.record(wsid, body=body, response=out, via=ctx.via, server_ms=out["server_ms"],
                           last_choice=sctx.get("last_choice"))
+    return HTTPStatus.OK, out, hdrs
+
+
+def learn_workload(ws, req, sctx, out, snap):
+    """The call teaches the workspace its cost basis (workload.py): its input, the part a prompt cache would serve,
+    and its answer (estimated now, billed when the agent reports it). A newly published basis re-scores the workspace,
+    so its picks and Auto-Alias routes follow. Never fails the decision."""
+    try:
+        a = out.get("assumptions") or {}
+        est = a.get("output_estimate") or {}
+        workload.session_after(ws["id"], sctx.get("session_id"), est.get("triage_tokens"), est.get("complexity"))
+        cache_cfg = snap["config"].get("cache") or {}
+        if workload.needs_backfill(ws["id"]) and ws["id"] not in _backfilling:
+            _backfilling.add(ws["id"])     # once per process; the row's flag makes it once per workspace
+            threading.Thread(target=_backfill_quietly, args=(ws, tenants.standard_blend(snap), time.time()), daemon=True).start()
+        new = workload.observe(ws["id"], tenants.standard_blend(snap), cache=req.get("cache"),
+                               conversation=a.get("conversation"), current_model=req.get("current_model"),
+                               answer_tokens=a.get("output_tokens"), last_call=sctx.get("last_call"),
+                               min_cacheable=int(cache_cfg.get("min_cacheable_tokens") or workload.MIN_CACHEABLE))
+        if new and tenants.cost_basis(ws)[1]["source"] == "usage":
+            log.info("workspace %s: cost basis now %s", ws["id"], workload.describe(new)["label"])
+            threading.Thread(target=_recompute_quietly, args=(ws,), daemon=True).start()
+    except Exception:  # noqa: BLE001 - learning is a refinement: never fail a decision over it
+        log.exception("workload learning failed")
+
+
+_backfilling = set()
+
+
+def _backfill_quietly(ws, standard, before):
+    """Learn from the Chooser log a workspace had before learning went live (a deploy, or its first call)."""
+    try:
+        n = workload.backfill(ws["id"], standard, before=before)
+        if n:
+            log.info("workspace %s: cost basis learned from %d logged calls", ws["id"], n)
+            if tenants.cost_basis(ws)[1]["source"] == "usage":
+                tenants.recompute(ws)
+    except Exception:  # noqa: BLE001
+        log.exception("cost-basis backfill failed")
+
+
+def _recompute_quietly(ws):
+    try:
+        tenants.recompute(ws)
+    except Exception:  # noqa: BLE001
+        log.exception("re-scoring after a cost-basis change failed")
+
+
+def cost_basis_payload(ws, admin=False):
+    """The workspace's cost basis: what it prices on now, its preference, and what its agents' calls have taught it."""
+    snap = tenants.snapshot()
+    standard = tenants.standard_blend(snap)
+    blend, info = tenants.cost_basis(ws, snap)
+    learned = workload.state(ws["id"], standard) if ws else None
+    if learned:
+        learned = {**learned, "published_label": (workload.describe(learned["published"]) or {}).get("label") if learned["published"] else None,
+                   "live_label": workload.describe(learned["live"]["mix"])["label"]}
+    return {"object": "cost_basis", "basis": info, "blend": blend, "standard": standard,
+            "standard_label": (workload.describe(standard) or {}).get("label"),
+            "preference": tenants.get_settings(ws["id"])[0].get("cost_basis") if ws else None,
+            "learned": learned, "editable": bool(ws and admin),
+            "method": {"half_life_days": workload.HALF_LIFE_DAYS, "prior_calls": workload.PRIOR_CALLS,
+                       "min_calls": workload.MIN_CALLS, "republish_seconds": workload.REPUBLISH_SECONDS,
+                       "move_cached_share": workload.MOVE_CACHED, "move_ratio": workload.MOVE_RATIO,
+                       "estimate_weight": workload.EST_WEIGHT, "docs": "docs/COST_BASIS.md"}}
+
+
+@route("GET", "/api/cost-basis")
+def api_cost_basis(h, ctx):
+    """The workspace's cost basis (how input, cached-input and output prices weigh into one $/M) and what it learned."""
+    return cost_basis_payload(ctx.ws, ctx.admin)
+
+
+@route("PUT", "/api/cost-basis", "user")
+def api_cost_basis_save(h, ctx):
+    """{"basis": "usage" | "standard" | "custom", "custom": {"input", "cached", "output"}}: what the workspace prices
+    on. Its picks, routes, price limits and the League follow at once."""
+    need_admin(ctx)
+    write_limit(ctx)
+    try:
+        tenants.set_cost_basis(ctx.ws, h.body())
+    except ValueError as e:
+        raise ApiError(HTTPStatus.BAD_REQUEST, str(e)) from None
+    return cost_basis_payload(ctx.ws, True)
+
+
+@route("GET", "/v1/cost-basis", "key")
+def v1_cost_basis(h, ctx):
+    """The cost basis the workspace's picks, routes and blended prices use, and the token mix its agents' calls show."""
+    hdrs = metered(h, ctx)
+    out = cost_basis_payload(ctx.ws)
+    out.pop("editable", None)
     return HTTPStatus.OK, out, hdrs
 
 

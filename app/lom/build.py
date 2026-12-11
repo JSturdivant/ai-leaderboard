@@ -70,7 +70,7 @@ def _minimal(cands):
 
 def lowest_price(chan, blend):
     """(blended, channel, candidate) of the cheapest offer across the channels, ties to the earlier channel; None if empty."""
-    flat = [(sc.blended(c["in"], c["out"], blend), CHANNELS.index(ch), ch, c) for ch in CHANNELS for c in chan.get(ch) or []]
+    flat = [(sc.offer_blended(c, blend), CHANNELS.index(ch), ch, c) for ch in CHANNELS for c in chan.get(ch) or []]
     if not flat:
         return None
     b, _, ch, c = min(flat, key=lambda t: (t[0], t[1]))

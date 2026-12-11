@@ -3,13 +3,14 @@
 Runs from the scheduler at most once an hour (and is cheap: three indexed DELETEs):
   * the Chooser log beyond its age limit, in every workspace (also ones that stopped calling, which the
     per-write pruning in chooserlog.record never reaches);
-  * expired sessions, and single-use tokens (verification, reset, invitation, install codes) a while after expiry.
+  * expired sessions, and single-use tokens (verification, reset, invitation, install codes) a while after expiry;
+  * the Auto-Chooser's per-session answer lengths (workload.py) once a session has been idle for two days.
 """
 
 import threading
 import time
 
-from . import auth, chooserlog
+from . import auth, chooserlog, workload
 from .util import log
 
 EVERY = 3600
@@ -21,7 +22,8 @@ def run(now=None):
     """Sweep now. Returns {what: rows deleted}."""
     now = now or time.time()
     sessions, tokens = auth.purge_expired(now)
-    out = {"chooser_log": chooserlog.prune_all(now), "sessions": sessions, "auth_tokens": tokens}
+    out = {"chooser_log": chooserlog.prune_all(now), "sessions": sessions, "auth_tokens": tokens,
+           "chooser_sessions": workload.prune_sessions(now)}
     if any(out.values()):
         log.info("housekeeping: deleted %s", ", ".join(f"{n} {k}" for k, n in out.items() if n))
     return out

@@ -10,7 +10,8 @@ Method (see README):
   * an alias's fit treats a missing category the same way (it counts at that category's prior);
   * best fit: the price limit (and the other requirements) is a hard filter; the models that pass it are ranked by
     a 0-100 score that weighs the fit (performance), cost and latency by the mode's priorities;
-  * $/Intelligence = blended $/M tokens / score * 100  (cost of 100 points at this efficiency).
+  * $/Intelligence = blended $/M tokens / score * 100  (cost of 100 points at this efficiency). The blend is the
+    workspace's cost basis: the deployment's fixed ratio, or the token mix its agents actually use (workload.py).
 """
 
 import math
@@ -41,9 +42,19 @@ def normalize(v, scale):
     return max(0.0, min(100.0, 100.0 * (v - lo) / (hi - lo)))
 
 
-def blended(price_in, price_out, blend):
-    wi, wo = blend["input"], blend["output"]
-    return (price_in * wi + price_out * wo) / (wi + wo)
+def blended(price_in, price_out, blend, price_cached=None):
+    """$/M for a token mix `blend` ({"input", "output"[, "cached"]}, any scale): the expected price of one token of that
+    workload. "cached" is the share of input read from a prompt cache, billed at `price_cached` (the offer's cache-read
+    price; the input price when the offer has none, so an offer without caching pays full price for it). The deployment
+    default {"input": 3, "output": 1} has no cached share; a workspace's learned mix has one (workload.py)."""
+    wi, wo, wc = blend["input"], blend["output"], blend.get("cached") or 0
+    pc = price_in if price_cached is None else price_cached
+    return (price_in * wi + pc * wc + price_out * wo) / (wi + wc + wo)
+
+
+def offer_blended(c, blend):
+    """blended() for one price offer (a channel candidate: {"in", "out", "cr"?})."""
+    return blended(c["in"], c["out"], blend, c.get("cr"))
 
 
 def composite(norm_scores, weights, min_coverage, confident_coverage, prior=None):

@@ -25,7 +25,7 @@
     </div>
 </header>
 <div class="wrap docs">
-    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#choose">Agents: the Chooser</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
+    <nav aria-label="API sections"><a href="#auth">Authentication</a><a href="#choose">Agents: the Chooser</a><a href="#routes">Routes</a><a href="#config">Alias config</a><a href="#mcp">MCP</a><a href="#recs">Recommendations</a><a href="#alias">One alias</a><a href="#models">Models &amp; market</a><a href="#cost-basis">Cost basis</a><a href="#deals">Deals</a><a href="#webhooks">Webhooks</a><a href="#limits">Rate limits</a><a href="#errors">Errors</a></nav>
     <article>
         <span class="eyebrow">API reference · v1</span>
         <h1>League of Models API</h1>
@@ -148,6 +148,15 @@
         <p>OpenAI-compatible list of your aliases (so SDKs and agent frameworks can discover them), each with the model it routes to.</p>
         <div class="endpoint"><span class="verb">GET</span>/v1/market?q=flash&amp;limit=50</div>
         <p>The market snapshot: every purchasable model with its lowest price and use-case scores (coding, agentic, reasoning, math, chat, multimodal, enterprise). <code>q</code> filters by id or name; <code>limit</code> is 1–500.</p>
+
+        <h2 id="cost-basis">Cost basis</h2>
+        <div class="endpoint"><span class="verb">GET</span>/v1/cost-basis</div>
+        <p>How your workspace weighs input, cached-input and output prices into the one blended $/M that picks, routes, price limits, <code>/v1/market</code>, <code>/v1/deals</code> and <code>/v1/recommendations</code> use. By default it is learned from your agents' Auto-Chooser calls: the share of input a prompt cache would serve (the prefix each call repeats from the session's last one, within the cache's lifetime) and the visible answer per input token (from the billed usage agents report in <code>metadata.last_call</code>). Token sums with a 7-day half-life, shrunk toward the standard 3 input : 1 output until there are enough calls, and republished at most hourly and only on a material change, so routes stay stable.</p>
+        <div class="code"><div class="code-head"><i></i><i></i><i></i><span>response (abridged)</span></div><pre>{ <span class="k">"basis"</span>: { <span class="k">"source"</span>: <span class="s">"usage"</span>, <span class="k">"label"</span>: <span class="s">"42:1 input:output, 70% of input cached"</span> },
+  <span class="k">"blend"</span>: { <span class="k">"input"</span>: <span class="n">0.29</span>, <span class="k">"cached"</span>: <span class="n">0.69</span>, <span class="k">"output"</span>: <span class="n">0.023</span> },
+  <span class="k">"standard"</span>: { <span class="k">"input"</span>: <span class="n">3</span>, <span class="k">"output"</span>: <span class="n">1</span> },
+  <span class="k">"learned"</span>: { <span class="k">"published"</span>: {…}, <span class="k">"live"</span>: { <span class="k">"calls"</span>: <span class="n">412.6</span>, <span class="k">"observed"</span>: { <span class="k">"cached_share"</span>: <span class="n">0.71</span>, <span class="k">"billed_output_per_input"</span>: <span class="n">0.022</span> } } } }</pre></div>
+        <p><code>blended = input · price_in + cached · (cache_read or price_in) + output · price_out</code>, weights summing to 1: an offer without prompt caching pays its full input price for the cached share. Thinking tokens are left out (they depend on the model; the Chooser prices them per call). Owners and admins choose <i>usage</i>, <i>standard</i> or a <i>custom</i> mix under <b>Settings → Cost basis</b>. The Chooser itself always prices a call on its own tokens; its answer-length estimate learns from your workspace's and the session's billed answers (<code>assumptions.output_estimate</code>).</p>
 
         <h2 id="deals">Deals</h2>
         <div class="endpoint"><span class="verb">GET</span>/v1/deals</div>

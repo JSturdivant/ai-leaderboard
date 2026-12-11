@@ -251,7 +251,7 @@ class RetentionTests(unittest.TestCase):
         chooserlog.record(ws, body={"prompt": "new"})
         db.run("UPDATE chooser_log SET at=? WHERE id=(SELECT MIN(id) FROM chooser_log)", now - (chooserlog.KEEP_DAYS + 1) * 86400)
         out = housekeeping.run(now)
-        self.assertEqual(out, {"chooser_log": 1, "sessions": 1, "auth_tokens": 1})
+        self.assertEqual(out, {"chooser_log": 1, "sessions": 1, "auth_tokens": 1, "chooser_sessions": 0})
         self.assertIsNotNone(auth.session(live))
         self.assertIsNotNone(db.one("SELECT 1 AS ok FROM auth_tokens WHERE id=?", new_tok))
         self.assertEqual(db.one("SELECT COUNT(*) AS n FROM chooser_log")["n"], 1)
