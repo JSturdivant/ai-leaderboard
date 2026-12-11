@@ -12,7 +12,7 @@ from lom import LATEST, league, settings
 from lom.sources import SOURCES
 from lom.store import disabled_sources, interval_seconds, load_config, load_status
 
-UPDATED = "December 6, 2026"
+UPDATED = "December 11, 2026"
 
 
 def _contact():
@@ -83,17 +83,38 @@ def privacy_page():
         ("not", "What we never collect", "<p>We do not proxy model traffic, so we never see your model responses. We store "
          "no provider or router API keys.</p>"),
         ("use", "How we use it", "<p>To run the Service, secure it, bill for it, answer support requests and send service "
-         "email (verification, password resets, invitations, quota and billing notices). We do not sell personal data "
-         "and do not use your workspace data to train models.</p>"),
+         "email (verification, password resets, invitations, quota and billing notices), and to maintain and improve the "
+         "Service (for example debugging, performance, abuse prevention and the quality of recommendations). We do not "
+         "use your workspace data to train models.</p>"),
+        ("sharing", "No sale, licensing or marketing use", "<p>We do not sell or license your data to any third party. "
+         "We do not use your data for marketing, advertising or targeting purposes. We share data only with the "
+         "subprocessors listed below, as needed to run the Service, and as described under Legal protections.</p>"),
         ("retention", "Retention", "<ul><li>Chooser log: the newest 5,000 entries per workspace, and nothing older than 30 days; "
          "you can clear it at any time.</li><li>Pick history: as long as your plan's history window.</li>"
          "<li>Sessions expire after 30 days. Password-reset and verification links expire after 1 hour and 3 days.</li>"
-         "<li>Account and workspace data: until you delete them, then removed from the live database within 30 days.</li></ul>"),
+         "<li>Account and workspace data: until you delete them, then removed from the live database within 30 days.</li></ul>"
+         "<p>The periods above are operating defaults, not limits on us. We reserve the right to retain data for up to "
+         "720 days to improve the Service and for other legitimate, reasonable purposes, such as security, fraud "
+         "prevention, backups, dispute resolution and compliance with legal obligations. We may keep data longer where "
+         "the law requires it or where it is needed for a legal claim.</p>"),
         ("processors", "Subprocessors", "<ul><li>Stripe: payments.</li><li>Google (Tag Manager / Analytics): page-view "
          "analytics on the hosted site.</li><li>Our hosting provider: compute and storage.</li><li>Our email provider: "
          "service email.</li></ul><p>Enterprise customers are told about subprocessor changes in advance.</p>"),
-        ("rights", "Your rights", f"<p>You can see, export, correct and delete your data. Most of it is editable in the app; "
-         f"for anything else, or to make a GDPR or CCPA request, write to {c}. We answer within 30 days.</p>"),
+        ("rights", "Your rights", f"<p>You can ask us in writing to delete your data or to send you a copy of it. Most of it is editable in the "
+         f"app; for anything else, or to make a GDPR or CCPA request, write to {c}. We will make best efforts to "
+         f"comply within 90 days. We may need to verify your identity first, and we may decline or limit a request "
+         f"where the law allows or requires it, for example where we must keep data for legal or security reasons.</p>"),
+        ("legal", "Legal protections", "<p>We may access, preserve and disclose data when we believe in good faith "
+         "that it is necessary to: comply with applicable law, regulation, legal process or a lawful government "
+         "request; enforce our Terms; detect, prevent or address fraud, abuse, security or technical issues; protect "
+         "the rights, property or safety of League of Models, our users or the public; or establish or defend legal "
+         "claims. If we are involved in a merger, acquisition, financing, reorganization or sale of assets, data may "
+         "be transferred as part of that transaction, subject to this policy. We may also use aggregated or "
+         "de-identified data that cannot reasonably be used to identify you for any lawful purpose. Nothing in this "
+         "policy limits these rights.</p>"),
+        ("changes", "Changes to this policy", "<p>We reserve the right to change this policy at any time and without "
+         "notice. The “Last updated” date above shows the latest revision, and continuing to use the Service means "
+         "you accept the current version.</p>"),
         ("contact", "Contact", f"<p>Privacy questions: {c}.</p>"),
     ]
     return league.shell("Privacy Policy", "How League of Models handles your data.",
