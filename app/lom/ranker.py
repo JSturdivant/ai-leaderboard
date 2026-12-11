@@ -610,7 +610,7 @@ def rank(snapshot, req, tri=None):
             drop("not_free"); continue
         if f["free"] is False and usd == 0:
             drop("free_excluded"); continue
-        blended = sc.blended(p_in, p_out, snapshot["config"]["blend"])
+        blended = sc.offer_blended(est["cand"], snapshot["config"]["blend"])
         if (lim["max_cost_per_request"] is not None and usd > lim["max_cost_per_request"] + 1e-12) or \
            (lim["max_blended_cost"] is not None and blended > lim["max_blended_cost"] + 1e-12) or \
            (lim["max_input_cost"] is not None and p_in > lim["max_input_cost"] + 1e-12) or \

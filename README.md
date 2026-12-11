@@ -65,6 +65,13 @@ The app's nav follows that split:
   `app/config.json`). Picks and routes are priced at the deal, so a new deal that brings a better model under an alias's
   cap changes the pick (and the route) at the next refresh, and it reverts when the deal ends. The League → Deals and
   `GET /v1/deals` show every deal and which picks it changes against the picks at regular prices.
+* **Cost basis from usage:** every blended $/M (picks, Auto-Alias routes, price limits, Matrix, Leaderboard, Deals)
+  weighs input, cached-input and output prices by the token mix the workspace's agents actually use, learned from
+  their Auto-Chooser calls (cached share of input, visible answer per input token; token sums, 7-day half-life,
+  shrunk toward the standard 3:1, republished only on a material change). An agent at 40:1 with most input cached is
+  priced as one, so a model with cheap cache reads beats one with a cheap input price and no caching. The Chooser's
+  per-call answer estimate learns from the workspace's and the session's billed answers. Settings → Cost basis,
+  `GET /v1/cost-basis`, [docs/COST_BASIS.md](docs/COST_BASIS.md).
 * **Explainable:** every fit shows its arithmetic, benchmark by benchmark.
 * **Approved providers:** pick the routers and lab APIs a workspace may buy through (OpenRouter, Nous Portal,
   Anthropic, OpenAI, Google, xAI, DeepSeek, Mistral…) under Settings → Approved providers (owners and admins).
@@ -118,10 +125,11 @@ docker run -p 8787:8787 --env-file .env -v lom-data:/data lom
 | `app/lom/chooser.py` | the Chooser API for agents (`POST /v1/choose`, alias `/v1/select`): model, provider, reasoning level |
 | `app/lom/chooserlog.py` | the Chooser log (every request and answer, per workspace) |
 | `app/lom/chooserreport.py` | the Chooser performance report (savings, upgrades, performance vs the default models) |
+| `app/lom/workload.py` | the cost basis learned from usage, and the Chooser's per-call answer-length estimate ([docs](docs/COST_BASIS.md)) |
 | `integrations/hermes/lom-chooser/` | Hermes Agent plugin: asks `/v1/choose` before every LLM call ([docs](docs/HERMES.md)) |
 | `app/lom/aliasconfig.py`, `mcp.py` | the alias config download and the MCP server |
 | `app/web/downloads/lom_mcp.py` | stdio MCP bridge for desktop agents (standalone, stdlib only) |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md), [Chooser report](docs/CHOOSER_REPORT.md), [Chooser review](docs/CHOOSER_REVIEW.md) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [go-to-market](docs/GTM.md), [brand](docs/BRAND.md), [methodology](docs/METHODOLOGY.md), [Hermes Chooser](docs/HERMES.md), [Chooser Modes](docs/CHOOSER_MODES.md), [Chooser algorithm](docs/CHOOSER_ALGORITHM.md), [Chooser report](docs/CHOOSER_REPORT.md), [Chooser review](docs/CHOOSER_REVIEW.md), [cost basis](docs/COST_BASIS.md) |
 
 Public API reference: `/docs` on any running instance.
 

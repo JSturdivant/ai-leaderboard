@@ -49,6 +49,13 @@ endpoint, and Nous Portal. To keep the comparison honest, it ignores batch prici
 unhealthy endpoints (status ≠ OK or <80% uptime) and *third-party* 4-bit endpoints (benchmarks were run on
 full-precision serving). A lab's own endpoint is never excluded. All of that is in `config.json`.
 
+**Blended cost** = one $/M per offer, weighted by the workspace's **cost basis**:
+`w_input · input + w_cached · (cache_read or input) + w_output · output`. The deployment default is 3 input : 1
+output with no cached share (`cost.blend`); a workspace's default is the token mix its agents actually use, learned
+from their Auto-Chooser calls (the share of input a prompt cache would serve, and the visible answer per input
+token), so an agent workload is priced as one. "Cheapest" is chosen per basis, so a provider with cheap cache reads
+can be a model's lowest price for one workspace and not another. Method: [COST_BASIS.md](COST_BASIS.md).
+
 **Approved providers** limit where models may be bought. Every price carries `via`, the provider you would pay:
 `openrouter` for any OpenRouter endpoint (the lab's own serving there included), `nous` for Nous Portal, the lab id
 (`anthropic`, `openai`, `google`, …) for a direct list price. The provider catalogue and the LiteLLM keys each lab id
@@ -144,7 +151,7 @@ weight or, for Thinking, a small one, so they only drive a pick when you or the 
 ## Cost caps and floors
 
 An alias ranks purely by fit; cost only limits which models are eligible. `max_cost` is the cap and `min_cost`
-the floor (blended $/M). Caps alone nest (Cheap ⊂ Daily ⊂ Big ⊂ Jumbo), so whenever the cheapest strong model
+the floor (blended $/M, on the workspace's cost basis, so they bound what it actually pays per token). Caps alone nest (Cheap ⊂ Daily ⊂ Big ⊂ Jumbo), so whenever the cheapest strong model
 has the top fit every capped alias collapses onto it. A floor gives a premium alias its own band: the Big
 preset is $0.25–$1, so it can never just repeat Daily's pick. Workspaces override floors per alias like caps
 (`floors` in `PUT /api/workspace/tuning`, null = no floor).
@@ -152,7 +159,8 @@ preset is $0.25–$1, so it can never just repeat Daily's pick. Workspaces overr
 ## Limitations
 
 - **Price is per token, not per task.** Reasoning models spend more output tokens, so they cost more than
-  their $/M suggests. Treat the leaderboard as a shortlist generator, then check real task cost.
+  their $/M suggests (the cost basis leaves thinking out on purpose; the Auto-Chooser prices it per call). Treat the
+  leaderboard as a shortlist generator, then check real task cost.
 - Artificial Analysis' own API now needs a key (its legacy endpoints were retired Nov 2026), so only the
   indices OpenRouter republishes are used. Speed/latency aren't shown: OpenRouter returns them only to
   authenticated requests.
