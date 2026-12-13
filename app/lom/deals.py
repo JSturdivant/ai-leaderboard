@@ -194,7 +194,7 @@ def collect(models, blend, now, new_hours=48):
                 if key in seen:  # a lab's own endpoint is listed under both "openrouter" and "primary"
                     continue
                 seen.add(key)
-                b, rb = sc.blended(c["in"], c["out"], blend), sc.blended(c["reg_in"], c["reg_out"], blend)
+                b, rb = sc.offer_blended(c, blend), sc.offer_blended(undo(c), blend)
                 best = (low.get("via"), low["provider"], low["in"], low["out"]) == key
                 since = d.get("since") or now
                 out.append({

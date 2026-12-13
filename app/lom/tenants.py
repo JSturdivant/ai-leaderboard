@@ -10,6 +10,7 @@ Stored settings (ws_settings.data, JSON):
    "webhook":        {"url": "...", "secret": "sb1....", "legacy_token": false},   # secret sealed (secretbox.py)
    "routes":         {"Coding": {"mode": "auto", "pinned": null, "fallbacks": 2}},   # see router.py
    "approved_providers": ["openrouter", "anthropic"],   # null/absent = every provider the deployment offers
+   "cost_basis":     {"basis": "usage"},   # usage (learned, workload.py) | standard (config 3:1) | custom {"custom": {...}}
    "chooser":        {"default_mode": "Default",                        # null = the preset Default; see "Chooser modes" below
                       "modes": {"Coding": {"tradeoff": {...}, "constraints": {...}, "options": {...}}}}}
 
@@ -29,7 +30,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from . import LATEST, db, deals, plans, providers, recommend, router, secretbox, settings, view
+from . import LATEST, db, deals, plans, providers, recommend, router, secretbox, settings, view, workload
 from . import picks as picks_mod
 from . import weights as W
 from .store import load_config
@@ -58,6 +59,7 @@ def snapshot():
 
 
 _views = {"snap": None, "items": {}}
+VIEW_CACHE = 128  # workspace views (provider set x cost basis) kept per snapshot
 _json_cache = {}
 
 
@@ -74,25 +76,48 @@ def approved_ids(ws, snap):
     return ids & set(offered) if offered is not None else ids
 
 
+def standard_blend(snap=None):
+    """The deployment's blend (config.json cost.blend), also from a workspace view priced on another basis."""
+    cfg = (snap or {}).get("config") or {}
+    return (cfg.get("cost_basis") or {}).get("standard") or cfg.get("blend") or load_config()["cost"]["blend"]
+
+
+def cost_basis(ws, snap=None):
+    """(blend, info) the workspace prices on: the token mix its agents use (workload.py) unless it chose the
+    deployment's standard blend or a custom one. The beta key / no workspace: the standard blend."""
+    snap = snap or snapshot()
+    default = standard_blend(snap)
+    if not ws:
+        return workload.resolve(None, None, default)
+    pref = get_settings(ws["id"])[0].get("cost_basis")
+    learned = workload.published(ws["id"]) if (pref or {}).get("basis", "usage") == "usage" else None
+    blend, info = workload.resolve(pref, learned, default)
+    return blend, {**info, "standard": default}
+
+
 def view_for(ws, snap=None):
-    """The workspace's slice of the market snapshot (the snapshot itself when it approves everything). Cached per
-    snapshot and provider set; an already-restricted view is returned as is."""
+    """The workspace's slice of the market snapshot, priced on its cost basis (the snapshot itself when it approves
+    everything and prices on the standard blend). Cached per snapshot, provider set and blend; an already-restricted
+    view is returned as is."""
     snap = snap or snapshot()
     if not snap or snap.get("_view"):
         return snap
     ids = approved_ids(ws, snap)
-    if ids is None:
+    blend, basis = cost_basis(ws, snap) if ws else (None, None)
+    if basis and basis["source"] == "standard":
+        blend = None
+    if ids is None and blend is None:
         return snap
-    key = frozenset(ids)
+    key = (frozenset(ids) if ids is not None else None, tuple(sorted(blend.items())) if blend else None)
     with _snap_lock:
         if _views["snap"] is not snap:
             _views.update(snap=snap, items={})
         hit = _views["items"].get(key)
     if hit is None:
-        hit = view.restrict(snap, ids)
+        hit = view.restrict(snap, ids, blend, basis)
         with _snap_lock:
             if _views["snap"] is snap:
-                if len(_views["items"]) >= 64:
+                if len(_views["items"]) >= VIEW_CACHE:
                     _views["items"].pop(next(iter(_views["items"])))
                 _views["items"][key] = hit
     return hit
@@ -136,7 +161,7 @@ def presets():
 
 def _blank():
     return {"alias_defs": {}, "weights": {}, "caps": {}, "floors": {}, "current_models": {}, "webhook": {}, "routes": {}, "approved_providers": None,
-            "chooser": {"default_mode": None, "modes": {}}}
+            "chooser": {"default_mode": None, "modes": {}}, "cost_basis": None}
 
 
 def init_workspace(wsid, starter=True, data=None):
@@ -183,7 +208,15 @@ def clean(data):
             "current_models": {a: m for a, m in (data.get("current_models") or {}).items() if a in data["alias_defs"] and m},
             "routes": {a: {k: v for k, v in r.items() if k not in router.LEGACY} for a, r in (data.get("routes") or {}).items()
                        if a in data["alias_defs"] and isinstance(r, dict)},
-            "approved_providers": [i for i in data["approved_providers"] if isinstance(i, str)] if isinstance(data.get("approved_providers"), list) else None}
+            "approved_providers": [i for i in data["approved_providers"] if isinstance(i, str)] if isinstance(data.get("approved_providers"), list) else None,
+            "cost_basis": _clean_cost_basis(data.get("cost_basis"))}
+
+
+def _clean_cost_basis(raw):
+    try:
+        return workload.parse_preference(raw)
+    except ValueError:
+        return None
 
 
 def effective_defs(data):
@@ -215,7 +248,8 @@ def public_settings(ws, data, ver):
     hook = data.get("webhook") or {}
     secret = webhook_secret(hook)
     return {"alias_defs": data["alias_defs"], "weights": data["weights"], "caps": data["caps"],
-            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "chooser": data["chooser"], "version": ver,
+            "floors": data["floors"], "current_models": data["current_models"], "routes": data["routes"], "approved_providers": data["approved_providers"], "chooser": data["chooser"],
+            "cost_basis": data["cost_basis"], "version": ver,
             "webhook": {"url": hook.get("url") or "", "secret_hint": (secret or "")[-4:], "has_secret": bool(secret)}}
 
 
@@ -320,6 +354,17 @@ def set_approved_providers(ws, raw):
     ver = _put(ws["id"], data)
     recompute(ws)
     db.event("providers.updated", ws["id"], approved=data["approved_providers"])
+    return data, ver
+
+
+def set_cost_basis(ws, raw):
+    """Save how the workspace weighs input, cached-input and output prices ({"basis": "usage" | "standard" | "custom",
+    "custom": {...}}; None = usage, the default). Picks, routes, price limits and the League follow at once."""
+    data, _, _ = get_settings(ws["id"])
+    data["cost_basis"] = workload.parse_preference(raw)
+    ver = _put(ws["id"], data)
+    recompute(ws)
+    db.event("cost_basis.updated", ws["id"], basis=(data["cost_basis"] or {}).get("basis", "usage"))
     return data, ver
 
 

@@ -588,6 +588,13 @@ body.read-only .alias-card input, body.read-only .alias-card select { pointer-ev
 @media (max-width: 760px) { .stat-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .key-form .check { text-transform: none; letter-spacing: normal; font-weight: 400; color: var(--text-primary); font-size: 0.88rem; }
 .key-form .check b { font-weight: 600; }
+/* settings → cost basis */
+.cb-form { display: grid; gap: 12px; margin-top: 4px; }
+.cb-form fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; }
+.cb-form .check { display: flex; align-items: baseline; gap: 8px; cursor: pointer; text-transform: none; letter-spacing: normal; font-weight: 400; color: var(--text-primary); font-size: 0.88rem; }
+.cb-form .check b { font-weight: 600; }
+.cb-form .cb-custom { display: grid; grid-template-columns: repeat(3, minmax(0, 170px)); gap: 10px; }
+.cb-form .cb-custom[hidden] { display: none; }
 
 /* ── batch 4: polish and accessibility ─────────────────────────────────────────── */
 /* the leaderboard scrolls with the page where it fits (header sticks under the top bar); narrower screens scroll it sideways */

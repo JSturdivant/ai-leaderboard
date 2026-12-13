@@ -70,7 +70,7 @@ class StoreTests(unittest.TestCase):
         self.env.stop()
 
     def test_observations_accumulate_per_workspace(self):
-        self.assertEqual(cal.load(self.ws), {"tokenizer": {}, "reasoning": {}})
+        self.assertEqual(cal.load(self.ws), {"tokenizer": {}, "reasoning": {}, "output": {}})
         cal.observe(self.ws, CALL)
         cal.observe(self.ws, {**CALL, "prompt_tokens": 1100, "reasoning_tokens": 300})
         got = cal.load(self.ws)
@@ -78,7 +78,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertAlmostEqual(r, math.sqrt(1.3 * 1.1), places=6)       # a running geometric mean
         self.assertAlmostEqual(got["reasoning"]["coder/pro"][0], math.sqrt(1.5 * 0.5), places=6)
-        self.assertEqual(cal.load("another-workspace"), {"tokenizer": {}, "reasoning": {}})
+        self.assertEqual(cal.load("another-workspace"), {"tokenizer": {}, "reasoning": {}, "output": {}})
         self.assertEqual(cal.observe(None, CALL), [])
 
     def test_the_newest_call_keeps_a_minimum_weight(self):

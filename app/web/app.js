@@ -26,6 +26,7 @@
         xiaomi: "#06b6d4", tencent: "#0ea5e9", amazon: "#a16207", cohere: "#c084fc", other: "#64748b",
     };
     const BLEND_LABEL = { "3:1": "blended 3:1 in:out", "1:1": "blended 1:1 in:out", "1:0": "input price", "0:1": "output price" };
+    const BLENDS = ["usage", "3:1", "1:1", "1:0", "0:1"];
     const PREF_KEY = "lom-prefs-v1";
     const VIEWS = ["modes", "chooser", "chooser-report", "auto-alias", "deals", "matrix", "leaderboard", "methodology", "settings"];
     // The top nav has one entry per group: Modes, the two products (Auto-Chooser: controls + reporting; Auto-Alias),
@@ -51,7 +52,7 @@
     let topLabs = [];
 
     const DEFAULTS = {
-        dim: "cat:coding", blend: "3:1", fade: 90, hide: 0, q: "", labsOff: [], frontier: true, caps: true, grid: false, mineOnly: false,
+        dim: "cat:coding", blend: "usage", fade: 90, hide: 0, q: "", labsOff: [], frontier: true, caps: true, grid: false, mineOnly: false,
         minScore: 50, fEfficient: false, fFree: false, fTools: false, fConfident: false,
         sort: { key: "usd", dir: 1 }, capOverride: {}, floorOverride: {}, current: {}, weights: {}, wOpen: {}, wCatOpen: {},
     };
@@ -60,6 +61,10 @@
     function loadPrefs() {
         let saved = {};
         try { saved = JSON.parse(localStorage.getItem(PREF_KEY) || "{}"); } catch (e) { /* ignore */ }
+        // 3:1 was the default before the workspace cost basis: a saved 3:1 is that default, not a choice, so it moves
+        // to "usage" (the basis picks and routes use on the server) once; a ratio chosen after this is kept
+        if (!saved.blendV2) { if (saved.blend === "3:1") saved.blend = "usage"; saved.blendV2 = true; }
+        if (!BLENDS.includes(saved.blend)) delete saved.blend;
         return { ...DEFAULTS, ...saved, weights: {}, capOverride: {}, floorOverride: {}, current: {} };
     }
     function savePrefs() {
@@ -110,7 +115,30 @@
     }
 
     // ── derived per-model values ─────────────────────────────────────────────────────
-    const blendObj = () => { const [i, o] = P.blend.split(":").map(Number); return { input: i, output: o }; };
+    // The cost basis: "usage" is the workspace's own (its agents' token mix, learned by the server; the standard
+    // 3:1 until it has one), the others are fixed input:output ratios. Cached input is priced at an offer's
+    // cache-read price, or its input price when it has none (lom/workload.py, docs/COST_BASIS.md).
+    const blendObj = () => {
+        if (P.blend === "usage") {
+            const b = (DATA && DATA.config && DATA.config.blend) || { input: 3, output: 1 };
+            return { input: +b.input || 0, cached: +b.cached || 0, output: +b.output || 0 };
+        }
+        const [i, o] = P.blend.split(":").map(Number); return { input: i, cached: 0, output: o };
+    };
+    const blendPrice = (c, b) => (c.in * b.input + (c.cr == null ? c.in : c.cr) * b.cached + c.out * b.output) / (b.input + b.cached + b.output);
+    function describeBlend(b) {
+        const c = +b.cached || 0, inp = (+b.input || 0) + c, out = +b.output || 0;
+        if (!out) return "input price";
+        if (!inp) return "output price";
+        const r = inp / out, share = c / inp;
+        return `${r >= 10 ? Math.round(r) : +r.toFixed(1)}:1 input:output${share >= 0.005 ? `, ${Math.round(share * 100)}% of input cached` : ""}`;
+    }
+    const basisInfo = () => {
+        const cb = DATA && DATA.config && DATA.config.cost_basis;
+        return cb || { source: "standard", label: describeBlend((DATA && DATA.config && DATA.config.blend) || { input: 3, output: 1 }) };
+    };
+    const BASIS_SOURCE = { usage: "your agents' usage", standard: "the standard ratio", custom: "your custom ratio" };
+    const blendLabel = () => (P.blend === "usage" ? `${basisInfo().label}, ${BASIS_SOURCE[basisInfo().source] || "cost basis"}` : BLEND_LABEL[P.blend]);
 
     function prepare() {
         const b = blendObj();
@@ -120,7 +148,7 @@
             let best = null;
             for (const ch of CHANNELS) {
                 for (const c of m.cost.channels[ch] || []) {
-                    const v = (c.in * b.input + c.out * b.output) / (b.input + b.output);
+                    const v = blendPrice(c, b);
                     if (!best || v < best.v - 1e-12) best = { v, ch, c };
                 }
             }
@@ -629,7 +657,7 @@
                 },
                 scales: {
                     x: { type: "logarithmic", min: X_MIN, max: xMax,
-                        title: { display: true, text: `Lowest available cost, $/M tokens (${BLEND_LABEL[P.blend]})`, color: textColor, font: { size: fs + 1, weight: "600" } },
+                        title: { display: true, text: `Lowest available cost, $/M tokens (${blendLabel()})`, color: textColor, font: { size: fs + 1, weight: "600" } },
                         grid: { color: grid },
                         afterBuildTicks: (axis) => { const t = []; for (let e = -2; e <= 3; e++) [1, 3].forEach((k) => { let v = k * Math.pow(10, e); v = Number(v.toPrecision(2)); if (v >= 0.01 && v <= axis.max * 1.01) t.push({ value: v }); }); t.unshift({ value: FREE_X }); axis.ticks = t; },
                         ticks: { color: textColor, font: { size: fs }, callback: (v) => (v === FREE_X ? "Free" : "$" + v) } },
@@ -1498,7 +1526,7 @@
     function renderDetail() {
         const el = $("detailPanel"), m = byId[selectedId];
         if (!m) { el.hidden = true; $("drawerScrim").hidden = true; return; }
-        const costRows = CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((c) => ({ ch, c, v: (c.in * blendObj().input + c.out * blendObj().output) / (blendObj().input + blendObj().output) })));
+        const costRows = CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((c) => ({ ch, c, v: blendPrice(c, blendObj()) })));
         const best = Math.min(...costRows.map((r) => r.v));
         const cats = DATA.config.categories;
         const metricRows = Object.entries(m.metrics).map(([k, d]) => ({ k, d, meta: DATA.metrics[k] })).filter((r) => r.meta).sort((a, b) => (b.d.s ?? -1) - (a.d.s ?? -1));
@@ -1704,7 +1732,7 @@
             ["Thin", `Fewer benchmarks than usual (under ${Math.round(sc.confident_coverage * 100)}% of the weight) stand behind the score, so treat it as a rougher estimate. Drawn as a hollow dot on the matrix.`],
             ["Lowest available cost", `The cheapest of three channels: the lab's own price (primary), OpenRouter's cheapest healthy endpoint, and Nous Portal, counting only approved providers (${approvedText()}). Batch pricing, priority/flex tiers, unhealthy endpoints and third-party 4-bit endpoints are excluded.`],
             ["Approved providers", "The routers and lab APIs this workspace may buy through, set by its owners and admins under Settings (the deployment's config.json decides which are offered at all). Prices from anyone else are ignored, and a model with no approved price is left out of picks, the matrix, the leaderboard, the ranking API and the gateway."],
-            ["Blended cost", "Input and output prices combined into one $/M tokens figure at a chosen ratio (default 3 input : 1 output). Input-only and output-only views are available from the cost-basis menu."],
+            ["Blended cost", `Input, cached-input and output prices combined into one $/M tokens figure, weighted by the workspace's cost basis: the token mix its agents actually send and receive, learned from their Auto-Chooser calls (now ${basisInfo().label}), or the standard 3 input : 1 output until there is enough usage. Cached input is priced at a provider's cache-read price, or its full input price if it has none. Fixed ratios and input-only or output-only views are in the cost-basis menu; Settings → Cost basis chooses what picks and routes use.`],
             ["$ / 100 pts", "Blended $/M tokens ÷ score × 100: what 100 points of capability would cost at that model's efficiency. Lower is better; free models show Free."],
             ["Efficiency frontier", "Models for which nothing else is both cheaper (or equal) and better. Drawn as the dashed line on the matrix."],
             ["Top fit", "The three different models with the highest fit among those that meet the alias's limits (cost cap, tool use, context). Equal fits go to the cheaper model, and a model sold two ways (for example paid and :free) is listed once."],
@@ -1832,7 +1860,7 @@
         if (dim && DATA && ((dim.startsWith("cat:") && DATA.config.categories[dim.slice(4)]) || (dim.startsWith("alias:") && (WS.alias_defs || {})[dim.slice(6)]))) P.dim = dim;
         P.q = (q.get("q") || "").slice(0, 80);
         P.minScore = q.has("min") ? clamp(Number(q.get("min")) || 0, 0, 100) : DEFAULTS.minScore;
-        if (["3:1", "1:1", "1:0", "0:1"].includes(q.get("blend"))) P.blend = q.get("blend");
+        if (BLENDS.includes(q.get("blend"))) P.blend = q.get("blend");
         const [sk, sd] = (q.get("sort") || "").split(":");
         P.sort = sk ? { key: sk, dir: sd === "desc" ? -1 : 1 } : { ...DEFAULTS.sort };
         const f = (q.get("f") || "").split(",");
@@ -2075,7 +2103,7 @@
     const fmtDate = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "never");
     // ── settings: sub-pages with a left nav (#settings/<page>) ──────────────────────
     const SETTINGS_PAGES = [
-        ["general", "General", "settings"], ["members", "Members", "users"], ["providers", "Approved providers", "shield"],
+        ["general", "General", "settings"], ["members", "Members", "users"], ["providers", "Approved providers", "shield"], ["cost", "Cost basis", "sliders"],
         ["security", "Security", "lock"], ["api", "API keys", "key"], ["webhooks", "Webhooks", "zap"],
         ["usage", "Usage", "chart"], ["billing", "Plan & billing", "credit"], ["audit", "Audit log", "book"],
     ];
@@ -2169,6 +2197,7 @@
             PROV = await getJSON("/api/providers"); provDraft = keepDraft || new Set(PROV.approved);
             return providersCard();
         },
+        async cost() { COSTB = await getJSON("/api/cost-basis"); costDraft = null; return costBasisCard(); },
         async security() { return securityPage(); },
         async usage() { return usagePage(); },
         async api() { return apiKeysPage(); },
@@ -2328,6 +2357,52 @@
                 <button class="btn btn-sm" id="provReset" ${PROV.overridden ? "" : "hidden"} title="Approve every provider this deployment offers">Reset to default</button>
                 <button class="btn btn-primary" id="provSave" disabled>Save</button>` : ""}</div></div>`;
     }
+    // ── settings: cost basis (how input, cached-input and output prices weigh into one $/M) ──
+    let COSTB = null, costDraft = null;
+    const cbPct = (x) => (x == null ? "–" : `${(100 * x).toFixed(x < 0.1 ? 1 : 0)}%`);
+    const cbNum = (x, d = 0) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: d }));
+    function costBasisCard() {
+        if (!COSTB) return "";
+        const edit = COSTB.editable, pref = (costDraft || COSTB.preference || { basis: "usage" });
+        const basis = pref.basis || "usage", L = COSTB.learned || {}, live = L.live || {}, obs = live.observed || {}, w = live.weight || {};
+        const cust = pref.custom || COSTB.blend || { input: 3, cached: 0, output: 1 };
+        const opt = (v, title, hint) => `<label class="check cb-opt"><input type="radio" name="costBasis" value="${v}" ${basis === v ? "checked" : ""} ${edit ? "" : "disabled"}><span><b>${esc(title)}</b> <span class="muted small">${esc(hint)}</span></span></label>`;
+        const custom = `<div class="row2 cb-custom" ${basis === "custom" ? "" : "hidden"}>${["input", "cached", "output"].map((k) => `<label class="field"><span class="lbl">${k === "cached" ? "Cached input" : k[0].toUpperCase() + k.slice(1)} weight</span><input type="number" min="0" step="any" data-cbw="${k}" value="${+(cust[k] || 0).toFixed(4)}" ${edit ? "" : "disabled"}></label>`).join("")}</div>`;
+        const learned = `<dl class="kv">
+            <dt>Now pricing on</dt><dd><b>${esc(COSTB.basis.label || "")}</b> <span class="pill ${COSTB.basis.source === "usage" ? "good" : "muted"}">${esc(BASIS_SOURCE[COSTB.basis.source] || COSTB.basis.source)}</span></dd>
+            <dt>Published usage mix</dt><dd>${L.published ? `${esc(L.published_label)} <span class="muted small">since ${relTime(L.published_at)}</span>` : `<span class="muted">not yet: needs ${COSTB.method.min_calls} Auto-Chooser calls (${cbNum(live.calls, 1)} so far, recent calls weigh most)</span>`}</dd>
+            <dt>Live estimate</dt><dd>${esc(L.live_label || "")} <span class="muted small">(${cbPct(w.cached_share)} of the cached share and ${cbPct(w.output_per_input)} of the ratio is your own evidence, the rest the standard ${esc(COSTB.standard_label || "3:1")})</span></dd>
+            <dt>Calls observed</dt><dd>${cbNum(live.calls, 1)} requests · ${cbNum(live.billed_calls, 1)} with billed usage <span class="muted small">(decayed, ${COSTB.method.half_life_days}-day half-life)</span></dd>
+            <dt>Cached share of input</dt><dd>${cbPct(obs.cached_share)} <span class="muted small">the prefix a call repeats from the session's last call while a prompt cache would still hold it</span></dd>
+            <dt>Output per input token</dt><dd>${obs.billed_output_per_input != null ? `${cbNum(obs.billed_output_per_input, 4)} billed` : "–"}${obs.estimated_output_per_input != null ? ` · ${cbNum(obs.estimated_output_per_input, 4)} estimated` : ""} <span class="muted small">visible answer only; thinking is priced per call and per model</span></dd></dl>`;
+        return `<div class="card set-card" id="set-cost"><h2>${icon("sliders")}Cost basis</h2>
+            <p>Picks, Auto-Alias routes, price limits, the matrix and the leaderboard compare models on one blended price per million tokens. The cost basis decides how input, cached input and output prices weigh into it. The Auto-Chooser prices each call on its own tokens instead, whatever the basis.</p>
+            ${edit ? "" : `<div class="lock-note">${icon("lock")}<span>Only workspace owners and admins can change the cost basis.</span></div>`}
+            <div class="cb-form"><fieldset class="field cb-choice"><legend class="lbl">Price models on</legend>
+                ${opt("usage", "Your agents' usage", "learned from their Auto-Chooser calls; the standard ratio until there are enough")}
+                ${opt("standard", `Standard ${COSTB.standard_label || "3:1"}`, "the market convention, the same for everyone")}
+                ${opt("custom", "A custom mix", "fixed token weights for input, cached input and output")}
+            </fieldset>${custom}
+            ${edit ? `<div class="w-actions"><span style="flex:1"></span><button class="btn btn-primary" id="costSave" disabled>Save</button></div>` : ""}</div>
+            <h3 style="margin-top:18px">What your calls show</h3>${learned}
+            <p class="muted small" style="margin-top:12px">Token sums, not averages, decide the mix (a 200k-token call costs as much as 200 small ones). The published mix moves at most hourly and only when the estimate moves materially, so routes do not flap. See Methodology → Blended cost.</p></div>`;
+    }
+    function costBasisBody() {
+        const basis = (document.querySelector('input[name="costBasis"]:checked') || {}).value || "usage";
+        if (basis !== "custom") return { basis };
+        const custom = {};
+        document.querySelectorAll("input[data-cbw]").forEach((el) => { custom[el.dataset.cbw] = Math.max(0, Number(el.value) || 0); });
+        return { basis, custom };
+    }
+    async function saveCostBasis() {
+        const btn = $("costSave"); if (btn) btn.disabled = true;
+        try {
+            COSTB = await api("PUT", "/api/cost-basis", costBasisBody()); costDraft = null;
+            await loadData();
+            invalidateFit(); rerenderViews(); renderSettings();
+            toast(`Cost basis saved · ${COSTB.basis.label}`);
+        } catch (e) { apiFail(e); if (btn) btn.disabled = false; }
+    }
     function provDirty() { return !!PROV && !(provDraft.size === PROV.approved.length && PROV.approved.every((id) => provDraft.has(id))); }
     function updateProvCard() {
         if (!PROV || !$("provSummary")) return;
@@ -2386,6 +2461,12 @@
                 return updateProvCard();
             }
             if (t.dataset && t.dataset.roleFor) return settingsAction(() => api("PUT", "/api/members/" + t.dataset.roleFor, { role: t.value }), "Role updated");
+            if (t.name === "costBasis" || t.dataset.cbw) {
+                const body = costBasisBody(); costDraft = body.basis === "custom" ? body : { basis: body.basis };
+                const box2 = document.querySelector(".cb-custom"); if (box2) box2.hidden = body.basis !== "custom";
+                const sv = $("costSave"); if (sv) sv.disabled = false;
+                return;
+            }
             if (t.id === "auditType") { auditFilter.type = t.value; return renderSettings(); }
             if (t.id === "auditActor") { auditFilter.actor = t.value.trim(); return renderSettings(); }
         });
@@ -2398,6 +2479,7 @@
                 updateProvCard();
             }
             else if (t.id === "provSave") await saveProviders({ approved: [...provDraft] });
+            else if (t.id === "costSave") await saveCostBasis();
             else if (t.id === "provReset" && await confirmDialog("Approve every provider again?", "Every provider this deployment offers is approved again, and picks are recomputed.", "Reset")) await saveProviders({ reset: true });
             else if (t.dataset.revoke && await confirmDialog("Revoke this API key?", "Anything using it stops working immediately. This can't be undone.", "Revoke key", true)) await settingsAction(() => api("DELETE", "/api/keys/" + t.dataset.revoke), "Key revoked");
             else if (t.dataset.unmember && await confirmDialog("Remove this member?", "They lose access to the workspace and are signed out of it.", "Remove", true)) await settingsAction(() => api("DELETE", "/api/members/" + t.dataset.unmember), "Member removed");
@@ -3105,8 +3187,8 @@
     function dealTag(m) {
         const c = m && m._cand;
         if (!c || !c.deal || c.reg_in == null) return "";
-        const b = blendObj(), bl = (i, o) => (i * b.input + o * b.output) / (b.input + b.output);
-        const reg = Math.min(...CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((x) => (x.reg_in != null ? bl(x.reg_in, x.reg_out) : bl(x.in, x.out)))));
+        const b = blendObj(), regular = (x) => (x.reg_in != null && x.in ? { ...x, in: x.reg_in, out: x.reg_out, cr: x.cr == null ? null : x.cr * x.reg_in / x.in } : x);
+        const reg = Math.min(...CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((x) => blendPrice(regular(x), b))));
         const pct = reg > 0 ? Math.round(100 * (1 - m._cost / reg)) : 0;
         return pct > 0 ? `<span class="tag deal" title="${esc(`${c.deal.kind.replace("_", " ")} via ${c.provider}: ${pct}% below its best price without deals (${usd(reg)}/M). See Deals.`)}">−${pct}%</span>` : "";
     }

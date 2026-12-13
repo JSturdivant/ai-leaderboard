@@ -8,6 +8,8 @@ with the next request):
   4 characters a token). Until a vendor has measurements, DEFAULT_TOKENIZER is the prior.
 * **reasoning**, per model: the thinking tokens the call actually used over the Chooser's base estimate for it
   (`reasoning.expected_tokens_base` in the decision). Reasoning models differ a lot in how much they think.
+* **output**, per complexity: the visible answer tokens billed over the triage's suggested answer length for that call
+  (recorded by workload.py, which remembers each session's last prediction until its usage arrives).
 
 Each ratio is a running geometric mean (the newest observation weighs 1/min(n, MAX_N)) and is blended with its prior
 by n against PRIOR_N, so a few odd calls move it little. Observations are clamped to a plausible range, and each
@@ -22,6 +24,7 @@ from . import db
 DEFAULT_TOKENIZER = {"anthropic": 1.15}  # rough priors vs ~4 chars/token; measurement replaces them
 TOKENIZER_RANGE = (0.5, 2.0)
 REASONING_RANGE = (0.1, 10.0)
+OUTPUT_RANGE = (0.05, 20.0)
 PRIOR_N = 10      # observations it takes for a measurement to outweigh the prior
 MAX_N = 50        # the running mean keeps adapting: the newest call weighs at least 1/MAX_N
 MIN_ESTIMATE = 200  # tokens: smaller calls say little about a tokenizer
@@ -83,6 +86,17 @@ def _update(old_ratio, n, x):
     return math.exp((1 - w) * math.log(old_ratio) + w * math.log(x)) if n else x
 
 
+def record(c, wsid, kind, key, x, now):
+    """Fold one observed ratio `x` into (kind, key) on the open transaction `c`."""
+    row = c.execute("SELECT n, ratio FROM chooser_calibration WHERE workspace_id=? AND kind=? AND key=?",
+                    (wsid, kind, key)).fetchone()
+    n, r = (row["n"], row["ratio"]) if row else (0, 1.0)
+    r = _update(r, n, x)
+    c.execute("INSERT INTO chooser_calibration (workspace_id, kind, key, n, ratio, updated_at) VALUES (?,?,?,?,?,?) "
+              "ON CONFLICT(workspace_id, kind, key) DO UPDATE SET n=excluded.n, ratio=excluded.ratio, "
+              "updated_at=excluded.updated_at", (wsid, kind, key[:200], n + 1, r, now))
+
+
 def observe(wsid, obs, now=None):
     """Fold one call's usage into the workspace's ratios. Returns the observations recorded."""
     if not wsid or not obs:
@@ -91,20 +105,15 @@ def observe(wsid, obs, now=None):
     done = []
     with db.tx() as c:
         for kind, key, x in observations(obs):
-            row = c.execute("SELECT n, ratio FROM chooser_calibration WHERE workspace_id=? AND kind=? AND key=?",
-                            (wsid, kind, key)).fetchone()
-            n, r = (row["n"], row["ratio"]) if row else (0, 1.0)
-            r = _update(r, n, x)
-            c.execute("INSERT INTO chooser_calibration (workspace_id, kind, key, n, ratio, updated_at) VALUES (?,?,?,?,?,?) "
-                      "ON CONFLICT(workspace_id, kind, key) DO UPDATE SET n=excluded.n, ratio=excluded.ratio, "
-                      "updated_at=excluded.updated_at", (wsid, kind, key[:200], n + 1, r, now))
+            record(c, wsid, kind, key, x, now)
             done.append((kind, key, round(x, 4)))
     return done
 
 
 def load(wsid):
-    """The workspace's learned ratios: {"tokenizer": {vendor: (ratio, n)}, "reasoning": {model: (ratio, n)}}."""
-    out = {"tokenizer": {}, "reasoning": {}}
+    """The workspace's learned ratios: {"tokenizer": {vendor: (ratio, n)}, "reasoning": {model: (ratio, n)},
+    "output": {complexity: (ratio, n)}} (output: billed answer length over the triage's suggestion, workload.py)."""
+    out = {"tokenizer": {}, "reasoning": {}, "output": {}}
     if not wsid:
         return out
     for row in db.all_("SELECT kind, key, n, ratio FROM chooser_calibration WHERE workspace_id=?", wsid):
@@ -124,6 +133,12 @@ def tokenizer_factor(cal, vendor):
     """(factor, observations): billed tokens per token of the client's estimate, for a vendor."""
     prior = DEFAULT_TOKENIZER.get((vendor or "").lower(), 1.0)
     f, n = _blend(prior, ((cal or {}).get("tokenizer") or {}).get((vendor or "").lower()))
+    return round(f, 4), n
+
+
+def output_factor(cal, complexity):
+    """(factor, observations): visible answer tokens billed per token of the triage's suggested length, per complexity."""
+    f, n = _blend(1.0, ((cal or {}).get("output") or {}).get(complexity or ""))
     return round(f, 4), n
 
 

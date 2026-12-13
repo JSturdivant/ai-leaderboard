@@ -168,6 +168,20 @@ MIGRATIONS = [
     ALTER TABLE chooser_log ADD COLUMN call_index INTEGER;
     CREATE INDEX chooser_log_choice ON chooser_log(workspace_id, choice_id);
     """,
+    # 10: the cost basis learned from usage (workload.py): decayed token sums per workspace and the published mix;
+    #     per-session answer lengths and the prediction awaiting the session's next billed usage
+    """
+    CREATE TABLE workload_mix (
+        workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, data TEXT NOT NULL,
+        published TEXT, published_at REAL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE chooser_sessions (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL,
+        n INTEGER NOT NULL DEFAULT 0, log_out REAL, pending_tokens REAL, pending_complexity TEXT, updated_at REAL NOT NULL,
+        PRIMARY KEY (workspace_id, session_id)
+    );
+    CREATE INDEX chooser_sessions_age ON chooser_sessions(updated_at);
+    """,
 ]
 
 _local = threading.local()

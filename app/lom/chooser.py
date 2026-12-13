@@ -42,6 +42,7 @@ from . import context as context_mod
 from . import ranker
 from . import triage as triage_mod
 from . import timetax
+from . import workload as workload_mod
 
 ChooseError = ranker.RankError
 
@@ -497,6 +498,7 @@ def parse(body, profiles=None, modes=None, default_mode=None):
            "composition": composition, "composition_source": "client" if comp else "estimated",
            "last_call": last_call, "last_choice": last_choice,
            "calibration": None,  # the server fills calibration in (calibration.load)
+           "answer_history": None,  # and the session's typical answer (workload.session_before)
            "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
     return req, ctx
 
@@ -948,8 +950,17 @@ def choose(snapshot, req, ctx):
     view = provider_view(snapshot, ctx["providers"])
     tri, cached = classify(req)
     tri = _at_least(tri, ctx.get("min_complexity"))
-    if req.get("_max_output_tokens") and req["expected_output_tokens"] is None:
-        tri = {**tri, "suggested_output_tokens": int(min(tri["suggested_output_tokens"], req["_max_output_tokens"]))}
+    # the answer's length: the caller's figure, else the triage's suggestion refined by what this workspace's answers
+    # at that complexity and this session's own answers have measured (workload.answer_estimate)
+    if req["expected_output_tokens"] is None:
+        n, output_est = workload_mod.answer_estimate(tri["suggested_output_tokens"], tri["complexity"],
+                                                     ctx.get("calibration"), ctx.get("answer_history"))
+        tri = {**tri, "suggested_output_tokens": n}
+        if req.get("_max_output_tokens") and n > req["_max_output_tokens"]:
+            tri["suggested_output_tokens"] = int(req["_max_output_tokens"])
+            output_est = {**output_est, "tokens": tri["suggested_output_tokens"], "capped_by_max_output_tokens": True}
+    else:
+        output_est = {"tokens": int(req["expected_output_tokens"]), "basis": "client"}
     answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
     req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens), "_calibration": ctx.get("calibration")}
     out = ranker.rank(view, req, tri)
@@ -1097,7 +1108,8 @@ def choose(snapshot, req, ctx):
     resp["fit"] = _fit(out, chosen, ctx)
     resp["weights"] = out["weights"]
     resp["assumptions"] = {**out["assumptions"], "reasoning_tokens": "estimated per model from the expected answer length "
-                           "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs"}
+                           "and the reasoning level; priced at the output rate and included in ranking, cost caps and costs",
+                           "output_estimate": output_est}
     resp["triage"] = triage_view(tri, cached)
     resp["context"] = context_mod.block(ctx["composition"], ctx["composition_source"], chosen,
                                         (tri.get("scope") or {}).get("evidence_share"), out["assumptions"]["conversation"])

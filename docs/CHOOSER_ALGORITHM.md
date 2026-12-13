@@ -226,9 +226,16 @@ id only. Each workspace learns two ratios from its own agents' calls (the public
 |---|---|---|---|
 | tokenizer | vendor (the id's prefix) | `prompt_tokens / estimated_input_tokens`, calls ≥ 200 estimated tokens, clamped 0.5–2 | `F_v` |
 | reasoning | model (base id) | `reasoning_tokens / predicted_reasoning_tokens`, predictions ≥ 64, clamped 0.1–10 | `R_m` |
+| output | complexity | visible answer (`output_tokens − reasoning_tokens`) / the triage's suggested length for that call (remembered per session until its usage arrives), clamped 0.05–20 | the answer `o` |
 
 Each is a running geometric mean (the newest call weighs `1 / min(n, 50)`), blended with the prior by its count:
 `exp((n·ln ratio + 10·ln prior) / (n + 10))`, so a measurement outweighs the prior after 10 calls.
+
+**Answer length** `o` (workload.answer_estimate, [COST_BASIS.md](COST_BASIS.md)): without
+`metadata.expected_output_tokens`, the triage's suggestion × the workspace's output factor for the complexity, then
+blended in log space with the session's own typical billed answer `s` over its `n` calls:
+`o = exp((n·ln s + 4·ln base) / (n + 4))`, capped by `max_output_tokens`. `assumptions.output_estimate` shows it.
+The calls also teach the workspace its **cost basis** (the token mix its blended prices use outside the Chooser).
 
 **Per turn t** on channel `ch` (convcost.simulate), prefix `x_t`, new tokens `n_t`, answer `o`:
 
