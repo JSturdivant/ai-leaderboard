@@ -118,11 +118,14 @@
     // The cost basis: "usage" is the workspace's own (its agents' token mix, learned by the server; the standard
     // 3:1 until it has one), the others are fixed input:output ratios. Cached input is priced at an offer's
     // cache-read price, or its input price when it has none (lom/workload.py, docs/COST_BASIS.md).
+    // The workspace's cost basis: what the server prices picks, best fit models and Auto-Alias routes on.
+    const workspaceBlend = () => {
+        const b = (DATA && DATA.config && DATA.config.blend) || { input: 3, output: 1 };
+        return { input: +b.input || 0, cached: +b.cached || 0, output: +b.output || 0 };
+    };
+    // The basis this browser views League prices on (the Cost basis select): the workspace's, or a fixed ratio.
     const blendObj = () => {
-        if (P.blend === "usage") {
-            const b = (DATA && DATA.config && DATA.config.blend) || { input: 3, output: 1 };
-            return { input: +b.input || 0, cached: +b.cached || 0, output: +b.output || 0 };
-        }
+        if (P.blend === "usage") return workspaceBlend();
         const [i, o] = P.blend.split(":").map(Number); return { input: i, cached: 0, output: o };
     };
     const blendPrice = (c, b) => (c.in * b.input + (c.cr == null ? c.in : c.cr) * b.cached + c.out * b.output) / (b.input + b.cached + b.output);
@@ -140,21 +143,31 @@
     const BASIS_SOURCE = { usage: "your agents' usage", standard: "the standard ratio", custom: "your custom ratio" };
     const blendLabel = () => (P.blend === "usage" ? `${basisInfo().label}, ${BASIS_SOURCE[basisInfo().source] || "cost basis"}` : BLEND_LABEL[P.blend]);
 
+    // The cheapest offer for a model on cost basis b: {v: blended $/M, ch: channel, c: offer}, or null.
+    function cheapest(m, b) {
+        let best = null;
+        for (const ch of CHANNELS) {
+            for (const c of m.cost.channels[ch] || []) {
+                const v = blendPrice(c, b);
+                if (!best || v < best.v - 1e-12) best = { v, ch, c };
+            }
+        }
+        return best;
+    }
+    // _cost/_ch/_cand: the price on the viewed basis (League views: matrix, leaderboard, table, model details).
+    // _wcost/_wcand: the price on the workspace's basis, which modes always use (price limits, best fit, Auto-Alias),
+    // so a mode card's Best fit model is the model its alias serves whatever basis the League pages are viewed on.
     function prepare() {
-        const b = blendObj();
+        const b = blendObj(), wb = P.blend === "usage" ? null : workspaceBlend();
         byId = {};
         for (const m of DATA.models) {
             byId[m.id] = m;
-            let best = null;
-            for (const ch of CHANNELS) {
-                for (const c of m.cost.channels[ch] || []) {
-                    const v = blendPrice(c, b);
-                    if (!best || v < best.v - 1e-12) best = { v, ch, c };
-                }
-            }
+            const best = cheapest(m, b), wbest = wb ? cheapest(m, wb) : best;
             m._cost = best ? best.v : null;
             m._ch = best ? best.ch : null;
             m._cand = best ? best.c : null;
+            m._wcost = wbest ? wbest.v : null;
+            m._wcand = wbest ? wbest.c : null;
             m._lab = labKey(m);
         }
         const counts = {};
@@ -334,7 +347,7 @@
     }
     const aliasLimits = (name) => ({ ...DATA.config.aliases[name], max_cost: effectiveCap(name), min_cost: effectiveFloor(name) });
     function eligible(m, a) {
-        const c = m._cost;
+        const c = m._wcost;
         if (c == null) return false;
         if (a.max_cost != null && c > a.max_cost + 1e-12) return false;
         if (a.min_cost && c < a.min_cost - 1e-12) return false;
@@ -379,9 +392,9 @@
         let unscored = 0;
         for (const m of DATA.models) {
             const f = fitOf(m, name);
-            if (m._cost != null && f == null && eligible(m, a)) unscored++;
-            if (m._cost == null || f == null) continue;
-            const c = { id: m.id, cost: m._cost, fit: f, score: bestFitScore(f, m._cost, m, pri) };
+            if (m._wcost != null && f == null && eligible(m, a)) unscored++;
+            if (m._wcost == null || f == null) continue;
+            const c = { id: m.id, cost: m._wcost, fit: f, score: bestFitScore(f, m._wcost, m, pri) };
             all.push(c);
             if (eligible(m, a)) ok.push(c);
         }
@@ -390,10 +403,10 @@
         let fallback = false;
         if (!ok.length && unscored) {
             for (const m of DATA.models) {
-                if (m._cost == null || !eligible(m, a)) continue;
+                if (m._wcost == null || !eligible(m, a)) continue;
                 const info = computeFit(m, name, 0);
                 if (info.fit == null) continue;
-                const c = { id: m.id, cost: m._cost, fit: info.fit, score: bestFitScore(info.fit, m._cost, m, pri) };
+                const c = { id: m.id, cost: m._wcost, fit: info.fit, score: bestFitScore(info.fit, m._wcost, m, pri) };
                 all.push(c); ok.push(c); fallback = true;
             }
             if (fallback) unscored = 0;
@@ -1137,12 +1150,12 @@
         const ring = `<button class="fit-ring" style="--p:${rankVal(first)}" data-fit="${esc(name)}" data-fitmodel="${esc(m.id)}" title="${esc(sTip(first))}"><b>${num1(rankVal(first))}</b></button>`;
         const hero = `<div class="hero-pick"><div class="hp-label"><span>Best fit model <span class="ptag both" title="Auto-Alias serves it behind the mode's alias, and the Auto-Chooser uses it as the mode's default model">Both</span></span><span class="muted" style="letter-spacing:0;text-transform:none;font-weight:500">score</span></div>
             <div class="hp-main"><div style="flex:1;min-width:0"><div class="hp-name" data-model="${esc(m.id)}" title="${esc(m.name)} · ${esc(m.id)} (click for details)" tabindex="0" role="button">${esc(shortName(m))}</div>
-            <div class="hp-meta">${usdM(first.cost)}${dealTag(m)} · via ${esc(m._cand.provider.replace(/ \(.*\)$/, ""))} · fit ${num1(first.fit)}</div>${missing(m, name)}</div>${ring}</div>
+            <div class="hp-meta">${usdM(first.cost)}${dealTag(m, true)} · via ${esc(m._wcand.provider.replace(/ \(.*\)$/, ""))} · fit ${num1(first.fit)}</div>${missing(m, name)}</div>${ring}</div>
             <div data-modedm="${esc(m.id)}">${bestFitUse(name, m.id)}</div></div>`;
         const rows = rest.map((c, i) => {
             const mm = byId[c.id];
             return `<div class="ru"><span class="rk">${i + 2}</span><span class="pick-name" data-model="${esc(mm.id)}" title="${esc(mm.name)} · ${esc(mm.id)} (click for details)" tabindex="0" role="button">${esc(shortName(mm))}</span>
-                <span class="cost">${usdM(c.cost)}${dealTag(mm)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="${esc(sTip(c))}">${num1(rankVal(c))}</a></div>`;
+                <span class="cost">${usdM(c.cost)}${dealTag(mm, true)}</span><a class="fitlink" data-fit="${esc(name)}" data-fitmodel="${esc(mm.id)}" title="${esc(sTip(c))}">${num1(rankVal(c))}</a></div>`;
         }).join("");
         return hero + (rows ? `<div class="runner-ups">${rows}</div>` : "") + rankBasis(st);
     }
@@ -1368,8 +1381,14 @@
         if (!weightsReady || saving || checkingWs || document.visibilityState === "hidden" || isGuest()) return;
         checkingWs = true;
         try {
-            const { version } = await getJSON("/api/workspace/version");
-            if (version === knownVersion || dirty || pointerDown || Date.now() - lastSliderInput < 2000) return;
+            const { version, blend } = await getJSON("/api/workspace/version");
+            if (dirty || pointerDown || Date.now() - lastSliderInput < 2000) return;
+            if (blend && DATA && !sameBlend(blend, DATA.config.blend)) {
+                // the basis learned from the agents' usage moved: the server re-priced the modes and moved their routes
+                await loadData();  // re-renders every view, Modes and Auto-Alias included
+                showBanner("Prices updated to your cost basis");
+            }
+            if (version === knownVersion) return;
             const ws = await getJSON("/api/workspace");
             if (saving || dirty) return;
             const rc = recommendationChanges(WS && WS.recommendations, ws.recommendations);
@@ -1381,6 +1400,7 @@
             showBanner(rc && rc.moved.length ? describeRecommendations(rc) : "Workspace updated from another session");
         } catch (e) { /* the next tick tries again */ } finally { checkingWs = false; }
     }
+    const sameBlend = (a, b) => ["input", "cached", "output"].every((k) => Math.abs((+(a || {})[k] || 0) - (+(b || {})[k] || 0)) < 1e-9);
     let watcherStarted = false;
     function startWorkspaceWatcher() {
         if (watcherStarted) return;
@@ -1461,6 +1481,8 @@
             .map(([v, l]) => `<button class="tab ${(P.mineOnly ? "1" : "0") === v ? "active" : ""}" data-mine="${v}">${l}</button>`).join("");
         const groups = [...topLabs, "other"];
         $("labChips").innerHTML = groups.map((g) => `<button class="chip ${P.labsOff.includes(g) ? "" : "active"}" data-lab="${esc(g)}"><i style="background:${labColor(g)}"></i>${esc(labName(g))}</button>`).join("");
+        const mb = $("modesBasis");
+        if (mb) mb.innerHTML = `<span>Cost basis</span>${isGuest() ? `<b>${esc(basisInfo().label)}</b>` : `<a href="#settings/cost">${esc(basisInfo().label)}</a>`}`;
         document.querySelectorAll(".blend-select").forEach((el) => { el.value = P.blend; }); $("fadeSelect").value = String(P.fade); $("hideSelect").value = String(P.hide);
         $("searchBox").value = P.q; $("minScore").value = P.minScore;
         for (const id of ["Frontier", "Caps", "Grid"]) $("opt" + id).checked = P[id.toLowerCase()];
@@ -1588,9 +1610,9 @@
     function whyNotRanked(m, alias) {
         const a = aliasLimits(alias);
         if (fitOf(m, alias) == null) return `too little data (${pct0(fitCovOf(m, alias) || 0)} of this alias's weight; needs ${pct0(a.min_share ?? 0.6)})`;
-        if (m._cost == null) return "no current price";
-        if (!eligible(m, a)) return a.max_cost != null && m._cost > a.max_cost ? `over the ${usd(a.max_cost)} cap`
-            : a.min_cost && m._cost < a.min_cost ? `under the ${usd(a.min_cost)} floor` : "outside this alias's requirements";
+        if (m._wcost == null) return "no current price";
+        if (!eligible(m, a)) return a.max_cost != null && m._wcost > a.max_cost ? `over the ${usd(a.max_cost)} cap`
+            : a.min_cost && m._wcost < a.min_cost ? `under the ${usd(a.min_cost)} floor` : "outside this alias's requirements";
         return null;
     }
     function fitExample(m, alias) {
@@ -1651,15 +1673,15 @@
             }).join("");
             return `<tr class="${fitState.model === id ? "hl" : ""}"><td class="num muted">${rk >= 0 ? rk + 1 : "—"}</td>
                 <td class="stick"><span class="mname" data-model="${esc(id)}">${esc(shortName(m))}</span>${why ? `<div class="muted why">not ranked: ${esc(why)}</div>` : ""}</td>
-                <td class="num">${usdM(m._cost)}</td>${cells}<td class="num muted">${pct0(fitCovOf(m, alias) || 0)}</td><td class="num fit"><b>${num1(fitOf(m, alias))}</b></td></tr>`;
+                <td class="num">${usdM(m._wcost)}</td>${cells}<td class="num muted">${pct0(fitCovOf(m, alias) || 0)}</td><td class="num fit"><b>${num1(fitOf(m, alias))}</b></td></tr>`;
         }).join("") || `<tr><td colspan="9" class="muted" style="padding:16px">No model has enough data under the current limits.</td></tr>`;
 
         const tab = (attr, val, label, on) => `<button class="tab ${on ? "active" : ""}" data-${attr}="${val}">${label}</button>`;
         const p = st.pri, scoreRows = ids.map((id) => {
-            const m = byId[id], f = fitOf(m, alias), rk = ranked.indexOf(id), cp = costPts(m._cost), sp = speedPts(m), sc2 = bestFitScore(f, m._cost, m, p);
+            const m = byId[id], f = fitOf(m, alias), rk = ranked.indexOf(id), cp = costPts(m._wcost), sp = speedPts(m), sc2 = bestFitScore(f, m._wcost, m, p);
             const lat = m.latency || {}, latTip = lat.ttft_s != null || lat.tokens_per_s ? `${lat.ttft_s != null ? lat.ttft_s + " s to first token" : ""}${lat.ttft_s != null && lat.tokens_per_s ? ", " : ""}${lat.tokens_per_s ? lat.tokens_per_s + " tokens/s" : ""} (${lat.basis || "estimated"})` : "no latency data: counts as 50";
             return `<tr class="${fitState.model === id ? "hl" : ""}"><td class="num muted">${rk >= 0 ? rk + 1 : "—"}</td><td class="stick"><span class="mname" data-model="${esc(id)}">${esc(shortName(m))}</span></td>
-                <td class="num">${f == null ? "—" : num1(f)}</td><td class="num">${usdM(m._cost)}</td><td class="num">${cp == null ? "—" : num1(cp)}</td><td class="num" title="${esc(latTip)}">${num1(sp)}</td><td class="num fit"><b>${sc2 == null ? "—" : num1(sc2)}</b></td></tr>`;
+                <td class="num">${f == null ? "—" : num1(f)}</td><td class="num">${usdM(m._wcost)}</td><td class="num">${cp == null ? "—" : num1(cp)}</td><td class="num" title="${esc(latTip)}">${num1(sp)}</td><td class="num fit"><b>${sc2 == null ? "—" : num1(sc2)}</b></td></tr>`;
         }).join("");
         $("fitBody").innerHTML = `<h2 id="fitTitle">How the “${esc(alias)}” fit is calculated</h2>
             ${P.weights[alias] ? `<p class="custom-note"><b>Using custom weights</b> for ${esc(alias)}${can("custom_weights") ? "" : " (preview: not saved on your plan)"}. <button class="btn btn-sm" data-wreset="${esc(alias)}">Reset to defaults</button></p>` : ""}
@@ -3058,11 +3080,11 @@
     }
     function aliasRow(name) {
         const r = ROUTING.routes[name], cfg = aliasCfg(name), ro = aaRO(), gated = !can("routing_controls");
-        const m = r.model && byId[r.model], low = m && m._cand;
+        const m = r.model && byId[r.model], low = m && m._wcand;
         const scoreOf = r.score_of || {}, top = r.top_pick, held = cfg.mode === "pinned" && top && r.model && top !== r.model;
         const gain = held && scoreOf[top] != null && scoreOf[r.model] != null ? scoreOf[top] - scoreOf[r.model] : null;
-        const model = r.model ? `<div class="aa-model"><b data-model="${esc(r.model)}" tabindex="0" role="button" title="${esc(r.model)} (click for details)">${esc(modelLabel(r.model))}</b>${cfg.mode === "pinned" ? ` <span class="badge lock">Pinned</span>` : ""}${m ? dealTag(m) : ""}</div>
-                <div class="aa-meta">${low ? `${usdM(m._cost)} · via ${esc(low.provider.replace(/ \(.*\)$/, ""))}` : ""}${r.fit != null ? ` · fit ${num1(r.fit)}` : ""} · since ${esc(relTime(r.since))}</div>
+        const model = r.model ? `<div class="aa-model"><b data-model="${esc(r.model)}" tabindex="0" role="button" title="${esc(r.model)} (click for details)">${esc(modelLabel(r.model))}</b>${cfg.mode === "pinned" ? ` <span class="badge lock">Pinned</span>` : ""}${m ? dealTag(m, true) : ""}</div>
+                <div class="aa-meta">${low ? `${usdM(m._wcost)} · via ${esc(low.provider.replace(/ \(.*\)$/, ""))}` : ""}${r.fit != null ? ` · fit ${num1(r.fit)}` : ""} · since ${esc(relTime(r.since))}</div>
                 <div class="aa-why">${esc(r.reason || "")}</div>${held ? `<div class="aa-held">${icon("info")}<span>Best fit model: <b data-model="${esc(top)}" role="button" tabindex="0">${esc(modelLabel(top))}</b>${gain != null ? ` (${gain >= 0 ? "+" : ""}${num1(gain)} best-fit score)` : ""}. Pinned instead.</span></div>` : ""}`
             : `<div class="aa-why">${esc(r.reason || "No eligible model")}</div>`;
         const fbs = (r.fallbacks || []).length ? `<ol class="aa-fb">${r.fallbacks.map((f) => `<li><span data-model="${esc(f)}" role="button" tabindex="0" title="${esc(f)}">${esc(modelLabel(f))}</span></li>`).join("")}</ol>` : `<span class="muted">None</span>`;
@@ -3184,12 +3206,13 @@
     const KIND_PILL = { promo: "good", price_cut: "warn", offer: "grad" };
     const nameOf = (id) => (byId[id] ? shortName(byId[id]) : bareName(id));
     // A pick's deal tag: how much the deal behind its lowest price undercuts the model's lowest price without deals.
-    function dealTag(m) {
-        const c = m && m._cand;
+    // ws: price on the workspace's basis (modes, Auto-Alias), else on the viewed one (League views).
+    function dealTag(m, ws = false) {
+        const c = m && (ws ? m._wcand : m._cand), cost = m && (ws ? m._wcost : m._cost);
         if (!c || !c.deal || c.reg_in == null) return "";
-        const b = blendObj(), regular = (x) => (x.reg_in != null && x.in ? { ...x, in: x.reg_in, out: x.reg_out, cr: x.cr == null ? null : x.cr * x.reg_in / x.in } : x);
+        const b = ws ? workspaceBlend() : blendObj(), regular = (x) => (x.reg_in != null && x.in ? { ...x, in: x.reg_in, out: x.reg_out, cr: x.cr == null ? null : x.cr * x.reg_in / x.in } : x);
         const reg = Math.min(...CHANNELS.flatMap((ch) => (m.cost.channels[ch] || []).map((x) => blendPrice(regular(x), b))));
-        const pct = reg > 0 ? Math.round(100 * (1 - m._cost / reg)) : 0;
+        const pct = reg > 0 ? Math.round(100 * (1 - cost / reg)) : 0;
         return pct > 0 ? `<span class="tag deal" title="${esc(`${c.deal.kind.replace("_", " ")} via ${c.provider}: ${pct}% below its best price without deals (${usd(reg)}/M). See Deals.`)}">−${pct}%</span>` : "";
     }
     function dealDates(d) {

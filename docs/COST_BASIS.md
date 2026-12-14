@@ -94,7 +94,10 @@ once in the background with the same rules and timestamps (`workload.backfill`),
 * **Settings → Cost basis** (owners and admins): *Your agents' usage* (default), *Standard 3:1*, or a *custom* mix of
   token weights. It shows the published mix, the live estimate, how much of each figure is the workspace's own
   evidence, and the observed cached share and output ratio.
-* The League's **Cost basis** menu adds *Your cost basis* (the default view) next to the fixed ratios.
+* The League's **Cost basis** menu adds *Your cost basis* (the default view) next to the fixed ratios. It only changes
+  how the League pages show prices: Modes and Auto-Alias are always priced on the workspace's basis, so a mode card's
+  Best fit model is always the model its alias serves. Open pages reload prices when the basis moves
+  (`GET /api/workspace/version` returns it as `blend`).
 * `GET /v1/cost-basis` (API key) and `GET`/`PUT /api/cost-basis` (app) return the same block; the workspace's
   `/api/snapshot`, `/v1/market`, `/v1/recommendations` (`cost_basis`) and `/v1/deals` are priced on it.
 * Offline: `python3 -m lom.workload chooser-log-export.json` prints the mix an exported Chooser log implies.
