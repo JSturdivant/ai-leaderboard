@@ -758,7 +758,11 @@ def api_workspace(h, ctx):
 
 @route("GET", "/api/workspace/version")
 def api_workspace_version(h, ctx):
-    return {"version": tenants.version(ctx.ws["id"]) if ctx.ws else 0}
+    """The settings version, and the cost basis the workspace prices on: a basis learned from its agents' usage can
+    move without a settings change (re-scoring its best fit models and routes), so open pages reload prices on it."""
+    if not ctx.ws:
+        return {"version": 0}
+    return {"version": tenants.version(ctx.ws["id"]), "blend": tenants.cost_basis(ctx.ws)[0]}
 
 
 @route("PUT", "/api/workspace/tuning", "user")

@@ -120,6 +120,12 @@ class SelfhostTests(ServerCase):
         recs = self.c.call("GET", "/v1/recommendations")[1]
         self.assertEqual(recs["aliases"]["Cheap"]["current"]["id"], "acme/gamma-2")
 
+    def test_version_reports_the_cost_basis(self):
+        # open pages compare it with the blend their prices were computed on, to follow a basis learned from usage
+        self.assertEqual(self.c.call("GET", "/api/workspace/version")[1]["blend"], {"input": 3, "output": 1})
+        self.c.call("PUT", "/api/cost-basis", {"basis": "custom", "custom": {"input": 1, "output": 1}})
+        self.assertEqual(self.c.call("GET", "/api/workspace/version")[1]["blend"], {"input": 0.5, "cached": 0.0, "output": 0.5})
+
     def test_v1_works_without_a_key_locally(self):
         st, out, r = self.c.call("GET", "/v1/recommendations/Cheap")
         self.assertEqual((st, out["alias"]), (200, "Cheap"))
