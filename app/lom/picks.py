@@ -75,6 +75,11 @@ def score_alias(rows, alias_def, cats, scaled, sc_cfg, current_id=None, keep_ran
 
     allc = candidates()
     ok = [c for c in allc if sc.eligible(by[c["id"]], alias_def, c["cost"])]
+    # a ':free' SKU is explicit-only, like in the per-call Chooser (ranker.rank): 0 cost wins every scored pick, and
+    # free SKUs share an upstream pool that 429s in bursts. A Free mode (max_cost 0 / require free) reaches only free
+    # rows anyway, so it keeps them.
+    if "free" not in (alias_def.get("require") or []) and any(c["cost"] > 0 for c in ok):
+        ok = [c for c in ok if c["cost"] > 0]
     fallback = False
     if not ok:
         # Nothing inside the limits has enough benchmark data (typical for a free-only alias). Rather than leave the

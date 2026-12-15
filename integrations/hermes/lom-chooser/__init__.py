@@ -22,7 +22,9 @@ How it hooks in (Hermes >= 0.19):
 * ``lom-chooser:model-chooser`` skill: tells the agent what the Chooser does when the user asks about it.
 
 Fail-open: if the API is slow (timeout, default 1.5 s), down, or returns an error, Hermes proceeds with the model it
-would have used (the session's incumbent if the Chooser already switched it, so the prompt cache is kept).
+would have used: the session's incumbent if the Chooser picked it within the last two minutes (the prompt cache is
+kept), otherwise the agent's own configured model -- an unreachable Chooser must not freeze a session on a model it
+chose hours ago.
 
 Configuration: ``LOM_API_KEY`` (required) and, optionally, ``plugins.entries.lom-chooser`` in
 ``~/.hermes/config.yaml``. See README.md.
@@ -40,6 +42,7 @@ from . import client as rc
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "lom-chooser"
+STICKY_SECONDS = 120   # how long a decided model survives the Chooser being unreachable (keep the cache, not the mistake)
 _ANCHOR = "_lom_chooser_process_state"
 _OWNER = object()  # this copy of the module; register() makes it the one whose hooks act
 
@@ -161,17 +164,24 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
     if decision is None:
         if _state["client"].last_error:
             _log("lom-chooser: no decision (%s); request unchanged", _state["client"].last_error)
-        # keep the incumbent (and its warm cache) rather than snapping back to the default model
-        if eff["mode"] == "apply" and sess.last_model and sess.last_model != request.get("model") \
+        # Keep the incumbent (and its warm cache) only for a blip: a decided model that is minutes old is a stale
+        # choice made by a server that is now unreachable -- a session once parked on a rate-limited free SKU kept
+        # hammering it for hours. Past STICKY_SECONDS the call goes back to the agent's own model (neutral).
+        fresh = sess.last_decision_at is not None and (time.time() - sess.last_decision_at) <= STICKY_SECONDS
+        if eff["mode"] == "apply" and fresh and sess.last_model and sess.last_model != request.get("model") \
                 and host in rc.REWRITABLE and sess.last_provider == host:
             new = rc.with_model(cfg, request, sess.last_model, host)
             sess.pending[api_request_id or "_"] = {"model": sess.last_model, "provider": sess.last_provider, "fallback": True,
                                                    "estimate": estimate}
             return {"request": new, "source": PLUGIN_ID, "reason": "Chooser unavailable: kept the session's current model"}
+        if sess.last_model and sess.last_model != request.get("model"):
+            _log("lom-chooser: Chooser unreachable and the last decision is stale; back to %s", request.get("model"))
+        sess.last_model, sess.last_provider = request.get("model"), host
         sess.pending[api_request_id or "_"] = {"model": request.get("model"), "provider": host, "estimate": estimate}
         return None
 
     sess.last_decision = decision
+    sess.last_decision_at = time.time()
     new = rc.apply_decision(cfg, request, decision, provider, mode=eff["mode"]) \
         if api_mode in (None, "", "chat_completions") else None
     sent = new["model"] if new else request.get("model")

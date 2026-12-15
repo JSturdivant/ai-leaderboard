@@ -191,11 +191,7 @@ EXPORT_ABOUT = (
     "lost to a previous call that got no answer. 'call_index' is the call's place in its user turn (1 = first).")
 
 
-def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
-    """Everything an offline analysis needs: full request and response per row, oldest first, plus how it was selected.
-
-    Returns (document, count). Only the newest `limit` rows that match are included.
-    """
+def _export_where(wsid, session=None, decision=None):
     where, args = ["workspace_id=?"], [wsid]
     if session:
         where.append("session_id=?")
@@ -205,27 +201,54 @@ def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
     elif decision:
         where.append("decision=?")
         args.append(decision)
+    return " AND ".join(where), args
+
+
+def _export_entry(r):
+    e = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
+    e["at_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))
+    for k in ("request", "response"):
+        e[k] = _body(r[k])
+    return e
+
+
+def export_stream(wsid, session=None, decision=None, limit=EXPORT_MAX):
+    """The export document in pieces: ("meta", header) first, then ("entry", row) oldest first.
+
+    The full log with every request and answer is tens of MB (a 1,700-call workspace is ~64 MB of JSON), so it is
+    never assembled in memory as one string and never sent as one write: the caller starts receiving bytes at once
+    and a proxy in front of the app (nginx's 60 s read timeout) cannot time the download out. Rows come from a
+    cursor, so memory stays flat however large the log is.
+    """
+    w, args = _export_where(wsid, session, decision)
     limit = max(1, min(EXPORT_MAX, int(limit)))
-    w = " AND ".join(where)
     total = db.one(f"SELECT COUNT(*) AS n FROM chooser_log WHERE {w}", *args)["n"]
-    rows = db.all_(f"SELECT * FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit)
-    rows.reverse()
-    entries = []
-    for r in rows:
-        e = {k: r[k] for k in r.keys() if k not in ("request", "response", "workspace_id")}
-        e["at_iso"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))
-        for k in ("request", "response"):
-            e[k] = _body(r[k])
-        entries.append(e)
-    now = time.time()
-    doc = {"export": {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,
-                      "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-                      "workspace": wsid, "filters": {"session": session, "decision": decision},
-                      "matching_rows": total, "entries_included": len(entries),
-                      "retention": {"rows": KEEP_ROWS, "days": KEEP_DAYS},
-                      "first_at": entries[0]["at_iso"] if entries else None,
-                      "last_at": entries[-1]["at_iso"] if entries else None},
-           "entries": entries}
+    ats = [r["at"] for r in db.iter_(f"SELECT at FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit)][::-1]
+    yield "meta", {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,
+                   "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "workspace": wsid, "filters": {"session": session, "decision": decision},
+                   "matching_rows": total, "entries_included": len(ats),
+                   "retention": {"rows": KEEP_ROWS, "days": KEEP_DAYS},
+                   "first_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ats[0])) if ats else None,
+                   "last_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ats[-1])) if ats else None}
+    for r in db.iter_(f"SELECT * FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit):
+        yield "entry", _export_entry(r)
+
+
+def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
+    """Everything an offline analysis needs: full request and response per row, oldest first, plus how it was selected.
+
+    Returns (document, count). Only the newest `limit` rows that match are included. The HTTP route streams this
+    (export_stream); this whole-document form is for callers that need the object (workload analysis, tests).
+    """
+    meta, entries = None, []
+    for kind, part in export_stream(wsid, session=session, decision=decision, limit=limit):
+        if kind == "meta":
+            meta = part
+        else:
+            entries.append(part)
+    entries.reverse()   # export_stream walks newest first for the LIMIT, the document is oldest first
+    doc = {"export": meta, "entries": entries}
     return doc, len(entries)
 
 

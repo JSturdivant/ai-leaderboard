@@ -274,6 +274,12 @@ def all_(sql, *args):
     return [dict(r) for r in conn().execute(sql, args).fetchall()]
 
 
+def iter_(sql, *args):
+    """Rows one at a time (a cursor, not a list): for results too large to hold in memory, e.g. a full export."""
+    for r in conn().execute(sql, args):
+        yield dict(r)
+
+
 def run(sql, *args):
     return conn().execute(sql, args)
 

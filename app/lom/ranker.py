@@ -636,6 +636,18 @@ def rank(snapshot, req, tri=None):
                       "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
                       "warm_tokens": (warm or {}).get("tokens") or 0, "plan": mp, "out_tok": m_out, "tokenizer": tf})
 
+    # A ':free' SKU rides OpenRouter's shared upstream pool: it 429s in bursts and its terms often allow training on
+    # the traffic. It is never a mode's cheapest-wins pick -- free is an explicit choice (constraints free=true, a Free
+    # mode's require) or the only class the price limit can reach. Without this a mode with any real budget silently
+    # routes everyday work to a free SKU, and the rate-limit storm lands on the agent.
+    if f["free"] is not True and any(not c["m"].get("free") for c in cands):
+        paid = [c for c in cands if not c["m"].get("free")]
+        for c in cands:
+            if c["m"].get("free") and cur_base and c["m"]["base"] == cur_base:
+                cur_drop.setdefault(c["m"]["id"], "free_not_requested")
+        excluded["free_not_requested"] = excluded.get("free_not_requested", 0) + len(cands) - len(paid)
+        cands = paid
+
     # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
     best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
     s_mode, strictness, share = sufficiency_share(req.get("sufficiency"), tri)

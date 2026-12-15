@@ -576,7 +576,10 @@ class ChooseApiTests(ServerCase):
         st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/beta-free:free"}, headers=hdrs)
         self.assertEqual((st, out["decision"], out["model"]), (200, "switch", "acme/alpha-1"), out)
         self.assertEqual(out["mode_switch"], {"requested": True, "mode": "Cheap", "default_model": "acme/alpha-1", "applied": True, "note": None})
-        self.assertTrue(out["calculation"]["conclusion"].startswith("Switched to acme/alpha-1: the mode changed to Cheap"))
+        # the free incumbent is excluded by the new free-SKU rule, and the conclusion says why before the switch
+        concl = out["calculation"]["conclusion"]
+        self.assertIn("Switched to acme/alpha-1: the mode changed to Cheap", concl)
+        self.assertIn("free_not_requested", concl)
         st, out, _ = agent.call("POST", "/v1/choose", {**body, "mode": "Cheap", "incumbent": "acme/alpha-1"}, headers=hdrs)
         self.assertEqual((out["decision"], out["model"]), ("stay", "acme/alpha-1"))
         st, out, _ = agent.call("POST", "/v1/choose", {**body, "metadata": {"mode_changed": "yes"}}, headers=hdrs)
@@ -680,6 +683,21 @@ class ChooseSelfhostTests(ServerCase):
         self.assertEqual((st, out["object"], r.getheader("X-RateLimit-Limit")), (200, "model.choice", "unlimited"))
         items = Client(self.port).call("GET", "/api/chooser/log")[1]["items"]
         self.assertEqual(items[0]["model"], out["model"])
+
+    def test_export_streams_and_is_valid_json_without_a_content_length(self):
+        # a big log must not be assembled in memory: the route streams entries and closes the body with the connection
+        # (no Content-Length), so a proxy in front cannot time the download out while a 64 MB string is built.
+        hdrs = {"Authorization": "Bearer anything", "X-Requested-With": ""}
+        for i in range(3):
+            Client(self.port).call("POST", "/v1/choose", {"prompt": f"write a sorting function {i}"}, headers=hdrs)
+        st, doc, resp = Client(self.port).call("GET", "/api/chooser/log/export")
+        self.assertEqual(st, 200)
+        self.assertIsNone(resp.getheader("Content-Length"))
+        self.assertGreaterEqual(len(doc["entries"]), 3)
+        self.assertEqual(len(doc["entries"]), doc["export"]["entries_included"])
+        self.assertIn("attachment; filename=\"chooser-log-", resp.getheader("Content-Disposition"))
+        st, doc, _ = Client(self.port).call("GET", "/api/chooser/log/export?limit=2")
+        self.assertEqual(len(doc["entries"]), 2)
 
 
 if __name__ == "__main__":

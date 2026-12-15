@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -738,6 +738,7 @@ class Session:
         self.last_call = None            # the last call's usage against the estimates, for the next request
         self.last_choice = None          # the last Chooser call's id and wall time, for the next request (the time tax)
         self.last_decision = None
+        self.last_decision_at = None  # when the server last answered with a decision (a frozen server must not freeze the model too)
         self.configured_model = None  # Hermes's own model for the session (its config, or the user's /model)
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that
         self.turn_decision = None   # reused inside a tool loop when every_call is off

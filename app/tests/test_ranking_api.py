@@ -133,6 +133,17 @@ class RankerTests(unittest.TestCase):
         self.assertEqual(cheap["factors"]["savings"], 100.0)
         self.assertNotEqual(cheap["model"], quality)
 
+    def test_a_free_sku_is_explicit_only(self):
+        # A ':free' SKU costs nothing, so it wins every savings-weighted ranking and then 429s in OpenRouter's shared
+        # pool. It is ranked only when the caller asks for it (filters.free) or nothing else fits the price limit.
+        budgeted = self.rank({"weights": {"savings": 1}, "limits": {"max_blended_cost": 20}})
+        self.assertNotIn("acme/beta-free:free", [x["model"] for x in budgeted["results"]])
+        self.assertGreater(budgeted["excluded"].get("free_not_requested", 0), 0)
+        asked = self.rank({"weights": {"savings": 1}, "filters": {"free": True}})["results"]
+        self.assertEqual([x["model"] for x in asked], ["acme/beta-free:free"])
+        capped = self.rank({"weights": {"savings": 1}, "limits": {"max_blended_cost": 0}})["results"]
+        self.assertEqual([x["model"] for x in capped], ["acme/beta-free:free"])
+
     def test_score_is_the_weighted_mean_of_factors(self):
         r = self.rank({"weights": {"performance": 3, "latency": 1}})
         for x in r["results"]:

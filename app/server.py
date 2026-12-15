@@ -26,6 +26,7 @@ import tarfile
 import threading
 import time
 import webbrowser
+import zlib
 from pathlib import Path
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -93,6 +94,40 @@ def route(method, pattern, auth_=None):
         ROUTES.append((method, rx, auth_, fn))
         return fn
     return deco
+
+
+class _ExportSink:
+    """A download body written in chunks, optionally gzip-compressed on the fly.
+
+    The Chooser log export is streamed (tens of MB on a busy workspace), so there is no body bytes object to
+    compress in one call: this wraps the socket with a gzip compressor and flushes on demand, which also keeps a
+    proxy from timing out waiting for bytes.
+    """
+
+    def __init__(self, wfile, gzip_=False):
+        self.f = wfile
+        self.gz = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS) if gzip_ else None
+
+    def write(self, data):
+        if self.gz is not None:
+            data = self.gz.compress(data)
+            if not data:
+                return
+        self.f.write(data)
+
+    def flush(self):
+        if self.gz is not None:
+            tail = self.gz.flush(zlib.Z_SYNC_FLUSH)
+            if tail:
+                self.f.write(tail)
+        self.f.flush()
+
+    def close(self):
+        if self.gz is not None:
+            tail = self.gz.flush()
+            if tail:
+                self.f.write(tail)
+        self.f.flush()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -1843,22 +1878,50 @@ def api_chooser_log(h, ctx):
 
 @route("GET", "/api/chooser/log/export")
 def api_chooser_log_export(h, ctx):
-    """Download the log (full requests and answers, optionally filtered) as one JSON file to share for analysis."""
+    """Download the log (full requests and answers, optionally filtered) as one JSON file to share for analysis.
+
+    Streamed, not built in memory: a busy workspace's log is tens of MB of full payloads, and serialising it in one
+    go blew past the proxy's read timeout (nginx answered 504 while the worker chewed). The header goes out
+    immediately and each entry is written and flushed as it is read.
+    """
     _need_ws(ctx)
     q = h.query
     try:
-        doc, n = chooserlog.export(ctx.ws["id"], session=q.get("session") or None, decision=q.get("decision") or None,
-                                   limit=q.get("limit") or chooserlog.EXPORT_MAX)
+        parts = chooserlog.export_stream(ctx.ws["id"], session=q.get("session") or None,
+                                         decision=q.get("decision") or None,
+                                         limit=q.get("limit") or chooserlog.EXPORT_MAX)
+        kind, meta = next(parts)
+        if kind != "meta":
+            raise RuntimeError("export produced no header")
     except ValueError:
         raise ApiError(HTTPStatus.BAD_REQUEST, "limit must be an integer") from None
-    body = json.dumps(doc, indent=1, default=str).encode()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    gz = "gzip" in (h.headers.get("Accept-Encoding") or "").lower()
     h.send_response(HTTPStatus.OK)
-    h.send_header("Content-Type", "application/json")
+    h.send_header("Content-Type", "application/json; charset=utf-8")
     h.send_header("Content-Disposition", f'attachment; filename="chooser-log-{stamp}.json"')
-    h.send_header("Content-Length", str(len(body)))
-    h.end_headers()
-    h.wfile.write(body)
+    h.send_header("Cache-Control", "no-store")
+    if gz:
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Vary", "Accept-Encoding")
+    h.end_headers()   # HTTP/1.0: no Content-Length, the close after the last byte ends the body
+    sink = _ExportSink(h.wfile, gz)
+    try:
+        sink.write(b'{\n "export": ')
+        sink.write(json.dumps(meta, indent=1, default=str).encode())
+        sink.write(b',\n "entries": [\n')
+        n = 0
+        for kind, entry in parts:
+            if n:
+                sink.write(b",\n")
+            sink.write(b" " + json.dumps(entry, default=str, separators=(",", ":")).encode())
+            n += 1
+            sink.flush()
+        sink.write(b'\n ]\n}\n')
+        sink.close()
+    except (BrokenPipeError, ConnectionResetError):
+        return None   # download cancelled: nothing to report
+    return None
 
 
 @route("GET", "/api/chooser/log/<log_id>")

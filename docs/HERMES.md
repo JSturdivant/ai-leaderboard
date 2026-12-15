@@ -89,7 +89,10 @@ post_api_request hook ───────────────────�
    which models hold how much of the conversation in cache, for a later return.
 
 **Fail-open.** On timeout (default 1.5 s), an HTTP error or no network, the request goes out unchanged. If the
-Chooser had already moved the session to another model, the plugin keeps that model so the prompt cache survives.
+Chooser had moved the session to another model within the last two minutes, the plugin keeps that model so the
+prompt cache survives; an older choice is a decision made by a server that is no longer reachable, so the call goes
+back to the agent's own model rather than staying parked on it (a session once kept hammering a rate-limited free
+SKU for hours while the server was down).
 After 3 consecutive failures, a circuit breaker stops asking for 60 s. After a 401 or 403 it stops for 10 minutes.
 
 ---
