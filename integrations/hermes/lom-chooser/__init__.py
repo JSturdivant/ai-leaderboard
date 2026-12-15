@@ -43,6 +43,7 @@ from . import client as rc
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "lom-chooser"
 STICKY_SECONDS = 120   # how long a decided model survives the Chooser being unreachable (keep the cache, not the mistake)
+RETRY_SECONDS = 300    # the same api_call_count sent again within this, with no answer in between, is a retry
 _ANCHOR = "_lom_chooser_process_state"
 _OWNER = object()  # this copy of the module; register() makes it the one whose hooks act
 
@@ -141,8 +142,12 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         return None
     if model and model != sess.native_model:
         sess.configured_model = model                     # the baseline for savings, even after a native switch
+    # Hermes retries a failed call by running this hook again with the same api_call_count and no answer in between
+    retry = bool(sess.inflight and api_call_count and sess.inflight[0] == api_call_count
+                 and time.time() - sess.inflight[1] <= RETRY_SECONDS)
+    sess.inflight = (api_call_count, time.time()) if api_call_count else None
     decision, estimate = None, None
-    if not eff["every_call"] and api_call_count and api_call_count > 1 and sess.turn_decision:
+    if not retry and not eff["every_call"] and api_call_count and api_call_count > 1 and sess.turn_decision:
         decision = sess.turn_decision                     # once per user turn: reuse it inside the tool loop
         estimate = rc.request_estimate(request)
     else:
@@ -151,7 +156,7 @@ def on_llm_request(request=None, model=None, provider=None, api_mode=None, sessi
         payload = rc.build_payload(cfg, request, default_model=sess.configured_model or model, provider=provider, session=sess,
                                    api_call_index=api_call_count, agent="hermes",
                                    agent_version=_state["hermes_version"], platform=platform,
-                                   report_time=bool(getattr(cl, "reports_time", False)))
+                                   report_time=bool(getattr(cl, "reports_time", False)), retry=retry)
         decision = cl.choose(payload)
         _time_tax(sess, cl, decision, (time.perf_counter() - t0) * 1000)
         estimate = sess.last_input_estimate
@@ -240,6 +245,7 @@ def on_post_api_request(session_id=None, api_request_id=None, response=None, res
     if _stale():
         return None
     sess = _state["sessions"].get(session_id)
+    sess.inflight = None
     p = sess.pending.pop(api_request_id or "_", None) or {}
     usage = (response or {}).get("usage") if isinstance(response, dict) else None
     model = p.get("model") or response_model
@@ -911,10 +917,11 @@ def describe(session_id=None):
 USAGE = ("usage: /chooser [status|explain|show|modes] · /chooser <mode> · /chooser mode <name> · /chooser default · "
          "/chooser tradeoff [50/30/20|cost=60|quality|balanced|thrifty|fast|auto|reset] [--save] · "
          "/chooser set key=value ... · /chooser save <name> [note] [--overwrite] · /chooser unset key ... · "
-         "/chooser clear · /chooser apply|advise|off · /chooser reset · /chooser disable · /chooser uninstall")
+         "/chooser clear · /chooser unpin · /chooser apply|advise|off · /chooser reset · /chooser disable · /chooser uninstall")
 # subcommands win over a mode of the same name
 RESERVED = {"status", "explain", "show", "set", "unset", "clear", "reset", "apply", "advise", "off", "profiles", "profile",
-            "mode", "modes", "default", "save", "route", "on", "disable", "uninstall", "tradeoff", "priorities", "priority"}
+            "mode", "modes", "default", "save", "route", "on", "disable", "uninstall", "tradeoff", "priorities", "priority",
+            "unpin"}
 
 
 def handle_command(raw_args=""):
@@ -944,6 +951,13 @@ def handle_command(raw_args=""):
             return "League of Models Chooser: session stats and session preferences cleared."
         if verb == "show":
             return describe()
+        if verb == "unpin":
+            sess = _state["sessions"].get(_state["current"]) if _state["current"] else None
+            if sess is None:
+                return "League of Models Chooser: no session yet; nothing is pinned."
+            sess.unpin = True
+            return ("League of Models Chooser: unpinned. The Chooser picks again from the next call "
+                    "(a /model switch pins the session to that model until you unpin or switch back).")
         if verb == "profiles":
             profiles, reachable = _profiles()
             return "\n".join([f"Chooser profiles (current: {rc.effective(cfg, _prefs_target()[0])['profile']}):"]
@@ -1028,6 +1042,9 @@ def _status(explain=False):
                          + (f", reasoning {r['effort']}" if r.get("effort") else "")
                          + f" [{(d.get('task') or {}).get('label')}, {(d.get('task') or {}).get('complexity')}] "
                          f"expected {_fmt_usd(c.get('expected_request_usd'))}. {d.get('reason', '')}")
+            pin = d.get("pin") if isinstance(d.get("pin"), dict) else None
+            if pin and pin.get("applied") and not s.unpin:
+                lines.append(f"  pinned to {pin.get('model')} (you switched to it); /chooser unpin lets the Chooser pick again")
             lines.extend(_mode_fit_lines(d))
     if _state["pending"] is not None and any(_state["pending"][g] for g in _state["pending"]):
         lines.append("preferences waiting for the next session: " + describe().split("\n", 1)[0].split(": ", 1)[1])

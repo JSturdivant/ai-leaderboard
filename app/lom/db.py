@@ -182,6 +182,17 @@ MIGRATIONS = [
     );
     CREATE INDEX chooser_sessions_age ON chooser_sessions(updated_at);
     """,
+    # 11: what the Chooser remembers about a session between calls (sessionstate.py): the model the user pinned by
+    #     changing the agent's model mid-session, and models whose calls just failed (a retry of the same call)
+    """
+    CREATE TABLE chooser_session_state (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, session_id TEXT NOT NULL,
+        first_default TEXT, last_default TEXT, pinned_model TEXT, pin_source TEXT, failures TEXT,
+        last_fp TEXT, last_model TEXT, last_at REAL, updated_at REAL NOT NULL,
+        PRIMARY KEY (workspace_id, session_id)
+    );
+    CREATE INDEX chooser_session_state_age ON chooser_session_state(updated_at);
+    """,
 ]
 
 _local = threading.local()

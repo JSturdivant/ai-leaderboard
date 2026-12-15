@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -645,7 +646,7 @@ def plugin_tarball(version=None, extra=None):
             if f.is_file() and "__pycache__" not in rel.parts and ".cache" not in rel.parts:
                 data = f.read_bytes()
                 if version and rel.name == "plugin.yaml":
-                    data = data.replace(b'version: "1.8.0"', f'version: "{version}"'.encode())
+                    data = re.sub(rb'version: "[0-9.]+"', f'version: "{version}"'.encode(), data, count=1)
                 ti = tarfile.TarInfo(f"lom-chooser/{rel.as_posix()}")
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
@@ -1089,7 +1090,7 @@ class ModesSyncTests(ModeBase):
 
 
 class AutoUpdateTests(ModeBase):
-    def setup_update(self, auto=True, version="1.9.0", sha=None, tar=None):
+    def setup_update(self, auto=True, version="2.0.0", sha=None, tar=None):
         srv = FakeServer()
         self.addCleanup(srv.close)
         tar = tar or plugin_tarball(version)
@@ -1108,12 +1109,12 @@ class AutoUpdateTests(ModeBase):
 
     def test_newer_version_is_verified_and_swapped_in(self):
         srv, up = self.setup_update()
-        self.assertEqual(up.check(), "1.9.0")
-        self.assertEqual(up.installed, "1.9.0")
+        self.assertEqual(up.check(), "2.0.0")
+        self.assertEqual(up.installed, "2.0.0")
         self.assertEqual((self.plugin_dir / "__init__.py").read_bytes(), (PLUGIN_DIR / "__init__.py").read_bytes())
         self.assertFalse((self.plugin_dir / "stale.py").exists())
         self.assertTrue((self.plugin_dir / ".cache" / "keep").exists())
-        self.assertIn('version: "1.9.0"', (self.plugin_dir / "plugin.yaml").read_text())
+        self.assertIn('version: "2.0.0"', (self.plugin_dir / "plugin.yaml").read_text())
         self.assertFalse(up.due())                                         # checked: not again for a day
         self.assertTrue(up.due(now=__import__("time").time() + 90000))
 
@@ -1125,7 +1126,7 @@ class AutoUpdateTests(ModeBase):
         self.assertIsNone(up.installed)
 
     def test_unsafe_tarball_is_rejected(self):
-        srv, up = self.setup_update(tar=plugin_tarball("1.9.0", {"../evil.py": b"x"}))
+        srv, up = self.setup_update(tar=plugin_tarball("2.0.0", {"../evil.py": b"x"}))
         self.assertIsNone(up.check())
         self.assertIn("unsafe path", up.last_error)
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
@@ -1133,22 +1134,22 @@ class AutoUpdateTests(ModeBase):
 
     def test_auto_update_off_only_notes_the_new_version(self):
         srv, up = self.setup_update(auto=False)
-        self.assertEqual(up.check(), "1.9.0")
-        self.assertEqual(up.available, "1.9.0")
+        self.assertEqual(up.check(), "2.0.0")
+        self.assertEqual(up.available, "2.0.0")
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
         self.make()
         plugin._state["updater"] = up
         self.call()
-        self.assertIn("update available: v1.9.0", plugin.handle_command("status"))
+        self.assertIn("update available: v2.0.0", plugin.handle_command("status"))
 
     def test_same_or_older_version_is_ignored(self):
         srv, up = self.setup_update(version="1.8.0")
         self.assertIsNone(up.check())
         self.assertEqual((self.plugin_dir / "__init__.py").read_text(), "old")
 
-    def test_versions_are_1_8_0(self):
-        self.assertEqual(rc.VERSION, "1.8.0")
-        self.assertIn('version: "1.8.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
+    def test_versions_are_1_9_0(self):
+        self.assertEqual(rc.VERSION, "1.9.0")
+        self.assertIn('version: "1.9.0"', (PLUGIN_DIR / "plugin.yaml").read_text())
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "web" / "downloads" / "install-hermes.sh"
@@ -1161,7 +1162,7 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.srv = FakeServer()
         self.addCleanup(self.srv.close)
-        tar = plugin_tarball("1.9.0")
+        tar = plugin_tarball("2.0.0")
         self.sha = hashlib.sha256(tar).hexdigest()
         self.srv.routes["/downloads/lom-chooser.tar.gz"] = (200, {}, tar)
         self.set_manifest(self.sha)
@@ -1172,7 +1173,7 @@ class InstallerTests(unittest.TestCase):
         self.script.write_text(SCRIPT.read_text().replace("__LOM_BASE_URL__", self.srv.url))
 
     def set_manifest(self, sha):
-        self.srv.routes["/v1/choose/client"] = (200, {}, json.dumps({"name": "lom-chooser", "version": "1.9.0", "min_hermes": "0.19", "tarball": {
+        self.srv.routes["/v1/choose/client"] = (200, {}, json.dumps({"name": "lom-chooser", "version": "2.0.0", "min_hermes": "0.19", "tarball": {
             "url": "/downloads/lom-chooser.tar.gz", "sha256": sha}, "files": []}).encode())
 
     def run_sh(self, *args, env=None, stdin=None):

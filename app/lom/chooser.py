@@ -40,6 +40,7 @@ from collections import OrderedDict
 from . import calibration as calibration_mod
 from . import context as context_mod
 from . import ranker
+from . import sessionstate
 from . import triage as triage_mod
 from . import timetax
 from . import workload as workload_mod
@@ -68,7 +69,7 @@ TOP_FIELDS = {"prompt", "messages", "task", "tools", "response_format", "incumbe
 META_FIELDS = {"input_tokens", "prefix_tokens", "cached_tokens", "expected_output_tokens", "max_output_tokens",
                "seconds_since_last_request", "expected_turns", "tokens_per_turn", "api_call_index", "turn_index",
                "session_spend_usd", "session_id", "platform", "cache_provider", "model_caches", "mode_changed",
-               "context_reset", "composition", "last_call", "last_choice"}
+               "context_reset", "composition", "last_call", "last_choice", "pinned_model", "retry", "background"}
 CONSTRAINT_FIELDS = {"providers", "countries", "exclude_countries", "include_unknown_country", "models", "exclude_models",
                      "vendors", "exclude_vendors", "open_weights", "reasoning", "require_tools", "require_vision",
                      "min_context", "max_cost_per_request", "max_input_cost", "max_output_cost", "max_blended_cost",
@@ -420,6 +421,16 @@ def parse(body, profiles=None, modes=None, default_mode=None):
         raise ChooseError("options.min_complexity", f"must be one of: {', '.join(COMPLEXITIES)}")
 
     # what the call is made of (metadata.composition, measured by the client), else estimated from the messages
+    retry = meta.get("retry")
+    if retry is not None and not isinstance(retry, bool):
+        raise ChooseError("metadata.retry", "must be true or false")
+    background = meta.get("background")
+    if background is not None and not isinstance(background, bool):
+        raise ChooseError("metadata.background", "must be true or false")
+    try:
+        pin_request = sessionstate.parse_pin(meta.get("pinned_model"))
+    except sessionstate.StateError as e:
+        raise ChooseError(e.field, str(e).split(": ", 1)[-1]) from None
     try:
         comp = context_mod.parse(meta.get("composition"))
         last_call = calibration_mod.parse_last_call(meta.get("last_call"))
@@ -499,7 +510,10 @@ def parse(body, profiles=None, modes=None, default_mode=None):
            "last_call": last_call, "last_choice": last_choice,
            "calibration": None,  # the server fills calibration in (calibration.load)
            "answer_history": None,  # and the session's typical answer (workload.session_before)
-           "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None}
+           "session_id": meta.get("session_id") if isinstance(meta.get("session_id"), str) else None,
+           # session memory (sessionstate.py): what the client says, and what the server fills in before choose()
+           "pin_request": pin_request, "retry": bool(retry), "background": background,
+           "reported_usage": last_call is not None, "session_state": None}
     return req, ctx
 
 
@@ -799,7 +813,7 @@ def _quality_clause(q):
     return s + "."
 
 
-def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason, forced=None):
+def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, excluded_reason, forced=None, pin=None):
     """The conclusions of the calculation behind a decision, for every decision type: a plain-words conclusion,
     the models compared (score and its weighted parts), the weights and quality bar that were applied, and what the
     filters removed. The stay/switch dollars are in `switching.ledger`; this block says what they came to."""
@@ -839,6 +853,14 @@ def calculation_view(decision, chosen, cur, results, sw, out, ctx, fit, inc_id, 
     if decision == "none":
         ex = ", ".join(f"{k} {v}" for k, v in list(out["excluded"].items())[:4])
         conclusion = "No model passes the constraints" + (f" ({ex})" if ex else "") + ". Keep the current model."
+    elif pin is not None:
+        usd = ranker._usd(chosen["cost"]["estimated_request_usd"])
+        own = ""
+        if pin.get("chooser_pick") and pin["chooser_pick"] != chosen["model"]:
+            own = (f" Left to itself the Chooser would pick {pin['chooser_pick']} at "
+                   f"{ranker._usd(pin['chooser_pick_usd'])}; a pin is the user's call, so it is not second-guessed.")
+        verb = "Stay on" if decision == "stay" else "Use"
+        conclusion = f"{verb} {chosen['model']}: this session is pinned to it. Expected cost {usd} for this call." + own
     elif forced is not None:
         name = ctx["mode"]["name"]
         usd = ranker._usd(chosen["cost"]["estimated_request_usd"])
@@ -945,11 +967,91 @@ def _at_least(tri, level):
             "suggested_output_tokens": max(tri["suggested_output_tokens"], ANSWER_TOKENS[level])}
 
 
+# An agent's own bookkeeping turns (Hermes reviews each conversation to update its skills and memory): nobody waits on
+# them and they need no premium model, yet their long, instruction-heavy prompts triage as hard agentic work. In
+# Dec 2026 they were 11% of calls and 13 of them were moved to a $3/M model at $0.30-0.52 a call.
+BACKGROUND_ASKS = ("review the conversation above and",)
+BACKGROUND_TOPICS = ("skill", "memory", "memories")
+BACKGROUND_MAX_EFFORT = "low"
+# Leaving an incumbent that fails the constraints (or is not in the market) lands on the mode's own default model unless
+# another model beats it by this many points for this ask: the same bar a switch needs inside a tool loop.
+DEFAULT_LANDING_GAIN = 8.0
+
+
+def background_call(req, ctx):
+    """(True, source) when this call is the agent's own housekeeping: the client says so (`metadata.background`), or the
+    latest user message is one of the agent's self-review prompts. (False, None) otherwise."""
+    if ctx.get("background") is not None:
+        return bool(ctx["background"]), "client"
+    for m in reversed(req.get("messages") or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            text, _ = triage_mod._content_text(m.get("content"))
+            head = " ".join(str(text or "").lower().split())[:240]
+            if head.startswith(BACKGROUND_ASKS) and any(t in head for t in BACKGROUND_TOPICS):
+                return True, "ask"
+            return False, None
+    return False, None
+
+
+def _at_most(tri, level):
+    """The triage with its complexity lowered to at most `level` (housekeeping is never hard)."""
+    if COMPLEXITIES.index(tri["complexity"]) <= COMPLEXITIES.index(level):
+        return tri
+    cap = {"low": triage_mod.CX_LEVELS[0], "medium": triage_mod.CX_LEVELS[1]}[level] - 0.01
+    return {**tri, "complexity": level, "complexity_score": min(tri["complexity_score"], cap),
+            "complexity_drivers": {**tri["complexity_drivers"], "max_complexity": level},
+            "suggested_output_tokens": min(tri["suggested_output_tokens"], ANSWER_TOKENS[level])}
+
+
+def _call_usd(r):
+    return r["cost"]["estimated_request_usd"] or 0.0
+
+
+def default_landing(ctx, results):
+    """The mode's default model as a ranked result when the incumbent has to be left and no model beats the default by
+    DEFAULT_LANDING_GAIN points; None otherwise. The default is the workspace's own considered choice: the Chooser leaves
+    it only for a clear gain, never for a near tie read off a noisy triage."""
+    dm = (((ctx.get("mode") or {}).get("default_model") or {}).get("model") or ctx.get("default") or "").lower()
+    if not dm or not results:
+        return None
+    hit = next((r for r in results if r["model"].lower() == dm), None)
+    if hit is None or (results[0]["score"] or 0) - (hit["score"] or 0) >= DEFAULT_LANDING_GAIN:
+        return None
+    return hit
+
+
+def _pinned(ctx):
+    """(model, source) the session is pinned to, or (None, None): the session memory's pin, else the request's own."""
+    st = ctx.get("session_state") or {}
+    if st.get("pinned_model"):
+        return st["pinned_model"], st.get("pin_source") or "session"
+    pin = ctx.get("pin_request")
+    return (pin.lower(), "client") if isinstance(pin, str) else (None, None)
+
+
+def _pin_rank(view, req, tri, pin):
+    """Rank the pinned model alone: the user's choice overrides the mode's price limit, quality bar and the constraints
+    on which models are allowed; the providers the agent can call and what the request needs (tools, vision, the
+    window) still apply, because a model that cannot serve the call is no choice."""
+    filters = {**{k: None for k in req["filters"]}, "models": [pin], "min_context": req["filters"].get("min_context")}
+    preq = {**req, "filters": filters, "limits": {k: None for k in req["limits"]}, "quality_gate": False, "_avoid": None,
+            "_keep_unscored": True}
+    return ranker.rank(view, preq, tri)
+
+
 def choose(snapshot, req, ctx):
     t0 = time.perf_counter()
     view = provider_view(snapshot, ctx["providers"])
     tri, cached = classify(req)
     tri = _at_least(tri, ctx.get("min_complexity"))
+    background, background_source = background_call(req, ctx)
+    if background:  # housekeeping: medium at most, light reasoning, and (below) never moved to a dearer model
+        tri = _at_most(tri, "medium")
+        cap = ctx.get("max_reasoning_effort")
+        if cap is None or EFFORTS.index(cap) > EFFORTS.index(BACKGROUND_MAX_EFFORT):
+            ctx = {**ctx, "max_reasoning_effort": BACKGROUND_MAX_EFFORT}
+    state = ctx.get("session_state") or {}
+    avoid = sorted(state.get("avoid") or {})
     # the answer's length: the caller's figure, else the triage's suggestion refined by what this workspace's answers
     # at that complexity and this session's own answers have measured (workload.answer_estimate)
     if req["expected_output_tokens"] is None:
@@ -962,12 +1064,35 @@ def choose(snapshot, req, ctx):
     else:
         output_est = {"tokens": int(req["expected_output_tokens"]), "basis": "client"}
     answer_tokens = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
-    req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens), "_calibration": ctx.get("calibration")}
+    req = {**req, "_think": thinking_estimator(tri, ctx, answer_tokens), "_calibration": ctx.get("calibration"),
+           "_avoid": avoid or None}
     out = ranker.rank(view, req, tri)
+    avoid_note = None
+    if avoid and not out["results"]:   # every model that fits just failed: a failing model beats none
+        out = ranker.rank(view, {**req, "_avoid": None}, tri)
+        avoid_note = "every model that fits failed recently, so recent failures were ignored"
+    pin, pin_source = _pinned(ctx)
+    pin_info, auto_out = None, out
+    if pin:
+        pout = _pin_rank(view, req, tri, pin)
+        auto = out["results"][0] if out["results"] else None
+        if pout["results"]:
+            p = pout["results"][0]
+            pin_info = {"model": p["model"], "source": pin_source, "applied": True, "note": None,
+                        "chooser_pick": auto["model"] if auto else None,
+                        "chooser_pick_usd": auto["cost"]["estimated_request_usd"] if auto else None,
+                        "pinned_usd": p["cost"]["estimated_request_usd"]}
+            out = pout
+        else:
+            pin_info = {"model": pin, "source": pin_source, "applied": False, "chooser_pick": auto["model"] if auto else None,
+                        "note": f"{pin} cannot serve this call through the allowed providers "
+                                f"({', '.join(list(pout['excluded'])[:3]) or 'not in the market'}); chose by the usual rules"}
     # long context from the measured prompt, not from the clipped window the triage read
     in_tok = out["assumptions"]["input_tokens"]
     tri = {**tri, "needs": {**tri["needs"], "long_context": in_tok > 32_000}}
     results, sw, cur = out["results"], out["switching"], out["current"]
+    if out is not auto_out and cur is None:  # pinned away from the incumbent: judge the incumbent as the usual rules do
+        sw, cur = auto_out["switching"], auto_out["current"]
     inc_id = req["current_model"]
     top_task = tri["task_types"][0] if tri["task_types"] else {}
     scope = tri.get("scope") or {}
@@ -988,7 +1113,9 @@ def choose(snapshot, req, ctx):
     if inc_id and inc_quote is None:
         excluded_reason = "unknown_model"
 
-    forced, forced_note = mode_default_pick(ctx, results)
+    forced, forced_note = (None, None) if pin_info and pin_info["applied"] else mode_default_pick(ctx, results)
+    pinned = results[0] if pin_info and pin_info["applied"] else None
+    landing = None
     if not results:
         decision, chosen = "none", None
         if ctx["providers"] == []:
@@ -996,6 +1123,19 @@ def choose(snapshot, req, ctx):
         else:
             reason = ("No model passes the constraints for this request (" +
                       ", ".join(f"{k}: {v}" for k, v in list(out["excluded"].items())[:4]) + "). Keep the current model.")
+    elif pinned is not None:
+        chosen = forced = pinned
+        how = {"client": "the agent asked for", "default_changed": "the user switched this session to"}.get(
+            pin_info["source"], "this session is pinned to")
+        alt = ""
+        if pin_info["chooser_pick"] and pin_info["chooser_pick"] != chosen["model"]:
+            alt = (f" (the Chooser's own pick would be {pin_info['chooser_pick']}"
+                   f" at ${pin_info['chooser_pick_usd']:.4f} vs ${pin_info['pinned_usd']:.4f})")
+        if cur is not None and cur["model"] == chosen["model"]:
+            decision = "stay"
+        else:
+            decision = "choose" if not inc_id else "switch"
+        reason = f"Pinned: {how} {chosen['model']}; the Chooser keeps it{alt}."
     elif forced is not None:
         chosen, name = forced, ctx["mode"]["name"]
         if not inc_id:
@@ -1009,9 +1149,21 @@ def choose(snapshot, req, ctx):
         reason = f"Best fit for this {task['label'] or task['category']} request."
     elif cur is None:
         decision, chosen = "switch", results[0]
-        why = {"unknown_model": "is not in today's market data"}.get(excluded_reason,
+        why = {"unknown_model": "is not in today's market data",
+               "recent_failure": "failed on its last call in this session"}.get(excluded_reason,
                                                                       f"does not pass this request's constraints ({excluded_reason})")
-        reason = f"The current model {why}; switching to the best fit."
+        landing = default_landing(ctx, results)
+        if landing is not None and landing["model"] != chosen["model"]:
+            chosen = landing
+            reason = (f"The current model {why}; switching to the mode's default model {chosen['model']} "
+                      f"(no model beats it by {DEFAULT_LANDING_GAIN:g} points for this ask).")
+        else:
+            reason = f"The current model {why}; switching to the best fit."
+    elif sw and sw.get("recommendation") == "switch" and background and \
+            _call_usd(next(r for r in results if not r["is_current"])) > _call_usd(cur):
+        decision, chosen = "stay", cur
+        reason = ("Housekeeping call (the agent reviewing its own skills or memory): it stays on the current model "
+                  "rather than moving to a dearer one.")
     elif sw and sw.get("recommendation") == "switch":
         decision = "switch"
         chosen = next(r for r in results if not r["is_current"])
@@ -1028,6 +1180,12 @@ def choose(snapshot, req, ctx):
         reason += f" (Context was compacted, {how}: earlier caches are cold, so moving costs little.)"
     if forced_note and decision != "none":
         reason += f" (Mode changed, but {forced_note}; chose by the usual rules.)"
+    if pin_info and not pin_info["applied"] and decision != "none":
+        reason += f" (Pinned to {pin_info['model']}, but {pin_info['note']}.)"
+    if avoid and decision != "none" and not avoid_note:
+        reason += f" (Skipped after a failed call: {', '.join(avoid)}.)"
+    if avoid_note and decision != "none":
+        reason += f" ({avoid_note[0].upper()}{avoid_note[1:]}.)"
 
     resp = {"object": "model.choice", "id": "cho_" + secrets.token_hex(8), "decision": decision,
             "model": chosen["model"] if chosen else (inc_id or None),
@@ -1116,9 +1274,13 @@ def choose(snapshot, req, ctx):
     resp["switching"] = switching_view(sw, decision) if forced is None or (decision == "switch" and about_chosen) else None
     resp["mode_switch"] = {"requested": True, "mode": (ctx.get("mode") or {}).get("name"),
                            "default_model": ((ctx.get("mode") or {}).get("default_model") or {}).get("model"),
-                           "applied": forced is not None, "note": forced_note} if ctx.get("mode_changed") else None
+                           "applied": forced is not None and pinned is None, "note": forced_note} if ctx.get("mode_changed") else None
     resp["calculation"] = calculation_view(decision, chosen, cur, results, sw, out, ctx, resp["fit"], inc_id, excluded_reason,
-                                           forced=forced)
+                                           forced=forced, pin=pin_info if pinned is not None else None)
+    resp["pin"] = pin_info
+    resp["background"] = {"applied": True, "source": background_source} if background else None
+    resp["recent_failures"] = {"avoided": state.get("avoid") or {}, "ignored": avoid_note is not None,
+                               "retry_of": state.get("retry_of")} if (avoid or state.get("retry_of")) else None
     resp["market_data_at"] = out["generated_at"]
     resp["triage_cached"] = cached
     resp["took_ms"] = round((time.perf_counter() - t0) * 1000, 2)
