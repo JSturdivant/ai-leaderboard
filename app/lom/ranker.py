@@ -664,8 +664,11 @@ def rank(snapshot, req, tri=None):
             drop("insufficient_benchmark_data"); continue
         if f["min_performance"] is not None and (perf is None or perf < f["min_performance"]):
             drop("below_min_performance"); continue
+        # within the limit only thanks to its warm cache (the incumbent, or a model the session used earlier)
+        warm_only = anchored_cap and lim["max_blended_cost"] is not None and est["cached_first"] > 0 and \
+            _call_blended({**est, "cached_first": 0}, mp, snapshot["config"]["blend"]) > lim["max_blended_cost"] + 1e-12
         cands.append({"m": m, "vendor": vendor, "usd": usd, "est": est, "is_cur": is_cur, "in": p_in, "out": p_out, "channel": ch, "provider": prov,
-                      "blended": blended, "call_blended": call_blended, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
+                      "blended": blended, "call_blended": call_blended, "warm_only": warm_only, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
                       "warm_tokens": (warm or {}).get("tokens") or 0, "plan": mp, "out_tok": m_out, "tokenizer": tf})
 
     # A ':free' SKU rides OpenRouter's shared upstream pool: it 429s in bursts and its terms often allow training on
@@ -680,8 +683,12 @@ def rank(snapshot, req, tri=None):
         excluded["free_not_requested"] = excluded.get("free_not_requested", 0) + len(cands) - len(paid)
         cands = paid
 
-    # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
-    best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
+    # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target). A model
+    # that fits the price limit only because its cache is warm does not set the bar: a premium incumbent kept warm
+    # otherwise raised the target and the quality floor above every model in the mode's price class, and stayed for good
+    # (Dec 2026: gemini-4-neon in a $1.5/M mode, "no other model passes your filters").
+    scored = [c for c in cands if c["perf"] is not None]
+    best_c = max([c for c in scored if not c["warm_only"]] or scored, key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
     s_mode, strictness, share = sufficiency_share(req.get("sufficiency"), tri)
     target = round(best_c["perf"] * share, 1) if share is not None and best_c and "performance" in weights else None
     shortfall = shortfall_slope(share) if target is not None else None

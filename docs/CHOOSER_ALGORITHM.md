@@ -142,7 +142,11 @@ A model offer `m` (cheapest channel through the allowed providers, horizon-price
   prompt), the token estimate's error);
 * cost: `req_usd_m > max_cost_per_request` where `req_usd_m` is turn 1 **including reasoning tokens** (§4), and the
   session budget caps it: `max_cost_per_request ← min(max_cost_per_request, session_budget − session_spend)`;
-  blended / input / output $/M caps; `free`;
+  blended / input / output $/M caps; `free`. The blended cap (`max_blended_cost`) holds on **this call's own cache
+  state** as well as on the workspace's cost basis: the call's blended price puts its uncached share at the input
+  price, so a learned basis that is mostly cache reads cannot let a $3/M model into a $1.5/M mode on a call where
+  that model would be cold (`cost.call_blended_per_m`);
+* `recent_failure`: the model's last call in this session failed (session memory, below);
 * `min_reliability`, `min_performance`, missing benchmark data;
 * **auto quality floor**: `P_m < f · P*` with `f` = 0.60 / 0.75 / 0.85 for low / medium / high complexity (`P*`
   defined in §3). The Chooser applies it under any weights (`quality_gate`), so a cost-heavy mode can never switch to a
@@ -172,7 +176,9 @@ implicit prior, a confident request that matches refines it a little (α ≈ 0.3
 judged on `p`, not `b`: a model is not dropped for lacking data on a dimension only the request added. Empty request (c = 0) → b = p. No prior → b = r. An explicit
 request `performance` → b = that mix (`mix_basis: "request"`).
 
-**Sufficiency target.** `P* = max_m P_m(b)` over the candidates left after §1 (before the floor). Required share `q`:
+**Sufficiency target.** `P* = max_m P_m(b)` over the candidates left after §1 (before the floor), leaving out a
+model that passes `max_blended_cost` only because its cache is warm (a premium incumbent kept warm would otherwise
+set a bar no model in the mode's price class reaches, and never be left). Required share `q`:
 
 ```
 auto:          q = clamp(0.80 + 0.15·κ  + 0.03·[hard task] − 0.03·[easy task] + 0.02·[needs tools] + 0.05·(1 − c),
@@ -352,6 +358,31 @@ is `{requested, mode, default_model, applied, note}` (`null` without the flag), 
 Coding: switching to its default model …", and `calculation.conclusion` says it was the mode and not the math,
 adding what the usual math alone would have done when the ledger prices this same move. `switching` is `null`
 unless it prices the same move.
+
+### Session memory and safeguards
+
+Lessons from a week of real decisions (docs/CHOOSER_LOG_REVIEW.md). The server keeps a small record per session
+(`app/lom/sessionstate.py`, table `chooser_session_state`, pruned with the other session data after two days):
+
+* **The user's model wins.** A change of the agent's own model in the middle of a session (`default_model`, which the
+  Hermes plugin takes from Hermes's `/model`) pins the session to it; so does `metadata.pinned_model`. A pinned call
+  is the pinned model whenever the allowed providers and the request's needs (tools, vision, window) let it serve the
+  call: the mode's price limit, quality bar and model lists do not apply. It is `stay`/`switch`/`choose` like any
+  decision; `pin` says `{model, source, applied, chooser_pick, chooser_pick_usd, pinned_usd}`. The pin ends when
+  the agent goes back to the model the session started on, on a mode switch, or with `metadata.pinned_model: false`
+  (`/chooser unpin`).
+* **A failed model is avoided.** The same call sent again within 5 minutes without usage reported for the attempt
+  (or with `metadata.retry: true`) is a retry: the model the last call went to failed. It is left out
+  (`recent_failure`) for 10 minutes; when every model that fits failed, the failures are ignored. `recent_failures`
+  in the response says what was avoided.
+* **Housekeeping stays cheap.** The agent's own bookkeeping (`metadata.background: true`, or a user message that is
+  one of Hermes's "Review the conversation above and … skill / memory" prompts) is triaged at medium complexity at
+  most, reasons at `low` at most, and is never moved to a dearer model (`background`).
+* **Leaving lands on the default.** When the incumbent has to be left (it fails a filter, failed, or is not in the
+  market) the mode's default model is chosen unless another model beats it by 8 points (`DEFAULT_LANDING_GAIN`).
+
+**Tokens.** A provider-reported `cached_tokens` is in the provider's tokens; it is converted to this client's count
+before the plan is billed in each model's own tokens (the vendor's tokenizer factor), so the factor applies once.
 
 ## 6. Reasoning level
 
