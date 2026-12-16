@@ -15,11 +15,22 @@ requests per workspace. Nothing extra is collected.
 Each decision is compared with the **baseline**: the model the agent would have called without the Chooser.
 
 1. The request's `default_model` (the Hermes plugin always sends the model Hermes is configured with). It is priced as
-   if it had served the session all along, so its prompt cache is warm whenever the session's is.
+   if it had served the session all along, so its prompt cache is warm whenever the session's is, held by any of its
+   own providers. (Until Dec 2026 it was priced with the incumbent's cache provider, which never matched another
+   vendor's channels, so the default was priced cold and savings against it were overstated 4–25×.)
 2. Otherwise the session's `incumbent` (staying on the current model for this call).
 3. Neither: the decision is counted in the totals but not compared.
 
 `baseline_kinds` in the report says how many of each there were.
+
+**Overrides are not savings.** When the user switches the session to another model part-way (a new `default_model`
+in the same session) and the Chooser still moves the call to a cheaper model, the "saving" is against the user's own
+choice. Such calls get no outcome: `requests.overridden` counts them and `cost.overridden_claimed_usd` says what
+they would have claimed (a call it moved to a dearer model stays counted: that cost is real). Since the session
+memory the Chooser keeps the user's model (`requests.pinned`), and those calls are `kept`.
+
+**Against staying.** `cost.vs_incumbent_usd` adds up each decision's saving against the session's current model
+(`savings.vs_incumbent`): what moving actually bought, as opposed to what the agent's default would have cost.
 
 ## Outcomes
 

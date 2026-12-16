@@ -34,7 +34,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lom import DATA_DIR, LATEST, ROOT
-from lom import aliasconfig, auth, billing, blog, build, calibration, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust, workload
+from lom import aliasconfig, auth, billing, blog, build, calibration, db, league, mail, mcp, plans, providers, ranker, ratelimit, router, sessionstate, chooser, chooserlog, chooserreport, settings, showdown, tenants, tracking, triage, trust, workload
 from lom.scheduler import Scheduler
 from lom.store import load_config, load_status
 
@@ -1519,7 +1519,23 @@ def v1_choose(h, ctx):
             sctx["calibration"] = calibration.load(wsid)
         except Exception:  # calibration is a refinement: never fail a decision over it
             log.exception("chooser calibration failed")
+    fp = None
+    if wsid and sctx.get("session_id"):  # the session's memory: the user's pin, and models whose last call failed
+        try:
+            fp = sessionstate.fingerprint(body)
+            sctx["session_state"] = sessionstate.before(
+                wsid, sctx["session_id"], default_model=sctx.get("default"), fp=fp,
+                reported_usage=sctx.get("reported_usage", False), retry=sctx.get("retry", False),
+                pin=sctx.get("pin_request"), mode_changed=bool(sctx.get("mode_changed")))
+        except Exception:  # noqa: BLE001 - a refinement: never fail a decision over it
+            fp = None
+            log.exception("chooser session state failed")
     out = chooser.choose(snap, req, sctx)
+    if fp is not None:
+        try:
+            sessionstate.after(wsid, sctx["session_id"], fp, out["model"])
+        except Exception:  # noqa: BLE001
+            log.exception("chooser session state failed")
     if wsid:
         learn_workload(ctx.ws, req, sctx, out, snap)
     sv = out["savings"]["vs_default"] or out["savings"]["vs_incumbent"] or {}

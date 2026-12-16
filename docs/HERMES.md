@@ -198,7 +198,7 @@ cp -r integrations/hermes/lom-chooser ~/.hermes/plugins/lom-chooser
 ```
 
 ```
-League of Models Chooser v1.8.0  mode=apply  profile=default  api=https://modelfit.ai
+League of Models Chooser v1.9.0  mode=apply  profile=default  api=https://modelfit.ai
 last API latency: 38.2 ms
 session 20261204_101500_ab12 (current): 6 calls (6 chosen, 1 switches), spent $0.0213, saved $0.0874 (80.4%) vs default; model qwen/qwen3-coder; profile default
   last: stay -> qwen/qwen3-coder via openrouter, reasoning medium [Debugging, medium] expected $0.0031. The best alternative scores only +0.8 …
@@ -417,6 +417,7 @@ Each request's settings are built in three layers. Later layers win, key by key:
 | `/chooser unset constraints.countries constraints.exclude_countries` | Remove the country limits for this session, including one set in `config.yaml`, a `LOM_CHOOSER_*` env var or the profile. Constraints are hard limits, so unlike other settings they are lifted outright, not reverted. `/chooser clear` brings the config values back. The reply lists the constraints the next request sends. |
 | `/chooser show` | What applies now, with session overrides marked `*`. |
 | `/chooser clear` | Drop all of this session's overrides. |
+| `/chooser unpin` | After a `/model` switch the Chooser keeps the session on that model; this lets it pick again from the next call (1.9). Switching back to the model the session started on unpins too. |
 
 Settings are validated before they are stored, so a typo is reported at once and never reaches the API (which would
 otherwise answer 400 on every call). Hermes does not tell slash commands which session typed them. The commands
@@ -481,7 +482,10 @@ field is optional. `POST /v1/select`, the original name, is an alias.
 | `api_call_index` | 1 for the first model call of a user turn, 2+ inside the tool loop. Values of 2+ raise the switch bar. |
 | `session_spend_usd` | Spent so far this session. Used with `constraints.session_budget_usd`. |
 | `expected_turns`, `tokens_per_turn` | Horizon for the stay-or-switch comparison. `tokens_per_turn` defaults to `composition.added_tokens_avg`, else an estimate; inside a tool loop it is at least the new tool results. |
-| `session_id`, `platform` | Informational. |
+| `session_id`, `platform` | `session_id` keys the session memory (the user's pin, models that just failed; [CHOOSER_ALGORITHM.md](CHOOSER_ALGORITHM.md) "Session memory and safeguards"). `platform` is informational. |
+| `pinned_model` | A model id: keep this session on it (the mode's price limit and quality bar do not apply; providers and the request's needs do). `false`: drop the session's pin. Without it, a change of `default_model` in the middle of a session pins the session to the new model until it goes back to the one it started on. The plugin sends `false` on `/chooser unpin` (1.9). |
+| `retry` | `true` when this call repeats one that got no answer: the model that call went to is avoided for 10 minutes. Without it, the same request sent again within 5 minutes with no `last_call` in between counts as a retry. The plugin sends it from 1.9. |
+| `background` | `true` for the agent's own bookkeeping (no one waits on it): medium complexity at most, `low` reasoning at most, never moved to a dearer model. Inferred for Hermes's "Review the conversation above and …" skill and memory prompts. |
 
 `constraints`:
 

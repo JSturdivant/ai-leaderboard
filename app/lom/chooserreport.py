@@ -5,7 +5,8 @@ Built from the Chooser log (chooserlog.py), so it covers what the log keeps (KEE
 The counterfactual for each decision is the **baseline**: the model the agent would have called without the Chooser.
 That is the agent's configured `default_model` when the request sent one (priced as if it had served the session all
 along, warm prompt cache included), else the session's `incumbent` (staying on the current model). Requests with
-neither have no baseline and count only in the totals.
+neither have no baseline and count only in the totals. A call that moved off a model the user switched the session to
+in the middle (a new `default_model`) is not a saving: it is counted as `overridden` (mark_overrides).
 
 Each decision with a baseline gets one outcome:
 
@@ -92,7 +93,11 @@ def facts(row, resp, snapshot=None):
          "target": _num(suf.get("target")), "meets_target": suf.get("meets_target"),
          "baseline_kind": None, "baseline_model": None, "baseline_usd": None, "baseline_performance": None,
          "performance_source": None, "saved_usd": None, "performance_delta": None, "baseline_meets_target": None,
-         "outcome": None, "traded_down": False, "reason": resp.get("reason"), "context": _context_facts(resp.get("context"))}
+         "outcome": None, "traded_down": False, "reason": resp.get("reason"), "context": _context_facts(resp.get("context")),
+         "pinned": bool((resp.get("pin") or {}).get("applied")) if isinstance(resp.get("pin"), dict) else False,
+         "override": False, "claimed_saved_usd": None,
+         "vs_incumbent_usd": _num(((resp.get("savings") or {}).get("vs_incumbent") or {}).get("request_usd"))
+         if isinstance((resp.get("savings") or {}).get("vs_incumbent"), dict) else None}
     for kind in ("default", "incumbent"):
         b = resp.get(kind)
         if isinstance(b, dict) and isinstance(b.get("model"), str) and _num(b.get("expected_request_usd")) is not None:
@@ -204,9 +209,29 @@ def load(wsid, since, agent=None, session=None, mode=None, snapshot=None):
             counts["none"] += 1
             continue
         out.append(f)
+    mark_overrides(out)
     counts["avg_took_ms"] = _avg(took, 2)
     counts["time_rows"] = timed
     return out, counts
+
+
+def mark_overrides(fs):
+    """Take out of the savings the calls where the Chooser overrode a model the user had switched the session to.
+
+    The agent's `default_model` is the model it would call on its own; a change of it in the middle of a session is the
+    user switching models (Hermes's /model). A Chooser that then moves the call elsewhere "saves" against the user's
+    own choice: in Dec 2026, one such session claimed $87 of a week's $91. Those that came out cheaper keep their facts
+    but get no outcome (`override`, with what they would have claimed); since the session memory (sessionstate.py) the Chooser
+    keeps the user's model and such calls are `kept`. `fs` is oldest first."""
+    first = {}
+    for f in fs:
+        sid = f.get("session_id")
+        if not sid or f["baseline_kind"] != "default":
+            continue
+        start = first.setdefault(sid, f["baseline_model"])
+        if f["baseline_model"] != start and not f["pinned"] and f["outcome"] == "cheaper":   # what it cost more stays counted
+            f.update(override=True, claimed_saved_usd=f["saved_usd"], outcome=None)
+    return fs
 
 
 # ── aggregation ─────────────────────────────────────────────────────────────────────────
@@ -291,6 +316,9 @@ def headline(rep):
         s += f" {up['count']:,} were upgraded for harder tasks ({_money(up['cost_usd'])})."
     if p["avg_delta"] is not None:
         s += f" Benchmark performance per request: {p['avg_delta']:+g} points on average."
+    if req.get("overridden"):
+        s += (f" Not counted: {req['overridden']:,} calls moved off a model the user had switched to "
+              f"({_money(c['overridden_claimed_usd'])} claimed against it).")
     t = rep.get("time_tax") or {}
     if t.get("avg_ms_per_call") is not None:
         s += (f" Time tax: {_duration(t['total_ms'])} in all, {_duration(t['avg_ms_per_call'])} per call"
@@ -362,7 +390,13 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
     first_at = fs[0]["at"] if fs else None
     span_days = max(1.0, min(days, (until - first_at) / 86400)) if first_at else None
     net = tot["net_saved_usd"]
+    overrides = [f for f in fs if f["override"]]
+    vs_inc = [f["vs_incumbent_usd"] for f in fs if f["vs_incumbent_usd"] is not None]
     cost = {"baseline_usd": tot["baseline_usd"], "chooser_usd": tot["chooser_usd"], "net_saved_usd": net,
+            # what each decision saved against staying on the session's current model: what moving actually bought
+            "vs_incumbent_usd": _r6(sum(vs_inc)) if vs_inc else None, "vs_incumbent_requests": len(vs_inc),
+            # calls that moved off a model the user had switched to: not savings, see mark_overrides()
+            "overridden_claimed_usd": _r6(sum(f["claimed_saved_usd"] or 0 for f in overrides)),
             "net_saved_pct": tot["net_saved_pct"], "gross_saved_usd": outcomes["cheaper"]["usd"],
             "upgrade_cost_usd": outcomes["upgraded"]["cost_usd"], "other_usd": outcomes["other"]["usd"],
             "kept_usd": outcomes["kept"]["usd"],
@@ -421,6 +455,7 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
         "filters": {k: v for k, v in (filters or {}).items() if v},
         "requests": {"total": counts["total"], "errors": counts["errors"], "none": counts["none"], "decided": len(fs),
                      "baselined": n_based, "unbaselined": len(fs) - n_based, "baseline_kinds": kinds,
+                     "overridden": len(overrides), "pinned": sum(1 for f in fs if f["pinned"]),
                      "sessions": len({f["session_id"] for f in fs if f["session_id"]}),
                      "avg_took_ms": counts.get("avg_took_ms")},
         "cost": cost,
@@ -447,6 +482,9 @@ def aggregate(fs, counts, *, days, since, until, filters=None):
             "Performance: benchmark score (0-100) on each request's blended mix, the number the Chooser ranks by. "
             "It estimates capability; it does not measure the answer.",
             "An agent in advise mode may not have applied every recommendation.",
+            "Calls that moved off a model the user switched the session to mid-way are not counted as savings "
+            "(requests.overridden, cost.overridden_claimed_usd); cost.vs_incumbent_usd is what moving off the "
+            "session's current model saved.",
             "Where the tokens go: each call's parts as the client measured them (metadata.composition, Hermes plugin "
             "1.7+) or as the Chooser estimated them from the messages; costs on the chosen model, cache reads included.",
             "Time tax: the wall time agents spent asking the Chooser, per call as the agent measured it (request "

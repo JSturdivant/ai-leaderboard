@@ -27,7 +27,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 CLIENT = f"lom-chooser/{VERSION}"
 DEFAULT_BASE_URL = "https://modelfit.3-210-251-208.sslip.io"
 TRIAGE_MESSAGES = 8
@@ -471,7 +471,7 @@ def last_call(model, usage, estimate=None, decision=None):
 
 
 def build_payload(config, request, *, default_model, provider, session, api_call_index=None, agent="hermes",
-                  agent_version=None, platform=None, report_time=False):
+                  agent_version=None, platform=None, report_time=False, retry=False):
     """The POST /v1/choose body for one outgoing chat request (OpenAI chat-completions shape).
     report_time: the server takes `metadata.last_choice` (its answers carry `server_ms`); older servers reject it."""
     eff = effective(config, session)
@@ -513,6 +513,10 @@ def build_payload(config, request, *, default_model, provider, session, api_call
         meta["model_caches"] = caches
     if session.mode_changed:
         meta["mode_changed"] = True
+    if retry:                                 # the same call again: the last attempt got no answer (the server avoids that model)
+        meta["retry"] = True
+    if session.unpin:                         # /chooser unpin: the Chooser chooses again (sent once)
+        meta["pinned_model"], session.unpin = False, False
     meta["composition"] = {k: v for k, v in comp.items() if v is not None and v != []}
     if reset:
         meta["context_reset"] = True
@@ -743,6 +747,8 @@ class Session:
         self.native_model = None      # the model Hermes itself was moved to through ctx.switch_model, if it offers that
         self.turn_decision = None   # reused inside a tool loop when every_call is off
         self.mode_changed = False   # the user just switched modes: the next decision starts from that mode's default model
+        self.unpin = False          # /chooser unpin: tell the server to drop the session's pin with the next request
+        self.inflight = None        # (api_call_count, time) of the call sent and not yet answered: asked again = a retry
         self.pending = {}           # api_request_id -> decision (until post_api_request)
         self.caches = {}            # model -> {tokens, at, upstream}: the prompt cache each model holds for this session
         self.ledger = Ledger()

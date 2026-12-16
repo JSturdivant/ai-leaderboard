@@ -223,7 +223,11 @@ def export_stream(wsid, session=None, decision=None, limit=EXPORT_MAX):
     w, args = _export_where(wsid, session, decision)
     limit = max(1, min(EXPORT_MAX, int(limit)))
     total = db.one(f"SELECT COUNT(*) AS n FROM chooser_log WHERE {w}", *args)["n"]
-    ats = [r["at"] for r in db.iter_(f"SELECT at FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit)][::-1]
+    # the newest `limit` rows, streamed oldest first (as the document says): find the oldest id kept, then walk up
+    # from it, so no row's payload is ever sorted in memory
+    cut = db.one(f"SELECT id FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT 1 OFFSET ?", *args, limit - 1)
+    first_id = cut["id"] if cut else 0
+    ats = [r["at"] for r in db.iter_(f"SELECT at FROM chooser_log WHERE {w} AND id>=? ORDER BY id", *args, first_id)]
     yield "meta", {"kind": "chooser_log", "version": 1, "about": EXPORT_ABOUT,
                    "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    "workspace": wsid, "filters": {"session": session, "decision": decision},
@@ -231,7 +235,7 @@ def export_stream(wsid, session=None, decision=None, limit=EXPORT_MAX):
                    "retention": {"rows": KEEP_ROWS, "days": KEEP_DAYS},
                    "first_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ats[0])) if ats else None,
                    "last_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ats[-1])) if ats else None}
-    for r in db.iter_(f"SELECT * FROM chooser_log WHERE {w} ORDER BY id DESC LIMIT ?", *args, limit):
+    for r in db.iter_(f"SELECT * FROM chooser_log WHERE {w} AND id>=? ORDER BY id", *args, first_id):
         yield "entry", _export_entry(r)
 
 
@@ -247,7 +251,6 @@ def export(wsid, session=None, decision=None, limit=EXPORT_MAX):
             meta = part
         else:
             entries.append(part)
-    entries.reverse()   # export_stream walks newest first for the LIMIT, the document is oldest first
     doc = {"export": meta, "entries": entries}
     return doc, len(entries)
 

@@ -484,8 +484,13 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     # a context reset (the agent compacted its history): the prompt shrank, so only a cached prefix no longer than the
     # new one can still match (the system prompt and tools); a larger cached size is the old conversation, gone cold
     reset = bool(c.get("context_reset"))
+    # The plan is in the client's estimate (about 4 characters a token), which billed_plan scales by each candidate's
+    # tokenizer factor. The provider's cached count is already in the current model's own tokens, so it is converted
+    # back before it can raise the prefix: raising the prefix to it directly scaled it twice and billed every
+    # candidate for (factor - 1) x a conversation that does not exist (41% of the cost of warm calls in Dec 2026).
+    f_cur = _tokenizer_of(req, req["current_model"])
     if c["cached_tokens"] is not None and not reset:
-        prefix = max(prefix, int(c["cached_tokens"]))
+        prefix = max(prefix, int(round(int(c["cached_tokens"]) / f_cur)))
     users = [_msg_tokens(m) for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
     per_turn = int(c["tokens_per_turn"]) if c["tokens_per_turn"] is not None else max(100, int(sum(users) / len(users)) if users else new)
     if c["tokens_per_turn"] is None and in_loop:
@@ -499,9 +504,10 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
     age = c["seconds_since_last_request"] or 0
     min_cache = int(cache_cfg.get("min_cacheable_tokens", convcost.MIN_CACHEABLE))
     supports = bool(cur) and convcost.supports_cache(cur["cost"].get("channels"))
-    warm_tokens = int(c["cached_tokens"]) if c["cached_tokens"] is not None else prefix
+    # warm tokens are in the current model's own tokens (the provider's count, or the prefix scaled to them)
+    warm_tokens = int(c["cached_tokens"]) if c["cached_tokens"] is not None else int(round(prefix * f_cur))
     if reset:
-        warm_tokens = warm_tokens if c["cached_tokens"] is not None and warm_tokens <= prefix else 0
+        warm_tokens = warm_tokens if c["cached_tokens"] is not None and warm_tokens <= prefix * max(1.0, f_cur) else 0
     warm = bool(cur) and supports and age < ttl and warm_tokens >= min_cache
     # caches on models that served earlier calls of the session (the plugin keeps a ledger): warm while they live
     others = {}
@@ -511,16 +517,33 @@ def conversation_plan(req, tri, cache_cfg, snapshot):
             continue
         m_ttl = (cache_cfg.get("ttl_seconds_by_vendor") or {}).get(m["vendor"], cache_cfg.get("default_ttl_seconds", 300))
         tok = int(e["cached_tokens"])
-        if reset and tok > prefix * 1.05:
+        m_prefix = prefix * _tokenizer_of(req, m["id"])  # the prefix in that model's own tokens, like its cache
+        if reset and tok > m_prefix * 1.05:
             continue                                     # a cache of the conversation before it was compacted
         live = convcost.supports_cache(m["cost"].get("channels")) and e["seconds_since_last_request"] < m_ttl and tok >= min_cache
         if live and (m["base"] not in others or others[m["base"]]["tokens"] < tok):
-            others[m["base"]] = {"tokens": min(tok, prefix), "provider": e["provider"], "age": e["seconds_since_last_request"],
+            others[m["base"]] = {"tokens": min(tok, int(round(m_prefix))), "provider": e["provider"], "age": e["seconds_since_last_request"],
                                  "ttl": m_ttl, "model": m["id"]}
     return {"prefix": prefix, "new": new, "turns": turns, "tokens_per_turn": per_turn, "current": cur, "ttl": ttl, "age": age,
             "warm": warm, "warm_tokens": warm_tokens if warm else 0, "provider": c["provider"], "min_cacheable": min_cache,
             "current_supports_cache": supports, "conversational": conversational, "other_caches": others,
             "context_reset": reset}
+
+
+def _call_blended(est, mp, blend):
+    """$/M of one candidate on this call: the workspace's blend with its cached share replaced by the share of this
+    call's input the candidate's cache really serves (none when it would start cold)."""
+    prompt = mp["prefix"] + mp["new"]
+    share = min(1.0, est["cached_first"] / prompt) if prompt else 0.0
+    w_in = blend["input"] + (blend.get("cached") or 0)
+    return sc.offer_blended(est["cand"], {"input": w_in * (1 - share), "cached": w_in * share, "output": blend["output"]})
+
+
+def _tokenizer_of(req, model_id):
+    """The tokenizer factor (billed tokens per estimated token) of a model's vendor; 1 without a model."""
+    if not model_id:
+        return 1.0
+    return calibration_mod.tokenizer_factor(req.get("_calibration"), calibration_mod.vendor_of(model_id))[0] or 1.0
 
 
 def _find_model(snapshot, model_id):
@@ -551,6 +574,8 @@ def rank(snapshot, req, tri=None):
     vendors_cfg = snapshot["config"].get("vendors") or {}
     today = time.time()
     think = req.get("_think")  # the Chooser's reasoning-token estimate: f(model, channel) -> tokens per turn
+    anchored_cap = req.get("cost_scale") == "anchored"  # the Chooser: price limits hold on this call's own cache state
+    avoid = {str(x).lower() for x in (req.get("_avoid") or ())}
 
     excluded, cands = {}, []
 
@@ -562,6 +587,8 @@ def rank(snapshot, req, tri=None):
     for m in snapshot["models"]:
         vendor = "meta" if m["vendor"] == "meta-llama" else m["vendor"]
         country = m.get("country")
+        if avoid and (m["id"].lower() in avoid or m["base"].lower() in avoid):
+            drop("recent_failure"); continue             # its last call in this session failed (sessionstate.py)
         if f["models"] and m["id"] not in f["models"] and m["base"] not in f["models"]:
             drop("not_in_models_allowlist"); continue
         if f["exclude_models"] and (m["id"] in f["exclude_models"] or m["base"] in f["exclude_models"]):
@@ -611,8 +638,13 @@ def rank(snapshot, req, tri=None):
         if f["free"] is False and usd == 0:
             drop("free_excluded"); continue
         blended = sc.offer_blended(est["cand"], snapshot["config"]["blend"])
+        # The Chooser holds a price limit on this call too, with the cache it would really get here: the workspace's
+        # blend assumes most input is read from a warm cache, so a model with a $3/M input price and cheap cache reads
+        # passed a $1.5 limit and was then switched to cold, paying $3/M for the whole conversation
+        # (call_blended_per_m). Checked as well as the usual blend, so it only ever tightens a limit.
+        call_blended = _call_blended(est, mp, snapshot["config"]["blend"]) if anchored_cap else blended
         if (lim["max_cost_per_request"] is not None and usd > lim["max_cost_per_request"] + 1e-12) or \
-           (lim["max_blended_cost"] is not None and blended > lim["max_blended_cost"] + 1e-12) or \
+           (lim["max_blended_cost"] is not None and max(blended, call_blended) > lim["max_blended_cost"] + 1e-12) or \
            (lim["max_input_cost"] is not None and p_in > lim["max_input_cost"] + 1e-12) or \
            (lim["max_output_cost"] is not None and p_out > lim["max_output_cost"] + 1e-12):
             drop("over_cost_limit"); continue
@@ -626,14 +658,17 @@ def rank(snapshot, req, tri=None):
             perf, share = sc.fit_score(cat, mix, 0.0, priors) if prior_share >= 0.5 else (None, prior_share)
         else:
             perf, share = sc.fit_score(cat, mix, 0.5, priors)
-        if "performance" in weights and perf is None:
+        if "performance" in weights and perf is None and not req.get("_keep_unscored"):
             drop("insufficient_benchmark_data"); continue
         if f["min_benchmark_coverage"] is not None and share < f["min_benchmark_coverage"]:
             drop("insufficient_benchmark_data"); continue
         if f["min_performance"] is not None and (perf is None or perf < f["min_performance"]):
             drop("below_min_performance"); continue
+        # within the limit only thanks to its warm cache (the incumbent, or a model the session used earlier)
+        warm_only = anchored_cap and lim["max_blended_cost"] is not None and est["cached_first"] > 0 and \
+            _call_blended({**est, "cached_first": 0}, mp, snapshot["config"]["blend"]) > lim["max_blended_cost"] + 1e-12
         cands.append({"m": m, "vendor": vendor, "usd": usd, "est": est, "is_cur": is_cur, "in": p_in, "out": p_out, "channel": ch, "provider": prov,
-                      "blended": blended, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
+                      "blended": blended, "call_blended": call_blended, "warm_only": warm_only, "perf": perf, "share": share, "cat": cat, "rel": rel, "window": win,
                       "warm_tokens": (warm or {}).get("tokens") or 0, "plan": mp, "out_tok": m_out, "tokenizer": tf})
 
     # A ':free' SKU rides OpenRouter's shared upstream pool: it 429s in bursts and its terms often allow training on
@@ -648,8 +683,12 @@ def rank(snapshot, req, tri=None):
         excluded["free_not_requested"] = excluded.get("free_not_requested", 0) + len(cands) - len(paid)
         cands = paid
 
-    # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target)
-    best_c = max((c for c in cands if c["perf"] is not None), key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
+    # sufficiency: the performance this request needs, relative to the best eligible candidate (a soft target). A model
+    # that fits the price limit only because its cache is warm does not set the bar: a premium incumbent kept warm
+    # otherwise raised the target and the quality floor above every model in the mode's price class, and stayed for good
+    # (Dec 2026: gemini-4-neon in a $1.5/M mode, "no other model passes your filters").
+    scored = [c for c in cands if c["perf"] is not None]
+    best_c = max([c for c in scored if not c["warm_only"]] or scored, key=lambda c: (c["perf"], -c["est"]["total"]), default=None)
     s_mode, strictness, share = sufficiency_share(req.get("sufficiency"), tri)
     target = round(best_c["perf"] * share, 1) if share is not None and best_c and "performance" in weights else None
     shortfall = shortfall_slope(share) if target is not None else None
@@ -734,7 +773,7 @@ def rank(snapshot, req, tri=None):
                             "meets_target": None if target is None or c["perf"] is None else c["perf"] >= target,
                             "dimensions": c["cat"]},
             "cost": {"estimated_request_usd": round(c["usd"], 6), "input_per_m": c["in"], "output_per_m": c["out"],
-                     "blended_per_m": round(c["blended"], 6), "channel": c["channel"], "provider": c["provider"],
+                     "blended_per_m": round(c["blended"], 6), "call_blended_per_m": round(c["call_blended"], 6), "channel": c["channel"], "provider": c["provider"],
                      "via": c["est"]["cand"].get("via"), "horizon_usd": round(c["horizon"], 6), "horizon_turns": plan["turns"],
                      "breakdown": bd["usd"], "tokens": bd["tokens"], "prices_per_m": bd["prices_per_m"],
                      "tokenizer_factor": c["tokenizer"][0],
@@ -1139,12 +1178,20 @@ def quote(snapshot, req, tri, model_id, warm=False):
     m = _find_model(snapshot, model_id)
     if m is None:
         return None
+    cur = _find_model(snapshot, req["current_model"]) if req.get("current_model") else None
+    serving = cur is not None and cur["base"] == m["base"]   # the model the session's cache is really on
     plan = conversation_plan({**req, "current_model": m["id"]}, tri, snapshot["config"].get("cache") or {}, snapshot)
     out_tok = int(req["expected_output_tokens"] or tri["suggested_output_tokens"])
-    w = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if warm and plan["warm"] else None
     vendor = "meta" if m["vendor"] == "meta-llama" else m["vendor"]
     tf = calibration_mod.tokenizer_factor(req.get("_calibration"), calibration_mod.vendor_of(m["id"]) or vendor)[0]
     mp, out_tok = billed_plan(plan, out_tok, tf)
+    w = None
+    if warm and plan["warm"]:
+        # The session's own cache when this is the model it is on. A model that only might have served it (the agent's
+        # default) would hold the whole conversation in its own tokens, with whichever of its providers served it:
+        # passing the incumbent's cache provider (e.g. an upstream of another vendor's model) never matched one of its
+        # channels and priced the default cold on every call, overstating savings against it by 4-25x.
+        w = {"tokens": plan["warm_tokens"], "provider": plan["provider"]} if serving else {"tokens": mp["prefix"], "provider": None}
     est = convcost.best_channel(m["cost"].get("channels"), mp["prefix"], mp["new"], out_tok, plan["turns"], w,
                                 mp["tokens_per_turn"], plan["min_cacheable"], _thinker(req.get("_think"), m))
     if est is None:
